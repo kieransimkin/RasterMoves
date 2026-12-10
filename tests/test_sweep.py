@@ -59,6 +59,22 @@ def test_all_sorted_independent_outputs_and_cleanup(setup_sweep):
     assert json.loads((output / sweep.SUMMARY).read_text()) == result
 
 
+def test_callback_cancellation_records_interrupted_model(setup_sweep):
+    from rastermoves.errors import DownloadCancelled
+    source, output, models, state = setup_sweep
+
+    def cancel(*_args):
+        raise DownloadCancelled("stop")
+
+    with pytest.raises(DownloadCancelled):
+        sweep.run_all_models(source, output, models, progress=cancel)
+    summary = json.loads((output / sweep.SUMMARY).read_text())
+    assert summary["status"] == "interrupted"
+    assert summary["counts"]["running"] == 0
+    assert summary["counts"]["interrupted"] == 1
+    assert state["active"] == 0
+
+
 @pytest.mark.parametrize("error", [UpscaleError("no backend"), RuntimeError("bad architecture"), MemoryError("OOM")])
 def test_failure_does_not_prevent_other_models(setup_sweep, error):
     source, output, models, state = setup_sweep

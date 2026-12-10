@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 - 2026-12-10
+
+- Extend the Python/Tk desktop GUI with a project chooser, searchable multi-model selection, backend/device/precision controls, aspect-preserving final sizing and unique output folders.
+- Automatically download and verify selected weights in the chosen project's `models/` directory before processing; add manual prefetch, byte/speed progress, unknown-length indication, offline and publisher-checksum controls.
+- Observe Hugging Face and Google Drive transfer bytes without modifying global provider progress bars. HTTP cancellation stops at chunk boundaries; blocking provider transfers finish before cancellation is applied.
+- Keep controls/input snapshots stable during work, wait for active workers before closing, preserve partial-run reports, and compare original/upscaled/refined images with dimensions and activity diagnostics.
+- Add `rastermoves gui [IMAGE] --project-dir PATH`, a Windows GUI executable, native Tk integration checks and a reproducible synthetic demonstration.
+
 ## 0.3.5 - 2026-11-02
 
 - Isolate Windows pytest process, fixture and cache paths in a probed unique LocalAppData run root with cleanup.

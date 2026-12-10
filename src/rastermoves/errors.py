@@ -4,6 +4,9 @@ class UpscaleError(Exception):
 class DownloadError(UpscaleError):
     pass
 
+class DownloadCancelled(UpscaleError):
+    """A caller cancelled a download; never retry another mirror automatically."""
+
 class IntegrityError(DownloadError):
     pass
 

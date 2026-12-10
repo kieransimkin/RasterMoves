@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rastermoves"
-version = "0.3.5"
+version = "0.4.0"
 description = "Local image upscaling with PyTorch/ONNX model plugins and optional refinement. https://kieransimkin.co.uk/"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -36,6 +36,8 @@ Changelog = "https://github.com/kieransimkin/RasterMoves/blob/main/CHANGELOG.md"
 
 [project.scripts]
 rastermoves = "rastermoves.cli:main"
+
+[project.gui-scripts]
 rastermoves-gui = "rastermoves.gui:main"
 
 [tool.setuptools.packages.find]
@@ -47,7 +49,7 @@ rastermoves = ["models/*.json", "py.typed"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-markers = ["live: optional pretrained inference; explicitly enabled by RASTERMOVES_LIVE or RASTERMOVES_REFINE_LIVE"]
+markers = ["live: optional pretrained inference; explicitly enabled by RASTERMOVES_LIVE or RASTERMOVES_REFINE_LIVE", "gui: native Tk desktop integration; use xvfb-run on headless Linux"]
 
 [tool.ruff]
 line-length = 110

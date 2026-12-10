@@ -25,6 +25,9 @@ def parser():
     p.add_argument("--external-plugins", action="store_true", help="Enable trusted installed Python plugin entry points.")
     p.add_argument("--verbose", action="store_true")
     commands = p.add_subparsers(dest="command", required=True)
+    gui = commands.add_parser("gui", help="Open the Python desktop upscaler and model manager.")
+    gui.add_argument("input", type=Path, nargs="?")
+    gui.add_argument("--project-dir", type=Path, help="Project root; downloaded models stay in its models/ folder.")
     models = commands.add_parser("models", help="Search the locally available model plugins.")
     models.add_argument("query", nargs="?", default="")
     models.add_argument("--architecture")
@@ -198,6 +201,12 @@ def _all_models(args) -> int:
 
 
 def run(args) -> int:
+    if args.command == "gui":
+        from .gui import main as gui_main
+        options = [str(args.input)] if args.input else []
+        if args.project_dir:
+            options += ["--project-dir", str(args.project_dir)]
+        return gui_main(options)
     from .refinement.cli import run_metadata, run_refinement, validate_selection
     validate_selection(args)
     if args.command in {"refiners", "download-refiner"}:

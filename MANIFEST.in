@@ -9,4 +9,6 @@ recursive-include scripts *.py
 include Dockerfile .dockerignore
 
 recursive-include docs/branding *.svg *.png *.md
+recursive-include docs/media *.png *.mp4
+include start_gui.bat start_gui.ps1 start_gui.sh
 include AGENTS.md CONTRIBUTING.md

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from rastermoves.gui import comparison_entries, unique_output_dir
 
 
@@ -33,3 +35,30 @@ def test_unique_output_dir_never_reuses_existing_folder(tmp_path):
     second = tmp_path / "photo-rastermoves-2"
     second.mkdir()
     assert unique_output_dir(source) == tmp_path / "photo-rastermoves-3"
+
+
+def test_output_parent_and_size_validation(tmp_path):
+    from rastermoves.gui import image_options
+    assert unique_output_dir(Path("photo.png"), tmp_path) == tmp_path / "photo-rastermoves"
+    assert image_options("Native model scale", "ignored") == {}
+    assert image_options("Scale", "1.5") == {"scale": 1.5}
+    assert image_options("Long edge", "3840") == {"long_edge": 3840}
+    from rastermoves.errors import UpscaleError
+    for mode, value in [("Width", "1.5"), ("Scale", "nan"), ("Height", "0"), ("Scale", "-1")]:
+        with pytest.raises(UpscaleError):
+            image_options(mode, value)
+
+
+def test_unknown_download_size_is_not_a_fake_percentage():
+    from rastermoves.gui import download_detail
+    assert "size unknown" in download_detail(1024**2, None, 1)
+    assert "1.0 MiB/s" in download_detail(1024**2, None, 1)
+    assert "1.0 / 2.0 MiB" in download_detail(1024**2, 2 * 1024**2, 1)
+
+
+def test_cli_opens_gui_with_captured_arguments(monkeypatch, tmp_path):
+    from rastermoves import cli, gui
+    captured = []
+    monkeypatch.setattr(gui, "main", lambda args: captured.extend(args) or 0)
+    assert cli.main(["gui", "image.png", "--project-dir", str(tmp_path)]) == 0
+    assert captured == ["image.png", "--project-dir", str(tmp_path)]
