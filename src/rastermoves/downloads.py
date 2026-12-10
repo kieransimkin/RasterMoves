@@ -4,13 +4,16 @@ import hashlib
 import json
 import logging
 import os
-from pathlib import Path
 import shutil
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse, unquote
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlencode, urlparse, urlunparse
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
-from .errors import DownloadError, IntegrityError
+from .errors import DownloadCancelled, DownloadError, IntegrityError
 from .network import atomic_json, stream_download
 from .paths import cache_dir
 from .specs import Resource
@@ -68,18 +71,76 @@ def normalize_url(url: str) -> str:
 class Downloader:
     """Content-addressed model cache. Verified on every read, locked and atomically published."""
     def __init__(self, cache=None, *, offline=False, strict_checksums=False,
-                 max_bytes=4 * 1024**3, progress=None):
+                 max_bytes=4 * 1024**3, progress=None, cancelled=None):
         self.root = cache_dir(cache)
         self.offline = offline or os.environ.get("RASTERMOVES_OFFLINE", "").lower() in {"1", "true", "yes"}
         self.strict_checksums = strict_checksums
         self.max_bytes = max_bytes
         self.progress = progress
+        self.cancelled = cancelled
         if max_bytes <= 0:
             raise DownloadError("max_bytes must be positive.")
 
     def _progress(self, done: int, total: int | None, label: str) -> None:
+        self._check_cancelled()
         if self.progress:
             self.progress(done, total, label)
+
+    def _check_cancelled(self):
+        if self.cancelled and self.cancelled():
+            raise DownloadCancelled("Download cancelled. Completed cached models are retained.")
+
+    @contextmanager
+    def _locked(self, path):
+        lock = FileLock(str(path) + ".lock", timeout=600)
+        if not self.cancelled:
+            with lock:
+                yield
+            return
+        deadline = time.monotonic() + 600
+        while True:
+            self._check_cancelled()
+            try:
+                lock.acquire(timeout=0.1)
+                break
+            except Timeout:
+                if time.monotonic() >= deadline:
+                    raise DownloadError("Another process is still using this model's download lock.") from None
+        try:
+            yield
+        finally:
+            lock.release()
+
+    @contextmanager
+    def _provider_progress(self, location: Path, total: int | None, label: str, *, hub=False):
+        """Observe only this resource's provider files; never patch global progress bars.
+
+        HF/gdown do not expose a byte callback on every supported version. Their
+        blocking transfer finishes before cancellation is applied; HTTP checks each chunk.
+        """
+        stop = threading.Event()
+
+        def observe():
+            while not stop.wait(0.1):
+                try:
+                    paths = location.rglob("*.incomplete") if hub else [location]
+                    done = sum(p.stat().st_size for p in paths if p.is_file())
+                    self._progress(done, total, label)
+                except DownloadCancelled:
+                    return
+                except OSError:
+                    continue  # Provider may rename a file between stat calls.
+
+        thread = None
+        if self.progress:
+            thread = threading.Thread(target=observe, name="rastermoves-download-progress", daemon=True)
+            thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            if thread:
+                thread.join()
 
     def target(self, r: Resource) -> Path:
         key = r.sha256 or hashlib.sha256(json.dumps(r.urls).encode()).hexdigest()
@@ -87,6 +148,7 @@ class Downloader:
 
     @traced("verify_weights")
     def _verify(self, path: Path, r: Resource, *, cached=False) -> str:
+        self._check_cancelled()
         n = path.stat().st_size
         if n == 0 or n > self.max_bytes or (r.size is not None and n != r.size):
             raise IntegrityError("Model file size does not match the manifest or configured limit.")
@@ -109,6 +171,7 @@ class Downloader:
 
     @traced("weights")
     def get(self, r: Resource) -> Path:
+        self._check_cancelled()
         if self.strict_checksums and not r.sha256:
             raise IntegrityError("No publisher checksum available; strict checksum mode refuses this model.")
         if r.size and r.size > self.max_bytes:
@@ -118,7 +181,7 @@ class Downloader:
         if trace:
             trace.protect_paths([path, path.with_suffix(path.suffix + ".json")])
         path.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(path) + ".lock", timeout=600):
+        with self._locked(path):
             if path.exists():
                 try:
                     self._verify(path, r, cached=True)
@@ -138,7 +201,9 @@ class Downloader:
                 try:
                     temp.unlink(missing_ok=True)
                     self._fetch(url, temp, r)
+                    self._check_cancelled()
                     digest = self._verify(temp, r)
+                    self._check_cancelled()
                     os.replace(temp, path)
                     atomic_json(path.with_suffix(path.suffix + ".json"), {
                         "sha256": digest, "publisher_verified": bool(r.sha256), "size": path.stat().st_size,
@@ -166,14 +231,19 @@ class Downloader:
             repo, revision, filename, repo_type = huggingface_parts(url)
             try:
                 # HF_TOKEN is read by huggingface_hub; never passed to other hosts.
-                source = Path(hf_hub_download(repo_id=repo, filename=filename, revision=revision,
-                              repo_type=repo_type, cache_dir=self.root / "huggingface",
-                              local_files_only=self.offline))
+                # Isolate observation to this single resource, including resumed partials.
+                key = hashlib.sha256(json.dumps(r.urls).encode()).hexdigest()
+                hub_cache = self.root / "huggingface" / key
+                with self._provider_progress(hub_cache, r.size, host, hub=True):
+                    source = Path(hf_hub_download(repo_id=repo, filename=filename, revision=revision,
+                                  repo_type=repo_type, cache_dir=hub_cache,
+                                  local_files_only=self.offline))
+                self._check_cancelled()
                 if source.stat().st_size > self.max_bytes:
                     raise DownloadError("Hugging Face file exceeds the configured size limit.")
                 shutil.copyfile(source, dest)
                 self._progress(source.stat().st_size, r.size or source.stat().st_size, host)
-            except DownloadError:
+            except (DownloadError, DownloadCancelled):
                 raise
             except Exception as e:
                 raise DownloadError(f"Hugging Face download failed ({type(e).__name__}). Check access and HF_TOKEN.") from e
@@ -183,11 +253,13 @@ class Downloader:
             except ImportError as e:
                 raise DownloadError("Install the gdrive extra from the source directory: python -m pip install -e '.[gdrive]'.") from e
             try:
-                result = gdown.download(url=url, output=str(dest), quiet=False, fuzzy=True, use_cookies=False)
+                with self._provider_progress(dest, r.size, host):
+                    result = gdown.download(url=url, output=str(dest), quiet=True, fuzzy=True, use_cookies=False)
+                self._check_cancelled()
                 if result is None or not dest.exists():
                     raise DownloadError("Google Drive file unavailable or over quota.")
                 self._progress(dest.stat().st_size, r.size or dest.stat().st_size, host)
-            except DownloadError:
+            except (DownloadError, DownloadCancelled):
                 raise
             except Exception as e:
                 raise DownloadError(f"Google Drive download failed ({type(e).__name__}).") from e

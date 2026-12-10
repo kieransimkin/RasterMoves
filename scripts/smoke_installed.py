@@ -20,7 +20,11 @@ def main():
     assert resources.files("rastermoves").joinpath("tracing.py").is_file()
     assert resources.files("rastermoves").joinpath("py.typed").is_file()
     assert resources.files("rastermoves").joinpath("refinement", "diffusers_backend.py").is_file()
+    assert resources.files("rastermoves").joinpath("gui.py").is_file()
+    assert any(ep.group == "gui_scripts" and ep.name == "rastermoves-gui"
+               for ep in metadata.distribution("rastermoves").entry_points)
     subprocess.run([sys.executable, "-m", "rastermoves", "--version"], check=True)
+    subprocess.run([sys.executable, "-m", "rastermoves.gui", "--version"], check=True)
     subprocess.run([sys.executable, "-m", "rastermoves", "upscale", "--help"], check=True, stdout=subprocess.DEVNULL)
     with tempfile.TemporaryDirectory() as temp:
         from PIL import Image

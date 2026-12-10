@@ -287,6 +287,9 @@ def _run(source, directory, selected, sessions, options, format, overwrite, resu
             if progress:
                 progress(index, len(rows), spec.id, row["status"])
     except BaseException:
+        for row in rows:
+            if row["status"] == "running":
+                row["status"] = "interrupted"
         summary["status"] = "interrupted"
         save()
         raise

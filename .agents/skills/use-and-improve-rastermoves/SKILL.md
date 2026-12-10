@@ -24,6 +24,10 @@ small, evidence-backed workflow improvement has been committed to this repositor
 - Run `rastermoves doctor` before live inference when the environment is not already
   verified. Use `models`, `info`, and `--dry-run` to inspect model, licence, output,
   and download implications before a large or unfamiliar run.
+- For interactive work use `rastermoves gui IMAGE --project-dir PROJECT` or
+  `rastermoves-gui`. The GUI downloads selected missing weights into `PROJECT/models/`,
+  reports progress, and runs the shared comparison engine. Read `docs/GUI.md` for
+  provider cancellation limits, offline/checksum controls and native Tk tests.
 - Prefer the smallest run that answers the question. Use one suitable model first;
   use `--all-models` only when comparison is the task. Reuse verified cache and resume
   artifacts rather than repeating downloads or inference without need.

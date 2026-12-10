@@ -168,3 +168,73 @@ def test_hf_client_receives_exact_repository_revision_and_file(tmp_path, monkeyp
     assert captured["repo_type"] == "model"
     assert captured["local_files_only"] is False
     assert "token" not in captured
+
+
+def test_cancellation_does_not_retry_mirrors_or_publish_partial(tmp_path, weight_data, monkeypatch):
+    from rastermoves.errors import DownloadCancelled
+    _, resource = weight_data
+    resource = replace(resource, urls=("https://one.example/m.pth", "https://two.example/m.pth"))
+    cancelled = []
+    dl = Downloader(tmp_path, cancelled=lambda: bool(cancelled))
+    calls = []
+
+    def fetch(url, dest, r):
+        calls.append(url)
+        dest.write_bytes(b"partial")
+        cancelled.append(True)
+        dl._progress(7, r.size, "host")
+
+    monkeypatch.setattr(dl, "_fetch", fetch)
+    with pytest.raises(DownloadCancelled):
+        dl.get(resource)
+    assert len(calls) == 1
+    assert not dl.target(resource).exists()
+    assert not list((tmp_path / "weights").glob("*.part"))
+
+
+def test_hub_download_emits_intermediate_bytes_under_project_models(tmp_path, monkeypatch, weight_data):
+    import time
+    import huggingface_hub
+    blob, resource = weight_data
+    resource = replace(resource, urls=("https://huggingface.co/owner/repo/resolve/pin/model.pth",))
+    seen = []
+
+    def fetch(**kwargs):
+        root = kwargs["cache_dir"]
+        assert root.is_relative_to(tmp_path / "models")
+        part = root / "blobs" / "test.incomplete"
+        part.parent.mkdir(parents=True)
+        with part.open("wb") as stream:
+            stream.write(blob[:100])
+            stream.flush()
+            time.sleep(0.22)
+            stream.write(blob[100:])
+        final = part.with_suffix(".pth")
+        part.rename(final)
+        return str(final)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fetch)
+    dl = Downloader(tmp_path / "models", progress=lambda n, total, label: seen.append((n, total, label)))
+    assert dl.get(resource).read_bytes() == blob
+    assert any(0 < n < len(blob) for n, _, _ in seen)
+    assert seen[-1] == (len(blob), len(blob), "complete")
+
+
+def test_cancellation_while_waiting_for_another_download_lock(tmp_path, weight_data):
+    import threading
+    from filelock import FileLock
+    from rastermoves.errors import DownloadCancelled
+    _, resource = weight_data
+    cancel = threading.Event()
+    dl = Downloader(tmp_path, cancelled=cancel.is_set)
+    target = dl.target(resource)
+    target.parent.mkdir(parents=True)
+    timer = threading.Timer(0.15, cancel.set)
+    with FileLock(str(target) + ".lock"):
+        timer.start()
+        try:
+            with pytest.raises(DownloadCancelled):
+                dl.get(resource)
+        finally:
+            timer.join()
+    assert not target.exists()

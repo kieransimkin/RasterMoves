@@ -12,7 +12,7 @@ Each model is an independent plugin, normally a small JSON manifest. Shared PyTo
 and ONNX Runtime backends handle architecture loading and inference. Weights are fetched
 from the model's recorded sources only when needed, verified, and cached for later use.
 
-**Version:** 0.3.3. Distribution name: `rastermoves`. See [release setup](docs/RELEASING.md)
+**Version:** 0.4.0. Distribution name: `rastermoves`. See [release setup](docs/RELEASING.md)
 for PyPI, TestPyPI, GitHub Releases and container publishing.
 It is an independent implementation, not an official OpenModelDB product.
 
@@ -119,11 +119,14 @@ than native scale emit a warning: the extra enlargement is not another neural pa
 
 ## Desktop GUI
 
-Install the lightweight drag/drop helper and launch the GUI:
+Launch the Python/Tk desktop upscaler with the same model and processing engine as the CLI:
 
 ```bash
-python -m pip install -e ".[torch,onnx,refine,gui]"
-rastermoves-gui
+python -m pip install "rastermoves[torch,gui]"
+rastermoves-gui --project-dir /path/to/your/project
+# Equivalent entry points:
+rastermoves gui image.png --project-dir /path/to/your/project
+python -m rastermoves.gui --project-dir /path/to/your/project
 ```
 
 For a source checkout, the easiest option is one of the self-contained launchers:
@@ -143,16 +146,31 @@ take a while because PyTorch, diffusion dependencies, and selected model weights
 large; subsequent launches reuse `.venv` and the gitignored project `models/` folder.
 Extra command-line arguments supplied to any launcher are passed through to the GUI.
 
-The GUI lists registered upscalers, shows which preferred weight is already cached,
-and lets you select/download models with live byte progress where the provider exposes
-it. Drop an image onto the window or use **Browse**, choose the models to compare, and
-optionally enable `sd15-tile` or `sdxl-tile` post-diffusion refinement. RasterMoves then
-runs the existing sequential comparison workflow and presents the original beside each
-successful output. With refinement enabled, both the pure upscale baseline and the
-post-diffusion result are available in the comparison selector. The GUI's **Device**
-and **Precision** selectors apply consistently to both the neural upscaler and the
-optional diffusion-refinement stage. Failed models remain isolated and are recorded
-in `summary.json`.
+Choose the project, open an image, select one or more models and click **Upscale / compare**.
+Missing weights are downloaded, verified and installed automatically under that project's
+`models/weights/`; provider caches and partial downloads also stay below `models/`.
+**Download selected models** prefetches weights without requiring an image. Live progress
+shows bytes, total size when known, transfer speed and the selected model. Unknown-length
+transfers use an indeterminate indicator. Only the default upscaler is selected initially.
+
+Search the local catalogue, inspect the recorded licence, choose backend/device/precision,
+set a final scale or dimension, and optionally enable post-diffusion refinement. Every run
+uses a fresh result folder and retains the source, output images, provenance sidecars and
+`summary.json`. The original and each successful result appear side by side with dimensions;
+refinement exposes the baseline and final result separately. **Offline** reuses verified
+weights; **Require publisher checksums** rejects models without a publisher checksum.
+
+The window stays responsive during downloads. **Cancel** stops HTTP transfers between
+chunks and while waiting for a model lock. Hugging Face/Google Drive transfers finish their
+current blocking provider call before cancellation takes effect. During inference, **Stop
+after model** retains the completed model before stopping. Closing the window waits for
+the worker to return safely. Failures and interrupted runs are recorded accurately.
+
+![RasterMoves 0.4.0 desktop GUI comparing an original synthetic fixture with a real upscaled result](https://raw.githubusercontent.com/kieransimkin/RasterMoves/v0.4.0/docs/media/rastermoves-gui.png)
+
+Actual Windows interface and SPANkendata ONNX output using an original synthetic
+fixture. See the [desktop guide and recorded demonstration](https://github.com/kieransimkin/RasterMoves/blob/v0.4.0/docs/GUI.md) for setup,
+model storage, download behaviour, and native test commands.
 
 `tkinterdnd2` is optional and only supplies native drag/drop; the file-open dialog works
 without it. The GUI uses the same processing, provenance, verification, resume-safe

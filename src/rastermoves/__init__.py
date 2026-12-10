@@ -1,5 +1,5 @@
 """RasterMoves: modular image upscaling and enhancement for DanceFlow."""
-__version__ = "0.3.5"
+__version__ = "0.4.0"
 
 # Keep importing the package lightweight; neural frameworks load only on use.
 def __getattr__(name):
