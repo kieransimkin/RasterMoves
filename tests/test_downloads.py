@@ -1,5 +1,6 @@
 from dataclasses import replace
 import json
+from pathlib import Path
 
 import pytest
 
@@ -238,3 +239,33 @@ def test_cancellation_while_waiting_for_another_download_lock(tmp_path, weight_d
         finally:
             timer.join()
     assert not target.exists()
+
+
+def test_gdrive_observes_provider_temp_file_without_counting_old_partials(tmp_path, monkeypatch, weight_data):
+    import sys
+    import time
+    from types import SimpleNamespace
+    blob, resource = weight_data
+    resource = replace(resource, urls=("https://drive.google.com/file/d/test/view",))
+    seen = []
+    dl = Downloader(tmp_path, progress=lambda n, total, label: seen.append((n, total, label)))
+    target = dl.target(resource)
+    target.parent.mkdir(parents=True)
+    old = target.with_suffix(target.suffix + ".part-old.part")
+    old.write_bytes(b"previous partial that must not contribute to current byte counts")
+
+    def fetch(**kwargs):
+        destination = Path(kwargs["output"])
+        temporary = destination.with_name(destination.name + "-provider.part")
+        with temporary.open("wb") as stream:
+            stream.write(blob[:100])
+            stream.flush()
+            time.sleep(0.22)
+            stream.write(blob[100:])
+        temporary.replace(destination)
+        return str(destination)
+
+    monkeypatch.setitem(sys.modules, "gdown", SimpleNamespace(download=fetch))
+    assert dl.get(resource).read_bytes() == blob
+    assert any(n == 100 for n, _, _ in seen)
+    assert old.is_file()  # Unrelated retained transfer evidence remains untouched.

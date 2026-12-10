@@ -119,11 +119,15 @@ class Downloader:
         blocking transfer finishes before cancellation is applied; HTTP checks each chunk.
         """
         stop = threading.Event()
+        # gdown writes a uniquely suffixed temporary file before renaming output.
+        # Ignore older failed transfers belonging to this resource's prefix.
+        previous = set(location.parent.glob(location.name + "*")) if self.progress and not hub else set()
 
         def observe():
             while not stop.wait(0.1):
                 try:
-                    paths = location.rglob("*.incomplete") if hub else [location]
+                    paths = (location.rglob("*.incomplete") if hub else
+                             (p for p in location.parent.glob(location.name + "*") if p not in previous))
                     done = sum(p.stat().st_size for p in paths if p.is_file())
                     self._progress(done, total, label)
                 except DownloadCancelled:
