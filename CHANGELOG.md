@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 - 2026-12-11
+
+- Upscale video through the CLI or desktop app with one model session, source frame timestamps and audio stream copying.
+
 ## 0.4.0 - 2026-12-10
 
 - Extend the Python/Tk desktop GUI with a project chooser, searchable multi-model selection, backend/device/precision controls, aspect-preserving final sizing and unique output folders.
