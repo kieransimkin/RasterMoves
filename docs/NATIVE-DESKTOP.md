@@ -87,12 +87,13 @@ accounts or paid services is not automated.
 `desktop-ci.yml` builds candidate installers for pull requests/manual runs.
 `release.yml` invokes the same reusable `desktop.yml` on the exact tagged commit.
 It freezes the wheel produced by the existing package checks, using pinned PyInstaller,
-CPU/CUDA runtimes and checksum-pinned AppImage/Inno tools.
+CPU/CUDA runtimes and checksum-pinned AppImage/Inno tools. The AppImage runtime is
+pinned separately; Linux packages use the tool's supported Zstandard compression.
 
 Each matrix job removes its isolated builder environment, generates its native
 distribution, removes the unpackaged runtime, then tests the installed/extracted
 artifact. Acceptance verifies HTTPS certificates, bundled metadata/manifests, PyTorch
-and ONNX inference on original synthetic fixtures, refinement-family imports,
+and ONNX inference on original synthetic fixtures, native Torchvision operators, refinement-family imports,
 native drag/drop, GUI processing and clean closure. The tests use small public
 checksum-pinned models; neither those weights nor private song assets enter installers.
 Windows acceptance also checks that uninstall preserves the external model project.

@@ -105,7 +105,7 @@ jobs:
           "$PY" -m pip install "${WHEEL}[torch,gui,gdrive,refine,trace]"
           if [ "$EDITION" = cuda ]; then "$PY" -m pip install onnxruntime-gpu==1.30.0; else "$PY" -m pip install onnxruntime==1.30.0; fi
           "$PY" -m pip check
-          "$PY" -c "import torch; print('PyTorch:', torch.__version__, 'CUDA:', torch.version.cuda)"
+          "$PY" -c "import torch, torchvision; from torchvision import extension; assert extension._has_ops(); print('PyTorch:', torch.__version__, 'CUDA:', torch.version.cuda, 'Torchvision:', torchvision.__version__)"
       - name: Import optional Windows signing certificate
         if: runner.os == 'Windows' && env.WINDOWS_SIGNING_PFX_BASE64 != ''
         shell: pwsh

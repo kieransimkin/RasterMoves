@@ -213,10 +213,11 @@ def linux_package(info):
         "[Desktop Entry]\nType=Application\nName=RasterMoves " + info["edition"].upper() +
         "\nExec=RasterMoves\nIcon=rastermoves\nTerminal=false\nCategories=Graphics;Photography;\n", encoding="utf-8")
     tool = download_tool(TOOLS["appimagetool"], "appimagetool.AppImage")
+    runtime = download_tool(TOOLS["appimage_runtime"], "runtime-x86_64")
     tool.chmod(0o755)
     target = OUTPUT / (prefix(info) + ".AppImage")
     env = dict(os.environ, ARCH="x86_64", APPIMAGE_EXTRACT_AND_RUN="1")
-    run([tool, "--comp", "xz", "--no-appstream", appdir, target], env=env, timeout=2400)
+    run([tool, "--comp", "zstd", "--runtime-file", runtime, "--no-appstream", appdir, target], env=env, timeout=2400)
     target.chmod(0o755)
     return [target], {"appimage_signed": False}
 
@@ -275,7 +276,12 @@ def validate():
         run([installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
              f"/DIR={destination}", f"/LOG={smoke / 'install.log'}"], timeout=1200)
         executable = destination / "RasterMoves.exe"
-        run([executable, *arguments], env=environment, timeout=600)
+        try:
+            run([executable, *arguments], env=environment, timeout=600)
+        except subprocess.CalledProcessError:
+            if report.is_file():
+                print(report.read_text(encoding="utf-8"), flush=True)
+            raise
     elif sys.platform == "darwin":
         installer = Path(data["files"][0])
         run(["sudo", "installer", "-pkg", installer, "-target", "/"], timeout=600)

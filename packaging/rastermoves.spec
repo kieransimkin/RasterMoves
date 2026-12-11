@@ -28,6 +28,9 @@ hidden += ["diffusers.pipelines.controlnet.pipeline_controlnet_img2img",
            "transformers.models.clip.tokenization_clip", "transformers.models.clip.tokenization_clip_fast",
            "onnxruntime", "gdown", "tkinterdnd2", "PIL.ImageTk"]
 binaries = collect_dynamic_libs("onnxruntime")
+# Torchvision 0.29 loads _C_stable by filename; the upstream hook still names _C.
+# Include its native libraries at their original paths, including stable-ABI PYDs.
+binaries += collect_dynamic_libs("torchvision", search_patterns=["*.dll", "*.pyd", "*.so", "*.dylib"])
 if sys.platform == "win32":
     for name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll"):
         library = Path(os.environ["WINDIR"]) / "System32" / name

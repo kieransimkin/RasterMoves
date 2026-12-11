@@ -91,6 +91,10 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
         assert callable(spandrel.ModelLoader)
         assert torch.ones(2).sum().item() == 2
         assert np.zeros((2, 2)).sum() == 0
+        from torchvision.ops import nms
+        assert nms(torch.tensor([[0., 0., 2., 2.], [0., 0., 2., 2.]]),
+                   torch.tensor([0.9, 0.8]), 0.5).tolist() == [0]
+        result["torchvision_native_ops"] = True
         info = result["build"]
         if info:
             assert info["version"] == __version__ == version("rastermoves")
