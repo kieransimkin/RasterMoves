@@ -146,8 +146,10 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
             messagebox.showerror = lambda title, message, **_k: errors.append(str(message))
             messagebox.showinfo = lambda title, message, **_k: errors.append(str(message))
             root = create_root()
+            root.report_callback_exception = lambda kind, error, _trace: errors.append(f"{kind.__name__}: {error}")
             app = RasterMovesGUI(root, project_dir=project, input_path=source)
             root.update()
+            assert not errors, "; ".join(errors)
             assert root.winfo_viewable()
             assert "Drop an image" in app.drop["text"], "Native drag/drop did not register"
             result["tkdnd"] = str(root.tk.call("package", "present", "tkdnd"))
@@ -156,11 +158,11 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
                 app.offline.set(True)
                 app.run_suite()
                 deadline = time.monotonic() + 180
-                while app.busy and time.monotonic() < deadline:
+                while app.busy and not errors and time.monotonic() < deadline:
                     root.update()
                     time.sleep(0.01)
-                assert not app.busy, "Frozen GUI processing timed out"
                 assert not errors, "; ".join(errors)
+                assert not app.busy, "Frozen GUI processing timed out"
                 assert len(app.entries) == 2
                 result["gui_processing"] = True
             if screenshot:

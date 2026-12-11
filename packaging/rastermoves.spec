@@ -26,7 +26,7 @@ hidden += ["diffusers.pipelines.controlnet.pipeline_controlnet_img2img",
            "diffusers.models.unets.unet_2d_condition", "diffusers.schedulers.scheduling_ddim",
            "diffusers.schedulers.scheduling_euler_discrete", "transformers.models.clip.modeling_clip",
            "transformers.models.clip.tokenization_clip", "transformers.models.clip.tokenization_clip_fast",
-           "onnxruntime", "gdown", "tkinterdnd2", "PIL.ImageTk"]
+           "onnxruntime", "gdown", "tkinterdnd2", "PIL.ImageTk", "PIL._imagingtk", "PIL._tkinter_finder"]
 binaries = collect_dynamic_libs("onnxruntime")
 # Torchvision 0.29 loads _C_stable by filename; the upstream hook still names _C.
 # Include its native libraries at their original paths, including stable-ABI PYDs.

@@ -97,6 +97,8 @@ and ONNX inference on original synthetic fixtures, native Torchvision operators,
 native drag/drop, GUI processing and clean closure. The tests use small public
 checksum-pinned models; neither those weights nor private song assets enter installers.
 Windows acceptance also checks that uninstall preserves the external model project.
+Each job retains a small `native-proof-*` artifact with its reports and any actual
+GUI capture, so reviewers can inspect acceptance without downloading a large installer.
 
 CUDA compilation/provider availability is checked on the hosted CPU runners. The
 reports distinguish those checks from real NVIDIA hardware availability; a successful
