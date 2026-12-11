@@ -23,3 +23,8 @@ models/
 # Local test scratch is never source or release evidence.
 .pytest_cache/
 .test-tmp/
+.desktop-venv/
+.desktop-build/
+.desktop-smoke/
+.build-cache/
+native-dist/

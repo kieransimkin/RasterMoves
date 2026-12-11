@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rastermoves"
-version = "0.4.1"
+version = "0.5.0"
 description = "Local image upscaling with PyTorch/ONNX model plugins and optional refinement. https://kieransimkin.co.uk/"
 readme = "README.md"
 requires-python = ">=3.10"

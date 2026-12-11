@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="330" viewBox="0 0 1050 330" role="img" aria-labelledby="title desc">
+<title id="title">RasterMoves native release pipeline</title><desc id="desc">A tested wheel is frozen into Windows CPU and CUDA installers, Linux CPU and CUDA AppImages, and an Apple Silicon Mac package. Installed-package tests gate publishing and checksums.</desc>
+<rect width="1050" height="330" rx="24" fill="#171124"/>
+<g font-family="Arial,sans-serif" fill="#bff7df"><text x="32" y="44" font-size="24" font-weight="bold">RasterMoves · native desktop releases</text>
+<g fill="none" stroke="#bff7df" stroke-width="2"><rect x="30" y="110" width="180" height="95" rx="12"/><rect x="265" y="75" width="260" height="170" rx="12"/><rect x="580" y="110" width="210" height="95" rx="12"/><rect x="845" y="110" width="175" height="95" rx="12"/></g>
+<g font-size="17" text-anchor="middle"><text x="120" y="146">Tested wheel</text><text x="120" y="173">Exact source commit</text>
+<text x="395" y="108">Five native builds</text><text x="395" y="143">Windows · CPU / CUDA</text><text x="395" y="174">AppImage · CPU / CUDA</text><text x="395" y="205">Apple Silicon · CPU / MPS</text>
+<text x="685" y="145">Install / extract</text><text x="685" y="174">Real GUI + upscale tests</text><text x="932" y="145">Publish artifacts</text><text x="932" y="174">Hashes + build reports</text></g>
+<g stroke="#f5ce85" stroke-width="3" fill="#f5ce85"><path d="M216 157h41m-9-7 9 7-9 7M531 157h41m-9-7 9 7-9 7M796 157h41m-9-7 9 7-9 7"/></g>
+<text x="32" y="293" font-size="15" fill="#f5ce85">Model weights stay separate in the user's project/models/ · Signing state stays explicit</text></g></svg>

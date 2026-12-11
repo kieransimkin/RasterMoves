@@ -136,7 +136,7 @@ def test_publication_gate_and_target_permissions():
     jobs = release["jobs"]
     assert "kieransimkin/RasterMoves" in jobs["prepare"]["if"]
     for name in ("pypi", "testpypi", "github-release", "ghcr"):
-        assert set(jobs[name]["needs"]) == {"prepare", "checks"}
+        assert set(jobs[name]["needs"]) == ({"prepare", "checks"} if name == "testpypi" else {"prepare", "checks", "desktop"})
     assert jobs["pypi"]["environment"]["name"] == "pypi"
     assert jobs["testpypi"]["environment"]["name"] == "testpypi"
     assert jobs["pypi"]["permissions"] == {"id-token": "write"}

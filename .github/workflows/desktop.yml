@@ -1,0 +1,189 @@
+name: Native desktop packages
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      wheel_artifact:
+        type: string
+        default: python-dist
+      sign:
+        type: boolean
+        default: false
+    secrets:
+      WINDOWS_SIGNING_PFX_BASE64:
+        required: false
+      WINDOWS_SIGNING_PFX_PASSWORD:
+        required: false
+      MACOS_CERTIFICATE_BASE64:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      MACOS_APPLICATION_IDENTITY:
+        required: false
+      MACOS_INSTALLER_IDENTITY:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: false
+permissions:
+  contents: read
+jobs:
+  build:
+    name: ${{ matrix.platform }} ${{ matrix.arch }} ${{ matrix.edition }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: Windows, arch: x64, edition: cpu, runner: windows-2022}
+          - {platform: Windows, arch: x64, edition: cuda, runner: windows-2022}
+          - {platform: Linux, arch: x86_64, edition: cpu, runner: ubuntu-22.04}
+          - {platform: Linux, arch: x86_64, edition: cuda, runner: ubuntu-22.04}
+          - {platform: macOS, arch: arm64, edition: cpu, runner: macos-15}
+    env:
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+      PIP_NO_CACHE_DIR: '1'
+      RASTERMOVES_CACHE: ${{ github.workspace }}/.desktop-smoke/project/models
+      HF_HOME: ${{ github.workspace }}/.desktop-smoke/project/models/huggingface
+      TORCH_HOME: ${{ github.workspace }}/.desktop-smoke/project/models/torch
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      WINDOWS_SIGNING_PFX_BASE64: ${{ inputs.sign && secrets.WINDOWS_SIGNING_PFX_BASE64 || '' }}
+      WINDOWS_SIGNING_PFX_PASSWORD: ${{ inputs.sign && secrets.WINDOWS_SIGNING_PFX_PASSWORD || '' }}
+      MACOS_CERTIFICATE_BASE64: ${{ inputs.sign && secrets.MACOS_CERTIFICATE_BASE64 || '' }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ inputs.sign && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+      MACOS_APPLICATION_IDENTITY: ${{ inputs.sign && secrets.MACOS_APPLICATION_IDENTITY || '' }}
+      MACOS_INSTALLER_IDENTITY: ${{ inputs.sign && secrets.MACOS_INSTALLER_IDENTITY || '' }}
+      APPLE_ID: ${{ inputs.sign && secrets.APPLE_ID || '' }}
+      APPLE_TEAM_ID: ${{ inputs.sign && secrets.APPLE_TEAM_ID || '' }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.sign && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: ${{ inputs.wheel_artifact }}
+          path: dist/
+      - name: Preflight native build storage
+        env:
+          RASTERMOVES_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python scripts/build_desktop.py space --edition ${{ matrix.edition }}
+      - name: Install Linux desktop packaging prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb libxcb1 libx11-6 libxext6 libxrender1 libxft2 libfontconfig1 libfuse2 squashfs-tools
+      - name: Prepare isolated builder and matching runtime edition
+        shell: bash
+        env:
+          EDITION: ${{ matrix.edition }}
+        run: |
+          python -m venv .desktop-venv
+          if [ "$RUNNER_OS" = Windows ]; then PY=.desktop-venv/Scripts/python.exe; else PY=.desktop-venv/bin/python; fi
+          "$PY" -m pip install --upgrade pip wheel setuptools
+          "$PY" -m pip install pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.11
+          if [ "$RUNNER_OS" = macOS ]; then
+            "$PY" -m pip install torch==2.14.1 torchvision==0.29.1
+          elif [ "$EDITION" = cuda ]; then
+            "$PY" -m pip install --index-url https://download.pytorch.org/whl/cu130 torch==2.14.1 torchvision==0.29.1
+          else
+            "$PY" -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.14.1 torchvision==0.29.1
+          fi
+          WHEEL=$(find dist -maxdepth 1 -name '*.whl' -print -quit)
+          "$PY" -m pip install "${WHEEL}[torch,gui,gdrive,refine,trace]"
+          if [ "$EDITION" = cuda ]; then "$PY" -m pip install onnxruntime-gpu==1.30.0; else "$PY" -m pip install onnxruntime==1.30.0; fi
+          "$PY" -m pip check
+          "$PY" -c "import torch, torchvision; from torchvision import extension; assert extension._has_ops(); print('PyTorch:', torch.__version__, 'CUDA:', torch.version.cuda, 'Torchvision:', torchvision.__version__)"
+      - name: Import optional Windows signing certificate
+        if: runner.os == 'Windows' && env.WINDOWS_SIGNING_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $nativeCert = Join-Path $env:RUNNER_TEMP 'rastermoves-native-signing.pfx'
+          [IO.File]::WriteAllBytes($nativeCert, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX_BASE64))
+          "WINDOWS_SIGNING_PFX_PATH=$nativeCert" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $nativeSignTool = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $nativeSignTool) { throw 'Windows SDK signtool is unavailable.' }
+          $nativeSignTool.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Import optional Apple Developer ID certificates
+        if: runner.os == 'macOS' && env.MACOS_CERTIFICATE_BASE64 != ''
+        shell: bash
+        run: |
+          test -n "$MACOS_APPLICATION_IDENTITY" && test -n "$MACOS_INSTALLER_IDENTITY"
+          CERT="$RUNNER_TEMP/rastermoves-native-signing.p12"
+          KEYCHAIN="$RUNNER_TEMP/rastermoves-native-signing.keychain-db"
+          printf '%s' "$MACOS_CERTIFICATE_BASE64" | base64 --decode > "$CERT"
+          security create-keychain -p "$MACOS_CERTIFICATE_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$MACOS_CERTIFICATE_PASSWORD" "$KEYCHAIN"
+          security import "$CERT" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$MACOS_CERTIFICATE_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+      - name: Freeze the tested installed wheel
+        shell: bash
+        env:
+          EDITION: ${{ matrix.edition }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then PY=.desktop-venv/Scripts/python.exe; else PY=.desktop-venv/bin/python; fi
+          "$PY" scripts/build_desktop.py freeze --edition "$EDITION"
+      - name: Remove builder dependencies before package acceptance
+        run: python scripts/build_desktop.py remove-build-env
+      - name: Generate the native installer or AppImage
+        run: python scripts/build_desktop.py package
+      - name: Remove the unpackaged runtime before installer tests
+        run: python scripts/build_desktop.py remove-frozen
+      - name: Install/extract and test the actual distribution
+        run: python scripts/build_desktop.py validate
+      - name: Retain small native acceptance reports and GUI captures
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-proof-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.edition }}
+          path: |
+            native-dist/*.smoke.json
+            native-dist/*.build.json
+            native-dist/*.png
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.edition }}
+          path: native-dist/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-debug-${{ matrix.platform }}-${{ matrix.arch }}-${{ matrix.edition }}
+          path: |
+            .desktop-build/disk-preflight.json
+            .desktop-build/work/**/warn-*.txt
+            native-dist/*.json
+            .desktop-smoke/*.log
+          retention-days: 7
+      - name: Remove optional Windows signing credentials
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nativeCert = Join-Path $env:RUNNER_TEMP 'rastermoves-native-signing.pfx'
+          Remove-Item -LiteralPath $nativeCert -ErrorAction SilentlyContinue
+      - name: Remove optional Apple signing credentials
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [ -e "$RUNNER_TEMP/rastermoves-native-signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/rastermoves-native-signing.keychain-db"
+          fi
+          rm -f -- "$RUNNER_TEMP/rastermoves-native-signing.p12"
