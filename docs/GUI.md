@@ -115,3 +115,7 @@ a synthetic test backend. Download tests also observe incremental provider bytes
 These controlled fixtures establish GUI/engine integration; the captured demonstration
 separately exercises the selected real pretrained model. They do not qualify every
 catalogue model, accelerator, provider account or optional refiner.
+
+### Video input
+
+Browse or drop a video and choose one model with refinement set to None. The original and result panes show the first frame. The output folder contains the upscaled MKV with its compatible audio tracks. Cancel stops at a frame boundary. See the [CLI example and demonstration](../README.md#upscale-a-video).

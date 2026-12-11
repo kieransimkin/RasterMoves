@@ -47,6 +47,10 @@ def parser():
     download.add_argument("--strict-checksums", action="store_true")
     commands.add_parser("doctor", help="Show installed runtime versions and available devices.")
     up = commands.add_parser("upscale", help="Upscale one image or a directory; weights are downloaded on first use.")
+    video = commands.add_parser("video", help="Upscale a video with one model and copy its audio.")
+    video.add_argument("input", type=Path)
+    video.add_argument("-o", "--output", required=True, type=Path)
+    video.add_argument("-m", "--model")
     up.add_argument("input", type=Path)
     up.add_argument("-o", "--output", type=Path)
     selection = up.add_mutually_exclusive_group()
@@ -57,20 +61,21 @@ def parser():
     up.add_argument("--sync-models", action="store_true", help="With --all-models, refresh the full OpenModelDB catalogue first (metadata only).")
     up.add_argument("--dry-run", action="store_true", help="With --all-models, print the model/output plan without downloading weights.")
     up.add_argument("--resume", action="store_true", help="With --all-models, reuse verified successes and retry failed/interrupted models.")
-    up.add_argument("--native-scale", type=int, help="Required for a standalone local ONNX file.")
-    up.add_argument("--backend", default="auto", help="auto, spandrel, onnx, or an external backend name.")
-    up.add_argument("--device", default="auto", help="auto, cpu, cuda, cuda:N; also mps with PyTorch.")
-    up.add_argument("--precision", choices=["fp32", "fp16"], default="fp32")
-    up.add_argument("--tile", type=int, default=256, help="Core tile size in input pixels; 0 = whole image.")
-    up.add_argument("--overlap", type=int, default=32, help="Feathered core overlap, in input pixels.")
-    up.add_argument("--tile-pad", type=int, default=16, help="Extra context halo around each tile, in input pixels.")
-    up.add_argument("--force-tiling", action="store_true", help="Override a model's global-context tiling guidance.")
-    sizing = up.add_mutually_exclusive_group()
-    sizing.add_argument("--scale", type=float, help="Final scale, after the native neural pass and Lanczos resizing.")
-    sizing.add_argument("--width", type=int)
-    sizing.add_argument("--height", type=int)
-    sizing.add_argument("--long-edge", type=int)
-    up.add_argument("--max-output-mp", type=float, default=64, help="Native AND final output pixel limit (default 64 MP).")
+    for command in (up, video):
+        command.add_argument("--native-scale", type=int, help="Required for a standalone local ONNX file.")
+        command.add_argument("--backend", default="auto", help="auto, spandrel, onnx, or an external backend name.")
+        command.add_argument("--device", default="auto", help="auto, cpu, cuda, cuda:N; also mps with PyTorch.")
+        command.add_argument("--precision", choices=["fp32", "fp16"], default="fp32")
+        command.add_argument("--tile", type=int, default=256, help="Core tile size in input pixels; 0 = whole image.")
+        command.add_argument("--overlap", type=int, default=32, help="Feathered core overlap, in input pixels.")
+        command.add_argument("--tile-pad", type=int, default=16, help="Extra context halo around each tile, in input pixels.")
+        command.add_argument("--force-tiling", action="store_true", help="Override a model's global-context tiling guidance.")
+        sizing = command.add_mutually_exclusive_group()
+        sizing.add_argument("--scale", type=float, help="Final scale, after the native neural pass and Lanczos resizing.")
+        sizing.add_argument("--width", type=int)
+        sizing.add_argument("--height", type=int)
+        sizing.add_argument("--long-edge", type=int)
+        command.add_argument("--max-output-mp", type=float, default=64, help="Native AND final output pixel limit (default 64 MP).")
     up.add_argument("--alpha", choices=["lanczos", "model"], default="lanczos")
     up.add_argument("--recursive", action="store_true")
     up.add_argument("--format", choices=["png", "webp", "jpg", "tiff"], default="png", help="Directory/default output format.")
@@ -83,6 +88,11 @@ def parser():
     up.add_argument("--offline", action="store_true")
     up.add_argument("--strict-checksums", action="store_true")
     up.add_argument("--extra-arches", action="store_true", help="Opt in to installed extra architectures with additional licences.")
+    video.add_argument("--model-file", type=Path)
+    video.add_argument("--overwrite", action="store_true")
+    video.add_argument("--offline", action="store_true")
+    video.add_argument("--strict-checksums", action="store_true")
+    video.add_argument("--extra-arches", action="store_true")
     from .refinement.cli import add_arguments
     add_arguments(commands, up)
     return p
@@ -201,6 +211,21 @@ def _all_models(args) -> int:
 
 
 def run(args) -> int:
+    if args.command == "video":
+        from .video import upscale_video
+        with Upscaler(args.model, model_file=args.model_file, native_scale=args.native_scale,
+                      cache_dir=args.cache_dir, device=args.device, backend=args.backend,
+                      precision=args.precision, offline=args.offline, strict_checksums=args.strict_checksums,
+                      extra_arches=args.extra_arches, model_dirs=args.plugin_dir,
+                      external_plugins=args.external_plugins) as up:
+            def progress(index, total):
+                if index == 1 or index % 30 == 0:
+                    print(f"Frame {index}/{total or '?'}", file=sys.stderr)
+            print(upscale_video(args.input, args.output, up, overwrite=args.overwrite, on_frame=progress,
+                                tile=args.tile, overlap=args.overlap, tile_pad=args.tile_pad,
+                                force_tiling=args.force_tiling, max_output_mp=args.max_output_mp,
+                                scale=args.scale, width=args.width, height=args.height, long_edge=args.long_edge))
+        return 0
     if args.command == "gui":
         from .gui import main as gui_main
         options = [str(args.input)] if args.input else []

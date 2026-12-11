@@ -166,7 +166,7 @@ class Upscaler:
     @traced("upscale_image")
     def upscale_image(self, image: Image.Image, *, tile=256, overlap=32, tile_pad=16,
                       scale=None, width=None, height=None, long_edge=None, alpha="lanczos",
-                      max_output_mp=64, force_tiling=False, progress=None) -> Image.Image:
+                      max_output_mp=64, force_tiling=False, progress=None, record_report=True) -> Image.Image:
         if not math.isfinite(max_output_mp) or max_output_mp <= 0:
             raise UpscaleError("max_output_mp must be finite and positive.")
         if alpha not in {"lanczos", "model"}:
@@ -211,6 +211,9 @@ class Upscaler:
             if icc and loaded.output_channels == 3:
                 output.info["icc_profile"] = icc
         # EXIF is intentionally not copied: orientation is applied; stale dimensions/GPS are omitted.
+        if not record_report:
+            self.last_report = None
+            return output
         with span("report_checksum"):
             weight_digest = sha256_file(self.weight_path) if self.weight_path else None
         self.last_report = {
