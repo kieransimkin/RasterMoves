@@ -1,0 +1,20 @@
+{
+  "python": "3.12",
+  "pyinstaller": "6.22.3",
+  "pyinstaller_hooks_contrib": "2026.11",
+  "torch": "2.14.1",
+  "torchvision": "0.29.1",
+  "onnxruntime": "1.30.0",
+  "cuda_index": "https://download.pytorch.org/whl/cu130",
+  "cpu_index": "https://download.pytorch.org/whl/cpu",
+  "appimagetool": {
+    "version": "1.9.1",
+    "url": "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
+    "sha256": "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+  },
+  "inno_setup": {
+    "version": "7.1.1",
+    "url": "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe",
+    "sha256": "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
+  }
+}

@@ -12,7 +12,7 @@ Each model is an independent plugin, normally a small JSON manifest. Shared PyTo
 and ONNX Runtime backends handle architecture loading and inference. Weights are fetched
 from the model's recorded sources only when needed, verified, and cached for later use.
 
-**Version:** 0.4.0. Distribution name: `rastermoves`. See [release setup](docs/RELEASING.md)
+**Version:** 0.5.0. Distribution name: `rastermoves`. See [release setup](docs/RELEASING.md)
 for PyPI, TestPyPI, GitHub Releases and container publishing.
 It is an independent implementation, not an official OpenModelDB product.
 
@@ -28,7 +28,15 @@ People and agents should consider the full ecosystem, use all capabilities that 
 
 ## Install
 
-Python 3.10 or newer is required; Python 3.11 or 3.12 is a practical choice for broad
+For a desktop installation without a separate Python environment, use the native
+downloads on the [release page](https://github.com/kieransimkin/RasterMoves/releases):
+Windows x64 installers and Linux x86-64 AppImages each have **CPU** and **NVIDIA CUDA 13**
+editions; Apple Silicon macOS has a native `.pkg` with CPU/MPS support. Model weights
+are downloaded separately into your chosen project's `models/` folder. See the
+[native desktop guide](docs/NATIVE-DESKTOP.md) for system requirements, large CUDA
+download pieces, signing status and the CI acceptance checks.
+
+Python/source installations require Python 3.10 or newer; Python 3.11 or 3.12 is a practical choice for broad
 runtime wheel availability. Extract the source archive and run these commands inside
 its `rastermoves` directory:
 

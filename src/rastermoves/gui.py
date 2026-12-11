@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import queue
 import threading
 import time
@@ -117,10 +118,16 @@ class RasterMovesGUI:
         self.selected_ids = {DEFAULT_MODEL}
         self.project_dir = Path(project_dir or project_root()).expanduser().resolve()
         self.cache = cache_dir(self.project_dir / "models")
+        self._bind_model_caches()
         self.registry = Registry(self.cache)
         self.specs = self.registry.search()
         self.visible_specs = []
         self._build()
+        from .desktop import build_info
+        native = build_info()
+        if native:
+            edition = native["edition"].upper()
+            root.title(f"RasterMoves {__version__} — {edition}")
         self._install_drop_target()
         self._refresh_models()
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -131,6 +138,12 @@ class RasterMovesGUI:
     def _track(self, widget, state="normal"):
         self.controls.append((widget, state))
         return widget
+
+    def _bind_model_caches(self):
+        for name, relative in {"HF_HOME": "huggingface", "TORCH_HOME": "torch",
+                               "CUDA_CACHE_PATH": "cuda", "TRITON_CACHE_DIR": "triton",
+                               "TORCHINDUCTOR_CACHE_DIR": "torchinductor"}.items():
+            os.environ[name] = str(self.cache / relative)
 
     def _build(self):
         style = ttk.Style(self.root)
@@ -325,6 +338,7 @@ class RasterMovesGUI:
             messagebox.showerror("RasterMoves", str(exc), parent=self.root)
             return
         self.project_dir, self.cache, self.registry, self.specs = project, cache, registry, specs
+        self._bind_model_caches()
         self.project_label.configure(text=f"Models: {cache}")
         self._refresh_models()
 
@@ -638,7 +652,15 @@ class RasterMovesGUI:
                     self._append_log(f"Preview unavailable: {exc}")
 
 
-def main(argv=None) -> int:
+def create_root():
+    try:
+        from tkinterdnd2 import TkinterDnD
+    except ImportError:
+        return tk.Tk()
+    return TkinterDnD.Tk()
+
+
+def main(argv=None, *, require_project=False) -> int:
     parser = argparse.ArgumentParser(description="RasterMoves desktop image upscaler and model manager.")
     parser.add_argument("input", type=Path, nargs="?", help="Optional image to open.")
     parser.add_argument("--project-dir", type=Path, help="Project root; weights and provider caches use its models/ folder.")
@@ -647,15 +669,16 @@ def main(argv=None) -> int:
     if tk is None:
         parser.error("Tkinter is required for the desktop window. Install Python's Tk support (python3-tk on Linux).")
     try:
-        try:
-            from tkinterdnd2 import TkinterDnD
-        except ImportError:
-            root = tk.Tk()
-        else:
-            root = TkinterDnD.Tk()
+        root = create_root()
     except tk.TclError as exc:
         parser.exit(1, f"Cannot open the RasterMoves desktop window: {exc}\n")
     try:
+        if require_project and args.project_dir is None:
+            from .desktop import select_project
+            args.project_dir = select_project(root)
+            if args.project_dir is None:
+                root.destroy()
+                return 0
         RasterMovesGUI(root, project_dir=args.project_dir, input_path=args.input)
         root.mainloop()
     except (OSError, UpscaleError) as exc:

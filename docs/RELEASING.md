@@ -1,5 +1,20 @@
 # Publishing RasterMoves
 
+## Native desktop releases
+
+Production tags now require the five native builds in
+[the desktop guide](NATIVE-DESKTOP.md): Windows x64 and Linux x86-64 CPU/CUDA editions,
+plus an Apple Silicon macOS `.pkg`. The same reusable workflow builds pull-request
+candidates. Native installers are tested after removing their builder environment;
+real PyTorch/ONNX upscales and a native GUI run gate publication. Model weights remain
+external project-local downloads. Optional signing inputs, large-file pieces and
+the complete checksum/build manifests are documented in that guide.
+
+![Native release build and acceptance contract](media/native-release-pipeline.svg)
+
+Generated explanatory diagram; actual platform receipts and available screenshots
+are published with the native packages. A diagram is not native execution evidence.
+
 ## Destinations and triggers
 
 | Destination | Artifacts | Trigger/configuration |

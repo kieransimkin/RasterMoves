@@ -1,0 +1,56 @@
+# PyInstaller 6.22.3; freeze the tested installed wheel, never a copied private engine.
+from pathlib import Path
+import importlib.metadata
+import os
+import sys
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules, copy_metadata
+
+root = Path(SPECPATH).parent
+generated = Path(os.environ["RASTERMOVES_DESKTOP_GENERATED"])
+datas = [(str(generated / "_desktop_build.json"), "rastermoves"),
+         (str(root / "LICENSE"), "licenses/rastermoves"),
+         (str(root / "THIRD_PARTY_NOTICES.md"), "licenses/rastermoves")]
+datas += [(str(generated / "licenses"), "licenses")]
+datas += collect_data_files("rastermoves", includes=["models/*.json", "py.typed"])
+datas += collect_data_files("tkinterdnd2")
+datas += collect_data_files("diffusers")
+datas += collect_data_files("transformers")
+for distribution in importlib.metadata.distributions():
+    name = distribution.metadata.get("Name")
+    if name:
+        datas += copy_metadata(name)
+hidden = collect_submodules("rastermoves") + collect_submodules("spandrel")
+hidden += ["diffusers.pipelines.controlnet.pipeline_controlnet_img2img",
+           "diffusers.pipelines.controlnet.pipeline_controlnet_sd_xl_img2img",
+           "diffusers.models.controlnets.controlnet", "diffusers.models.autoencoders.autoencoder_kl",
+           "diffusers.models.unets.unet_2d_condition", "diffusers.schedulers.scheduling_ddim",
+           "diffusers.schedulers.scheduling_euler_discrete", "transformers.models.clip.modeling_clip",
+           "transformers.models.clip.tokenization_clip", "transformers.models.clip.tokenization_clip_fast",
+           "onnxruntime", "gdown", "tkinterdnd2", "PIL.ImageTk"]
+binaries = collect_dynamic_libs("onnxruntime")
+if sys.platform == "win32":
+    for name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll"):
+        library = Path(os.environ["WINDIR"]) / "System32" / name
+        if library.is_file():
+            binaries.append((str(library), "."))
+a = Analysis([str(root / "packaging/frozen_main.py")], pathex=[], binaries=binaries, datas=datas,
+             hiddenimports=hidden, hookspath=[str(root / "packaging/hooks")],
+             runtime_hooks=[str(root / "packaging/hooks/rthook-rastermoves-cuda.py")],
+             excludes=["pytest", "IPython", "tensorflow", "jax", "flax"], noarchive=False)
+pyz = PYZ(a.pure)
+icon = generated / ("RasterMoves.icns" if sys.platform == "darwin" else "RasterMoves.ico")
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="RasterMoves", debug=False,
+          strip=False, upx=False, console=sys.platform.startswith("linux"),
+          icon=str(icon) if sys.platform in {"darwin", "win32"} else None,
+          codesign_identity=os.environ.get("MACOS_APPLICATION_IDENTITY") or None,
+          entitlements_file=str(root / "packaging/macos.entitlements.plist") if sys.platform == "darwin" else None)
+coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="RasterMoves")
+if sys.platform == "darwin":
+    app = BUNDLE(coll, name="RasterMoves.app", icon=str(icon),
+                 bundle_identifier="uk.co.kieransimkin.RasterMoves",
+                 codesign_identity=os.environ.get("MACOS_APPLICATION_IDENTITY") or None,
+                 entitlements_file=str(root / "packaging/macos.entitlements.plist"),
+                 info_plist={"CFBundleShortVersionString": importlib.metadata.version("rastermoves"),
+                             "CFBundleVersion": importlib.metadata.version("rastermoves"),
+                             "LSMinimumSystemVersion": "14.0",
+                             "NSHighResolutionCapable": True})

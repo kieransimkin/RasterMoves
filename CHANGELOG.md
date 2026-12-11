@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 - 2026-12-11
+
+- Build standalone Windows x64 installers and Linux x86-64 AppImages in separate CPU/CUDA 13 editions, plus an Apple Silicon macOS CPU/MPS installer package.
+- Freeze the exact tested wheel with Python, PyTorch, ONNX Runtime, drag/drop and refinement dependencies; download model weights into the user's selected project instead of the installation folder.
+- Validate installed/extracted packages after removing the builder environment, including real PyTorch/ONNX upscales, a native GUI run, integrity reports and project preservation during Windows uninstall.
+- Gate production publication on the complete native matrix, attach all installers and SHA-256 manifests, and support Windows signatures and Apple signing/notarization when repository credentials exist.
+- Split oversized AppImages into verified release pieces with a reassembly downloader; use native Inno Setup data slices for large Windows editions.
+
 ## 0.4.0 - 2026-12-10
 
 - Extend the Python/Tk desktop GUI with a project chooser, searchable multi-model selection, backend/device/precision controls, aspect-preserving final sizing and unique output folders.
