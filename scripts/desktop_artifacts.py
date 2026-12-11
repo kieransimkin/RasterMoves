@@ -108,6 +108,8 @@ def aggregate(directory: Path, *, version: str, commit: str) -> dict:
             raise ValueError("Native package lacks frozen runtime acceptance")
         if not data["validation"].get("gui_processing") or not data["validation"].get("onnx_model"):
             raise ValueError("Native package lacks GUI/ONNX processing acceptance")
+        if data["validation"].get("video", {}).get("status") != "passed" or not data["validation"].get("gui_video_processing"):
+            raise ValueError("Native package lacks video codec/GUI acceptance")
         if data["edition"] == "cuda" and not str(data["validation"].get("torch_cuda")).startswith("13."):
             raise ValueError("CUDA edition has the wrong runtime")
         identities.add(identity)

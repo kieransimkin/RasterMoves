@@ -15,11 +15,12 @@ datas += collect_data_files("rastermoves", includes=["models/*.json", "py.typed"
 datas += collect_data_files("tkinterdnd2")
 datas += collect_data_files("diffusers")
 datas += collect_data_files("transformers")
+datas += collect_data_files("av")
 for distribution in importlib.metadata.distributions():
     name = distribution.metadata.get("Name")
     if name:
         datas += copy_metadata(name)
-hidden = collect_submodules("rastermoves") + collect_submodules("spandrel")
+hidden = collect_submodules("rastermoves") + collect_submodules("spandrel") + collect_submodules("av")
 hidden += ["diffusers.pipelines.controlnet.pipeline_controlnet_img2img",
            "diffusers.pipelines.controlnet.pipeline_controlnet_sd_xl_img2img",
            "diffusers.models.controlnets.controlnet", "diffusers.models.autoencoders.autoencoder_kl",
@@ -31,6 +32,7 @@ binaries = collect_dynamic_libs("onnxruntime")
 # Torchvision 0.29 loads _C_stable by filename; the upstream hook still names _C.
 # Include its native libraries at their original paths, including stable-ABI PYDs.
 binaries += collect_dynamic_libs("torchvision", search_patterns=["*.dll", "*.pyd", "*.so", "*.dylib"])
+binaries += collect_dynamic_libs("av", search_patterns=["*.dll", "*.pyd", "*.so", "*.so.*", "*.dylib"])
 if sys.platform == "win32":
     for name in ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll"):
         library = Path(os.environ["WINDIR"]) / "System32" / name

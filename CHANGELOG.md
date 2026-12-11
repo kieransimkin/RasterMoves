@@ -7,6 +7,11 @@
 - Validate installed/extracted packages after removing the builder environment, including real PyTorch/ONNX upscales, a native GUI run, integrity reports and project preservation during Windows uninstall.
 - Gate production publication on the complete native matrix, attach all installers and SHA-256 manifests, and support Windows signatures and Apple signing/notarization when repository credentials exist.
 - Split oversized AppImages into verified release pieces with a reassembly downloader; use native Inno Setup data slices for large Windows editions.
+- Include the current video GUI, PyAV codecs and native-library dependencies; verify packaged video upscaling, timestamps, audio and poster previews.
+
+## 0.4.1 - 2026-12-11
+
+- Upscale video through the CLI or desktop app with one model session, source frame timestamps and audio stream copying.
 
 ## 0.4.0 - 2026-12-10
 

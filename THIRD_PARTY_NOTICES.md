@@ -25,11 +25,13 @@ non-commercial restrictions or attribution/share-alike requirements.
 ## Runtime dependencies
 
 PyTorch, torchvision, Spandrel, ONNX Runtime, safetensors, Hugging Face Hub, gdown,
-Pillow, NumPy, requests, platformdirs and filelock retain their upstream licences.
+Pillow, NumPy, requests, platformdirs, filelock and PyAV retain their upstream licences.
 Python installations install them separately; native desktop packages include the
 selected runtime dependencies, their distribution metadata and licence/notice files
 under `licenses/`, with a `COMPONENTS.json` inventory. CUDA editions also retain the
 NVIDIA libraries' supplied licences and notices. No pretrained weights are included.
+PyAV's binary wheels also supply FFmpeg codec libraries; their component notices
+and the PyAV distribution's licence files remain with the native package inventory.
 Optional spandrel-extra-arches can add architectures with
 additional or different terms. Consult the licences in the installed packages.
 

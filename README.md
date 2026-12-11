@@ -16,6 +16,21 @@ from the model's recorded sources only when needed, verified, and cached for lat
 for PyPI, TestPyPI, GitHub Releases and container publishing.
 It is an independent implementation, not an official OpenModelDB product.
 
+## Upscale a video
+
+Install the video extra alongside your neural backend. For example, to process a clip with an ONNX model:
+
+```sh
+pip install 'rastermoves[video,onnx]'
+rastermoves --cache-dir ./models video clip.mp4 -o clip-4x.mkv --model-file ./model.onnx --native-scale 4
+```
+
+The CLI and desktop app stream frames through one loaded image model. Each output frame uses the source presentation timestamp, including for variable-frame-rate footage. Audio tracks are copied into the output container. Choose Matroska if MP4 cannot carry a source audio codec. Use `--width`, `--height`, `--long-edge` or `--scale` for a different final size. Existing outputs require `--overwrite`.
+
+Output is 8-bit H.264 for progressive SDR footage. Only the first video track and audio tracks are included. Subtitles, chapters, alpha, HDR and temporal enhancement are outside this mode. Normalize rotated or interlaced footage first. In the desktop app, browse or drop a clip, select one model, set refinement to None and run. The comparison shows the first frame and the activity log gives the saved MKV path.
+
+[Watch the 60 fps model output from a synthetic test pattern](docs/media/video-upscale.mp4).
+
 ## Before every new workflow
 
 Check the latest stable official release and the actual installed/imported version before starting; do not infer currency from a directory name or a development checkout. Read the current release notes, tagged capability documentation and relevant Potential problems. Use the [DanceFlow release preflight](https://github.com/kieransimkin/DanceFlow/blob/main/docs/workflows/release-preflight.md) and [complete capability references](https://github.com/kieransimkin/DanceFlow/blob/main/docs/capabilities/index.md).
@@ -32,7 +47,8 @@ For a desktop installation without a separate Python environment, use the native
 downloads on the [release page](https://github.com/kieransimkin/RasterMoves/releases):
 Windows x64 installers and Linux x86-64 AppImages each have **CPU** and **NVIDIA CUDA 13**
 editions; Apple Silicon macOS has a native `.pkg` with CPU/MPS support. Model weights
-are downloaded separately into your chosen project's `models/` folder. See the
+are downloaded separately into your chosen project's `models/` folder. These packages
+include the current image/video GUI and its PyAV codecs. See the
 [native desktop guide](docs/NATIVE-DESKTOP.md) for system requirements, large CUDA
 download pieces, signing status and the CI acceptance checks.
 
@@ -174,10 +190,10 @@ current blocking provider call before cancellation takes effect. During inferenc
 after model** retains the completed model before stopping. Closing the window waits for
 the worker to return safely. Failures and interrupted runs are recorded accurately.
 
-![RasterMoves 0.4.0 desktop GUI comparing an original synthetic fixture with a real upscaled result](https://raw.githubusercontent.com/kieransimkin/RasterMoves/v0.4.0/docs/media/rastermoves-gui.png)
+![RasterMoves 0.4.1 desktop GUI comparing an original synthetic fixture with a real upscaled result](https://raw.githubusercontent.com/kieransimkin/RasterMoves/v0.4.1/docs/media/rastermoves-gui.png)
 
 Actual Windows interface and SPANkendata ONNX output using an original synthetic
-fixture. See the [desktop guide and recorded demonstration](https://github.com/kieransimkin/RasterMoves/blob/v0.4.0/docs/GUI.md) for setup,
+fixture. See the [desktop guide and recorded demonstration](https://github.com/kieransimkin/RasterMoves/blob/v0.4.1/docs/GUI.md) for setup,
 model storage, download behaviour, and native test commands.
 
 `tkinterdnd2` is optional and only supplies native drag/drop; the file-open dialog works

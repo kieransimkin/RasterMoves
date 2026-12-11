@@ -24,7 +24,8 @@ from . import __version__
 from .downloads import Downloader
 from .errors import DownloadCancelled, UpscaleError
 from .paths import cache_dir, project_root
-from .pipeline import DEFAULT_MODEL
+from .pipeline import DEFAULT_MODEL, Upscaler
+from .video import VIDEO_SUFFIXES, poster, upscale_video
 from .refinement.specs import BUILTINS
 from .registry import Registry
 from .specs import ModelSpec
@@ -157,7 +158,7 @@ class RasterMovesGUI:
         header = ttk.Frame(outer)
         header.pack(fill="x", pady=(0, 12))
         ttk.Label(header, text="RasterMoves", style="Title.TLabel").pack(side="left")
-        ttk.Label(header, text=f"  {__version__}   ·   Local image upscaling & comparison").pack(side="left")
+        ttk.Label(header, text=f"  {__version__}   ·   Local image and video upscaling").pack(side="left")
         project = ttk.Frame(outer)
         project.pack(fill="x", pady=(0, 12))
         self.project_label = ttk.Label(project, text=f"Models: {self.cache}", anchor="w")
@@ -179,10 +180,10 @@ class RasterMovesGUI:
         controls.bind("<Configure>", lambda _e: scroller.configure(scrollregion=scroller.bbox("all")))
         scroller.bind("<Configure>", lambda e: scroller.itemconfigure(window, width=e.width))
 
-        ttk.Label(controls, text="1   INPUT IMAGE", style="Section.TLabel").pack(anchor="w")
-        self.drop = ttk.Label(controls, text="Drop an image here", anchor="center", relief="groove", padding=12)
+        ttk.Label(controls, text="1   INPUT MEDIA", style="Section.TLabel").pack(anchor="w")
+        self.drop = ttk.Label(controls, text="Drop an image or video here", anchor="center", relief="groove", padding=12)
         self.drop.pack(fill="x", pady=(6, 4))
-        self._track(ttk.Button(controls, text="Browse image…", command=self.browse)).pack(fill="x")
+        self._track(ttk.Button(controls, text="Browse…", command=self.browse)).pack(fill="x")
         self.input_label = ttk.Label(controls, text="PNG, JPEG, WebP, BMP or TIFF", wraplength=330)
         self.input_label.pack(anchor="w", pady=(5, 12))
 
@@ -283,7 +284,7 @@ class RasterMovesGUI:
         self.cancel_button.pack(side="left")
         self.progress = ttk.Progressbar(footer, maximum=100)
         self.progress.pack(side="right", fill="x", expand=True, padx=(16, 0))
-        self.status = tk.StringVar(value="Choose an image and model. Missing weights download automatically when you run.")
+        self.status = tk.StringVar(value="Choose an image or video and model. Missing weights download automatically when you run.")
         ttk.Label(outer, textvariable=self.status, wraplength=1180).pack(anchor="w", pady=(8, 0))
 
     def _install_drop_target(self):
@@ -292,7 +293,7 @@ class RasterMovesGUI:
             self.drop.drop_target_register(DND_FILES)
             self.drop.dnd_bind("<<Drop>>", self._on_drop)
         except (ImportError, AttributeError, tk.TclError):
-            self.drop.configure(text="Choose an image with Browse\nInstall the gui extra for drag and drop")
+            self.drop.configure(text="Choose an image or video with Browse\nInstall the gui extra for drag and drop")
 
     def _on_drop(self, event):
         if not self.busy:
@@ -301,7 +302,8 @@ class RasterMovesGUI:
                 self.set_source(Path(paths[0]))
 
     def browse(self):
-        name = filedialog.askopenfilename(filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff")])
+        name = filedialog.askopenfilename(filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"),
+                                               ("Videos", " ".join("*" + ext for ext in sorted(VIDEO_SUFFIXES)))])
         if name:
             self.set_source(Path(name))
 
@@ -310,10 +312,13 @@ class RasterMovesGUI:
             return
         path = path.expanduser().resolve()
         try:
-            if path.suffix.lower() not in SUPPORTED_INPUTS:
+            if path.suffix.lower() in VIDEO_SUFFIXES:
+                poster(path).close()
+            elif path.suffix.lower() not in SUPPORTED_INPUTS:
                 raise UpscaleError("Select a supported image file.")
-            with Image.open(path) as image:
-                image.verify()
+            else:
+                with Image.open(path) as image:
+                    image.verify()
         except (OSError, ValueError, UpscaleError) as exc:
             messagebox.showerror("RasterMoves", str(exc), parent=self.root)
             return
@@ -407,7 +412,10 @@ class RasterMovesGUI:
         if not specs:
             raise UpscaleError("Select at least one model.")
         if processing and self.source is None:
-            raise UpscaleError("Choose an input image first.")
+            raise UpscaleError("Choose an input image or video first.")
+        if processing and self.source.suffix.lower() in VIDEO_SUFFIXES:
+            if len(specs) != 1 or self.refiner.get() != "None":
+                raise UpscaleError("For video, select one upscale model and set refinement to None.")
         if processing and self.device.get() == "cpu" and self.precision.get() == "fp16":
             raise UpscaleError("Choose fp32 for CPU processing.")
         parent = (Path(self.output_parent.get()).expanduser().resolve()
@@ -459,7 +467,8 @@ class RasterMovesGUI:
             raise DownloadCancelled("Cancelled. Completed models and results are retained.")
 
     def _download_models(self, request, run_after):
-        if run_after:
+        video = run_after and request.source.suffix.lower() in VIDEO_SUFFIXES
+        if run_after and not video:
             _validate(request.source, request.output, "png", request.image_options)
         failures = 0
         for index, spec in enumerate(request.specs, 1):
@@ -497,11 +506,31 @@ class RasterMovesGUI:
                 self.events.put(("log", f"{spec.id}: {'; '.join(errors) or 'No matching weight resource.'}"))
             self.events.put(("progress", index / len(request.specs) * 100,
                              f"Prepared {index}/{len(request.specs)} models · {failures} failed"))
-        if run_after:
+        if video:
+            if failures:
+                raise UpscaleError("Video model preparation failed. See the download log.")
+            self._run_video(request)
+        elif run_after:
             self._run_sweep(request)
         else:
             self.events.put(("status", f"Model preparation finished: {len(request.specs) - failures} ready, "
                              f"{failures} failed. Folder: {request.cache}"))
+
+    def _run_video(self, request):
+        self._check_cancelled()
+        request.output.mkdir()
+        output = request.output / (request.source.stem + "-upscaled.mkv")
+
+        def progress(index, total):
+            self._check_cancelled()
+            if index == 1 or index % 10 == 0:
+                self.events.put(("progress", index / total * 100 if total else None, f"Frame {index}"))
+
+        with Upscaler(request.specs[0].id, registry=request.registry, cache_dir=request.cache,
+                      offline=True, strict_checksums=request.strict_checksums, device=request.device,
+                      backend=request.backend, precision=request.precision) as up:
+            upscale_video(request.source, output, up, on_frame=progress, **request.image_options)
+        self.events.put(("video_complete", output))
 
     def _run_sweep(self, request):
         self._check_cancelled()
@@ -592,6 +621,17 @@ class RasterMovesGUI:
                     self.cancel_button.configure(text=event[1])
                 elif kind == "busy":
                     self._set_busy(event[1])
+                elif kind == "video_complete":
+                    output = event[1]
+                    self.entries.append(("Upscaled video", output))
+                    self.output_dir = output.parent
+                    self.result_box.configure(values=["Upscaled video"])
+                    self.result_choice.set("Upscaled video")
+                    self.status.set(f"Finished: {output}")
+                    self._append_log(f"Finished: {output}")
+                    self.progress.stop()
+                    self.progress.configure(mode="determinate", value=100)
+                    self._render_comparison()
                 elif kind == "complete":
                     _, summary, output_dir, source = event
                     self.output_dir = output_dir
@@ -620,7 +660,7 @@ class RasterMovesGUI:
     def _photo(path, width, height):
         if width < 20 or height < 20:
             return None, ""
-        with Image.open(path) as opened:
+        with (poster(path) if path.suffix.lower() in VIDEO_SUFFIXES else Image.open(path)) as opened:
             image = ImageOps.exif_transpose(opened)
             dimensions = f"{image.width} × {image.height}"
             image.thumbnail((width - 20, height - 20), Image.Resampling.LANCZOS)

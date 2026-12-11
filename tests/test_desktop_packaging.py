@@ -56,6 +56,7 @@ def make_matrix(root):
         manifest = {"version": "0.5.0", "commit": "a" * 40, "platform": target, "architecture": arch,
                     "edition": edition, "signing": {"signed": False},
                     "validation": {"status": "passed", "frozen": True, "gui_processing": True,
+                                   "video": {"status": "passed"}, "gui_video_processing": True,
                                    "onnx_model": {"passed": True}, "torch_cuda": "13.0" if edition == "cuda" else None},
                     "files": [artifacts.describe(file)]}
         (root / (name + ".build.json")).write_text(json.dumps(manifest))
@@ -82,6 +83,16 @@ def test_release_rejects_source_drift_and_changed_native_bytes(tmp_path):
     file = next(tmp_path.glob("*.AppImage"))
     file.write_bytes(b"modified after acceptance")
     with pytest.raises(ValueError, match="integrity"):
+        artifacts.aggregate(tmp_path, version="0.5.0", commit="a" * 40)
+
+
+def test_release_rejects_packages_without_video_acceptance(tmp_path):
+    make_matrix(tmp_path)
+    manifest = next(tmp_path.glob("*.build.json"))
+    data = json.loads(manifest.read_text())
+    data["validation"].pop("video")
+    manifest.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="video codec/GUI"):
         artifacts.aggregate(tmp_path, version="0.5.0", commit="a" * 40)
 
 

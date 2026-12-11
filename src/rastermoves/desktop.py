@@ -59,6 +59,64 @@ def select_project(root, *, config: Path | None = None) -> Path | None:
         return project
 
 
+def _video_frames(path):
+    import av
+    with av.open(str(path)) as container:
+        return [(frame.pts * frame.time_base, frame.width, frame.height)
+                for frame in container.decode(video=0)]
+
+
+def _audio_packets(path):
+    import av
+    import hashlib
+    with av.open(str(path)) as container:
+        return [(packet.pts * packet.time_base, hashlib.sha256(bytes(packet)).hexdigest())
+                for packet in container.demux(audio=0) if packet.size]
+
+
+def _video_probe(project, models, registry):
+    from fractions import Fraction
+    import av
+    from PIL import Image
+    from .downloads import sha256_file
+    from .pipeline import DEFAULT_MODEL, Upscaler
+    from .video import poster, upscale_video
+    source, destination = project / "synthetic-video.mp4", project / "native-video.mp4"
+    with av.open(str(source), "w") as writer:
+        video = writer.add_stream("libx264", rate=60)
+        video.width, video.height = 48, 36
+        video.codec_context.time_base = Fraction(1, 60)
+        video.options = {"tune": "zerolatency"}
+        audio = writer.add_stream("aac", rate=48000)
+        silence = av.AudioFrame(format="fltp", layout="stereo", samples=4096)
+        silence.sample_rate, silence.pts = 48000, 0
+        for plane in silence.planes:
+            plane.update(bytes(plane.buffer_size))
+        for packet in [*audio.encode(silence), *audio.encode(None)]:
+            writer.mux(packet)
+        for index in range(4):
+            frame = av.VideoFrame.from_image(Image.new("RGB", (48, 36), (index * 60, 40, 80)))
+            frame.pts, frame.time_base = index, Fraction(1, 60)
+            for packet in video.encode(frame):
+                writer.mux(packet)
+        for packet in video.encode(None):
+            writer.mux(packet)
+    before = sha256_file(source)
+    with Upscaler(DEFAULT_MODEL, cache_dir=models, registry=registry, device="cpu", offline=True,
+                  strict_checksums=True) as up:
+        upscale_video(source, destination, up)
+    frames, expected = _video_frames(destination), _video_frames(source)
+    assert len(frames) == 4 and [f[0] for f in frames] == [f[0] for f in expected]
+    assert all(f[1:] == (192, 144) for f in frames)
+    assert _audio_packets(source) == _audio_packets(destination)
+    assert sha256_file(source) == before
+    with poster(destination) as image:
+        assert image.size == (192, 144)
+    return {"status": "passed", "frames": 4, "source_fps": 60, "dimensions": [192, 144],
+            "timestamps_preserved": True, "audio_packets_preserved": True,
+            "source_sha256": before, "output_sha256": sha256_file(destination)}
+
+
 def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None = None,
               live_model=False) -> int:
     """Test the installed/frozen application without depending on a host Python."""
@@ -82,7 +140,7 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
         result["model_manifests"] = len(registry.search())
         result["packages"] = {name: version(name) for name in (
             "rastermoves", "torch", "torchvision", "spandrel", "safetensors", "Pillow",
-            "numpy", "huggingface-hub", "diffusers", "transformers", "accelerate", "gdown", "tkinterdnd2")}
+            "numpy", "huggingface-hub", "diffusers", "transformers", "accelerate", "gdown", "tkinterdnd2", "av")}
         result["torch_cuda"] = torch.version.cuda
         result["cuda_hardware_available"] = torch.cuda.is_available()
         result["mps_hardware_available"] = torch.backends.mps.is_available()
@@ -136,6 +194,7 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
                     assert output.size == (192, 144)
                 result["onnx_model"] = {"model": "4x-SPANkendata", "output_sha256": sha256_file(destination),
                                         "dimensions": [192, 144]}
+            result["video"] = _video_probe(project, models, registry)
         assert sha256_file(source) == before
         result["source_unchanged"] = True
         if gui:
@@ -184,6 +243,21 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
                     result["screenshot"] = screenshot.name
                 except (OSError, ImportError) as exc:
                     result["screenshot_unavailable"] = f"{type(exc).__name__}: {exc}"
+            if live_model:
+                app.set_source(project / "synthetic-video.mp4")
+                app.run_suite()
+                deadline = time.monotonic() + 180
+                while app.busy and not errors and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(0.01)
+                assert not errors, "; ".join(errors)
+                assert not app.busy, "Frozen GUI video processing timed out"
+                assert len(app.entries) == 2
+                frames = _video_frames(app.entries[1][1])
+                assert len(frames) == 4 and all(f[1:] == (192, 144) for f in frames)
+                assert [p[1] for p in _audio_packets(project / "synthetic-video.mp4")] == [
+                    p[1] for p in _audio_packets(app.entries[1][1])]
+                result["gui_video_processing"] = True
             app.close()
             result["gui"] = True
         result["status"] = "passed"

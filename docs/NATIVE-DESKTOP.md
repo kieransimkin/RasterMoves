@@ -94,7 +94,10 @@ Each matrix job removes its isolated builder environment, generates its native
 distribution, removes the unpackaged runtime, then tests the installed/extracted
 artifact. Acceptance verifies HTTPS certificates, bundled metadata/manifests, PyTorch
 and ONNX inference on original synthetic fixtures, native Torchvision operators, refinement-family imports,
-native drag/drop, GUI processing and clean closure. The tests use small public
+native drag/drop, image/video GUI processing and clean closure. PyAV's bundled codecs
+encode/decode a tiny 60 fps fixture, upscale it through the real model, and verify
+source timestamps and copied audio packets in MP4. The GUI's Matroska output also
+passes frame/dimension and audio-packet checks. The tests use small public
 checksum-pinned models; neither those weights nor private song assets enter installers.
 Windows acceptance also checks that uninstall preserves the external model project.
 Each job retains a small `native-proof-*` artifact with its reports and any actual
