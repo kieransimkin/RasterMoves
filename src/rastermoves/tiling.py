@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from .errors import BackendOOM, UpscaleError
+from .randomness import seed_behavior, tile_seed
 from .tracing import event, span, traced
 
 log = logging.getLogger(__name__)
@@ -33,8 +34,8 @@ def feather(length: int, overlap: int, at_start: bool, at_end: bool) -> np.ndarr
     return weights
 
 
-def _predict(model, tile: np.ndarray) -> np.ndarray:
-    output = model.predict(tile)
+def _predict(model, tile: np.ndarray, seed=None) -> np.ndarray:
+    output = model.predict(tile) if seed is None else model.predict_seeded(tile, seed=seed)
     expected = (tile.shape[0] * model.scale, tile.shape[1] * model.scale, model.output_channels)
     if not isinstance(output, np.ndarray) or output.shape != expected:
         raise UpscaleError(f"Backend returned {getattr(output, 'shape', None)}, expected {expected}.")
@@ -43,11 +44,11 @@ def _predict(model, tile: np.ndarray) -> np.ndarray:
     return np.asarray(output, dtype=np.float32)
 
 
-def _once(image, model, tile, overlap, pad, progress):
+def _once(image, model, tile, overlap, pad, progress, seed, stream):
     h, w, _ = image.shape
     s = model.scale
     if tile == 0 or (h <= tile and w <= tile):
-        result = _predict(model, image)
+        result = _predict(model, image, tile_seed(seed, 0, 0, stream) if seed is not None else None)
         if progress:
             progress(1, 1)
         return np.clip(result, 0, 1)
@@ -61,7 +62,8 @@ def _once(image, model, tile, overlap, pad, progress):
             y2, x2 = min(y + tile, h), min(x + tile, w)
             py, px = max(0, y - pad), max(0, x - pad)
             py2, px2 = min(h, y2 + pad), min(w, x2 + pad)
-            prediction = _predict(model, image[py:py2, px:px2])
+            sub_seed = tile_seed(seed, x, y, stream) if seed is not None else None
+            prediction = _predict(model, image[py:py2, px:px2], sub_seed)
             core = prediction[(y - py) * s:(y2 - py) * s, (x - px) * s:(x2 - px) * s]
             fy = feather((y2 - y) * s, overlap * s, y == 0, y2 == h)
             fx = feather((x2 - x) * s, overlap * s, x == 0, x2 == w)
@@ -80,7 +82,9 @@ def _once(image, model, tile, overlap, pad, progress):
 
 @traced("inference")
 def upscale_array(image: np.ndarray, model, *, tile=256, overlap=32, pad=16,
-                  max_output_pixels=64_000_000, force_tiling=False, progress=None) -> np.ndarray:
+                  max_output_pixels=64_000_000, force_tiling=False, progress=None, seed=None, seed_stream="rgb") -> np.ndarray:
+    if seed_behavior(model, seed) != "local-generator":
+        seed = None
     if any(type(v) is not int or v < 0 for v in (tile, overlap, pad)):
         raise UpscaleError("Tile, overlap and padding must be non-negative integers.")
     if tile and overlap >= tile:
@@ -103,7 +107,7 @@ def upscale_array(image: np.ndarray, model, *, tile=256, overlap=32, pad=16,
     while True:
         try:
             with span("inference_attempt", tile=tile, overlap=overlap, tile_pad=pad):
-                return _once(image, model, tile, overlap, pad, progress)
+                return _once(image, model, tile, overlap, pad, progress, seed, seed_stream)
         except BackendOOM:
             # Leave the exception scope before retrying so failed tensor/array frames are released.
             if (model.tiling != "supported" and not force_tiling) or (tile and tile <= 16):

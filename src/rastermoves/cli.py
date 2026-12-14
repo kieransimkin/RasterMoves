@@ -62,6 +62,8 @@ def parser():
     up.add_argument("--dry-run", action="store_true", help="With --all-models, print the model/output plan without downloading weights.")
     up.add_argument("--resume", action="store_true", help="With --all-models, reuse verified successes and retry failed/interrupted models.")
     for command in (up, video):
+        command.add_argument("--upscale-seed", dest="upscale_seed", type=int,
+                             help="Local RNG seed for a seed-aware upscaler (not the refiner seed).")
         command.add_argument("--native-scale", type=int, help="Required for a standalone local ONNX file.")
         command.add_argument("--backend", default="auto", help="auto, spandrel, onnx, or an external backend name.")
         command.add_argument("--device", default="auto", help="auto, cpu, cuda, cuda:N; also mps with PyTorch.")
@@ -196,6 +198,8 @@ def _all_models(args) -> int:
                 "extra_arches": args.extra_arches, "model_dirs": args.plugin_dir, "external_plugins": args.external_plugins}
     options = {key: getattr(args, key) for key in (
         "tile", "overlap", "tile_pad", "scale", "width", "height", "long_edge", "alpha", "max_output_mp", "force_tiling")}
+    if args.upscale_seed is not None:
+        options["seed"] = args.upscale_seed
     def progress(index, total, model, status):
         print(f"[{index}/{total}] {model}: {status}", file=sys.stderr)
     summary = run_all_models(args.input, args.output, specs, session_options=sessions,
@@ -224,7 +228,8 @@ def run(args) -> int:
             print(upscale_video(args.input, args.output, up, overwrite=args.overwrite, on_frame=progress,
                                 tile=args.tile, overlap=args.overlap, tile_pad=args.tile_pad,
                                 force_tiling=args.force_tiling, max_output_mp=args.max_output_mp,
-                                scale=args.scale, width=args.width, height=args.height, long_edge=args.long_edge))
+                                scale=args.scale, width=args.width, height=args.height, long_edge=args.long_edge,
+                                **({"seed": args.upscale_seed} if args.upscale_seed is not None else {})))
         return 0
     if args.command == "gui":
         from .gui import main as gui_main
@@ -294,7 +299,8 @@ def run(args) -> int:
                             up.upscale_file(source, output, overwrite=args.overwrite, report=args.report,
                                             tile=args.tile, overlap=args.overlap, tile_pad=args.tile_pad,
                                             scale=args.scale, width=args.width, height=args.height, long_edge=args.long_edge,
-                                            alpha=args.alpha, max_output_mp=args.max_output_mp, force_tiling=args.force_tiling)
+                                            alpha=args.alpha, max_output_mp=args.max_output_mp, force_tiling=args.force_tiling,
+                                            **({"seed": args.upscale_seed} if args.upscale_seed is not None else {}))
                         print(output)
                     except (UpscaleError, OSError, ValueError) as e:
                         if not args.continue_on_error:

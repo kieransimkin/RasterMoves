@@ -144,6 +144,8 @@ def run_refinement(args) -> int:
                                       external_plugins=args.external_plugins)
                         options = {key: getattr(args, key) for key in ("tile", "overlap", "tile_pad", "scale", "width",
                                    "height", "long_edge", "alpha", "max_output_mp", "force_tiling")}
+                        if args.upscale_seed is not None:
+                            options["seed"] = args.upscale_seed
                     result = run_workflow(source, output, refiner, upscaler=up, image_options=options,
                                           protect_mask=args.protect_mask, overwrite=args.overwrite, resume=args.resume)
                 print(result)

@@ -21,6 +21,7 @@ from .plugins import backend_factories
 from .registry import Registry
 from .specs import ModelSpec
 from .tiling import upscale_array
+from .randomness import validate_seed, seed_behavior
 from .tracing import current_trace, span, traced
 
 DEFAULT_MODEL = "4x-realesr-general-x4v3"
@@ -166,14 +167,16 @@ class Upscaler:
     @traced("upscale_image")
     def upscale_image(self, image: Image.Image, *, tile=256, overlap=32, tile_pad=16,
                       scale=None, width=None, height=None, long_edge=None, alpha="lanczos",
-                      max_output_mp=64, force_tiling=False, progress=None, record_report=True) -> Image.Image:
+                      max_output_mp=64, force_tiling=False, progress=None, record_report=True, seed=None) -> Image.Image:
         if not math.isfinite(max_output_mp) or max_output_mp <= 0:
             raise UpscaleError("max_output_mp must be finite and positive.")
         if alpha not in {"lanczos", "model"}:
             raise UpscaleError("Alpha method must be lanczos or model.")
+        validate_seed(seed)
         started = time.perf_counter()
         color, alpha_channel, icc = _prepare(image)
         loaded = self.load()
+        seeded = seed_behavior(loaded, seed)
         target = target_size(*color.size, loaded.scale, scale=scale, target_width=width,
                              target_height=height, long_edge=long_edge)
         max_pixels = int(max_output_mp * 1_000_000)
@@ -190,6 +193,8 @@ class Upscaler:
                 array = array[..., None]
         opts = dict(tile=tile, overlap=overlap, pad=tile_pad, max_output_pixels=max_pixels,
                     force_tiling=force_tiling, progress=progress)
+        if seeded == "local-generator":
+            opts["seed"] = seed
         result = upscale_array(array, loaded, **opts)
         with span("postprocess"):
             pixels = np.rint(np.clip(result, 0, 1) * 255).astype(np.uint8)
@@ -203,7 +208,8 @@ class Upscaler:
                     a = np.asarray(alpha_channel, dtype=np.float32)[..., None] / 255.0
                     if loaded.input_channels == 3:
                         a = np.repeat(a, 3, axis=2)
-                    a = upscale_array(a, loaded, **opts)
+                    alpha_opts = {**opts, "seed_stream": "alpha"} if seeded == "local-generator" else opts
+                    a = upscale_array(a, loaded, **alpha_opts)
                     a = np.mean(a, axis=2)
                     alpha_channel = Image.fromarray(np.rint(np.clip(a, 0, 1) * 255).astype(np.uint8))
                 alpha_channel = alpha_channel.resize(target, Image.Resampling.LANCZOS)
@@ -227,6 +233,8 @@ class Upscaler:
             "requested_tile": tile, "overlap": overlap, "tile_pad": tile_pad, "alpha_method": alpha,
             "elapsed_seconds": round(time.perf_counter() - started, 3),
         }
+        if seed is not None:
+            self.last_report.update(upscale_seed=seed, upscale_seed_behavior=seeded)
         return output
 
     @traced("upscale_file")

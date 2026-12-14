@@ -16,6 +16,11 @@ from the model's recorded sources only when needed, verified, and cached for lat
 for PyPI, TestPyPI, GitHub Releases and container publishing.
 It is an independent implementation, not an official OpenModelDB product.
 
+**Seeds:** For a seed-aware upscaler, use `--upscale-seed` (or the Python
+`upscale_image(seed=...)` argument). The refiner's independent diffusion
+seed is still `--seed`. Built-in ONNX/Spandrel adapters report that the
+upscaler seed does not apply. See the [backend seed contract](docs/PLUGINS.md#per-call-seed-support-for-upscalers).
+
 ## Upscale a video
 
 Install the video extra alongside your neural backend. For example, to process a clip with an ONNX model:

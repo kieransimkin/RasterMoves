@@ -209,3 +209,27 @@ alpha channel or change dimensions inside `predict`. For deterministic experimen
 include third-party code identity in its own metadata and start a new comparison
 folder after changing code; package-version fingerprinting cannot hash arbitrary
 external implementations. See [REFINEMENT.md](REFINEMENT.md).
+
+## Per-call seed support for upscalers
+
+A backend that performs stochastic inference can implement
+`predict_seeded(image: np.ndarray, *, seed: int) -> np.ndarray` alongside
+its existing `predict(image)`. Use a call-local generator such as
+`numpy.random.default_rng(seed)`, or a device-local Torch generator
+passed through to the model. Do not seed global RNG state or carry a
+previous call's random stream into the next. The shape/range/finite
+checks are identical to the unseeded contract.
+
+RasterMoves derives unsigned 63-bit child seeds from the supplied root,
+RGB/alpha stream and **input core tile** coordinates. The result does
+not depend on call order. Changes to tiling, OOM fallback, device,
+precision or model version can alter output; the seed is not a promise
+of bitwise reproducibility across those changes.
+
+Use `Upscaler.upscale_image(image, seed=42)` or CLI `--upscale-seed 42`.
+This is separate from the post-diffusion refiner's `--seed`. Bundled
+ONNX/Spandrel adapters do not inject a user RNG into arbitrary graphs;
+they explicitly report that a provided seed did not apply. An
+external backend that neither implements `predict_seeded` nor declares
+`accepts_inference_seed = False` rejects a requested seed rather than
+silently ignoring it. No new RNG is used when a seed is omitted.

@@ -80,6 +80,9 @@ def resolve_device(requested: str):
 
 
 class SpandrelModel:
+
+    accepts_inference_seed = False
+
     def __init__(self, path: Path, spec, *, device="auto", precision="fp32", extra_arches=False,
                  validate_metadata=True):
         try:

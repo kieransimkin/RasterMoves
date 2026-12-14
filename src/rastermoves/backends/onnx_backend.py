@@ -9,6 +9,9 @@ from ..errors import BackendOOM, UnsupportedModelError, UpscaleError
 
 class OnnxModel:
     """Single-file, single-image ONNX models; normalized float NCHW/NHWC tensors."""
+
+    accepts_inference_seed = False
+
     def __init__(self, path: Path, spec, *, device="auto", precision="fp32", **_):
         try:
             import onnxruntime as ort
