@@ -1,0 +1,499 @@
+"""Tk workflow chooser and diffusion wizard. Existing upscaling UI is reused."""
+from __future__ import annotations
+
+from pathlib import Path
+import queue
+import threading
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+
+from PIL import Image, ImageDraw, ImageOps, ImageTk
+
+from . import __version__
+from .diffusion import DiffusionOptions, MODELS, run_diffusion, _check_size
+from .errors import UpscaleError, DownloadCancelled
+from .paths import cache_dir, project_root
+from .pipeline import _prepare
+
+
+class WorkflowWizard:
+    """First question is always the workflow, even with a supplied input path."""
+    def __init__(self, root, *, project_dir=None, input_path=None, require_project=False):
+        self.root = root
+        self.project_dir = Path(project_dir).resolve() if project_dir else None
+        self.input_path = Path(input_path) if input_path else None
+        self.require_project = require_project
+        self.active = None
+        root.title(f"RasterMoves {__version__}")
+        root.geometry("1100x800")
+        root.minsize(850, 650)
+        self.show_home()
+
+    def _choice(self, title, choices, back=None):
+        if getattr(self, "frame", None) is not None:
+            self.frame.destroy()
+        self.frame = ttk.Frame(self.root, padding=40)
+        self.frame.pack(fill="both", expand=True)
+        ttk.Label(self.frame, text="RasterMoves", font=("TkDefaultFont", 24, "bold")).pack(anchor="w", pady=(0, 28))
+        ttk.Label(self.frame, text=title, font=("TkDefaultFont", 17, "bold"), wraplength=780).pack(anchor="w", pady=(0, 20))
+        for label, explanation, command in choices:
+            ttk.Button(self.frame, text=label, command=command).pack(fill="x", pady=(10, 4), ipady=10)
+            ttk.Label(self.frame, text=explanation, wraplength=780).pack(anchor="w", pady=(0, 12))
+        if back:
+            ttk.Button(self.frame, text="Back", command=back).pack(anchor="w", pady=20)
+
+    def show_home(self, project_dir=None, input_path=None):
+        if project_dir is not None:
+            self.project_dir = Path(project_dir)
+        if input_path is not None:
+            self.input_path = Path(input_path)
+        self.active = None
+        self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
+        self._choice("Improve existing image or generate a new one", [
+            ("Improve existing image", "Upscale, edit the full image, or repaint selected areas.", self.show_improve),
+            ("Generate a new one", "Create an original image from a text prompt.", lambda: self.open_mode("generate")),
+        ])
+
+    def show_improve(self):
+        self._choice("How would you like to improve the image?", [
+            ("Upscale", "Enlarge or enhance an image or video using the existing model catalogue.", lambda: self.open_mode("upscale")),
+            ("Edit", "Run the entire image through a diffusion image-to-image model.", lambda: self.open_mode("edit")),
+            ("Repaint", "Mark an area to replace with a dedicated diffusion inpainting model.", lambda: self.open_mode("repaint")),
+        ], back=self.show_home)
+
+    def open_mode(self, mode):
+        try:
+            if self.project_dir is None:
+                if self.require_project:
+                    from .desktop import select_project
+                    selected = select_project(self.root)
+                    if selected is None:
+                        return
+                    self.project_dir = Path(selected)
+                else:
+                    self.project_dir = Path(project_root())
+            # Resolve and validate the project before replacing the chooser.
+            cache_dir(self.project_dir / "models")
+            self.frame.destroy()
+            self.frame = None
+            if mode == "upscale":
+                from .gui import RasterMovesGUI
+                self.active = RasterMovesGUI(self.root, project_dir=self.project_dir,
+                                             input_path=self.input_path, wizard_home=self.show_home)
+            else:
+                self.active = DiffusionWizard(self.root, mode, project_dir=self.project_dir,
+                                              input_path=self.input_path, home=self.show_home)
+        except (OSError, ValueError, UpscaleError) as exc:
+            messagebox.showerror("RasterMoves", str(exc), parent=self.root)
+            # Any partially constructed widgets should not remain visible.
+            if self.frame is None:
+                for child in self.root.winfo_children():
+                    child.destroy()
+                self.show_home()
+
+
+class DiffusionWizard:
+    def __init__(self, root, mode, *, project_dir, input_path=None, home):
+        self.root, self.mode, self.project, self.home = root, mode, Path(project_dir), home
+        self.cache = cache_dir(self.project / "models")
+        import os
+        for name, relative in {"HF_HOME": "huggingface", "TORCH_HOME": "torch",
+                               "CUDA_CACHE_PATH": "cuda", "TRITON_CACHE_DIR": "triton",
+                               "TORCHINDUCTOR_CACHE_DIR": "torchinductor"}.items():
+            os.environ[name] = str(self.cache / relative)
+        self.source = None
+        self.source_image = None
+        self.mask = None
+        self.output = None
+        self.model = tk.StringVar(root, "sd15")
+        self.prompt = ""
+        self.negative = tk.StringVar(root)
+        self.width = tk.StringVar(root, "512")
+        self.height = tk.StringVar(root, "512")
+        self.strength = tk.StringVar(root, "0.85" if mode == "repaint" else "0.65")
+        self.steps = tk.StringVar(root, "30")
+        self.guidance = tk.StringVar(root, "7.5")
+        self.seed = tk.StringVar(root, "0")
+        self.device = tk.StringVar(root, "auto")
+        self.precision = tk.StringVar(root, "auto")
+        self.offload = tk.StringVar(root, "none")
+        self.offline = tk.BooleanVar(root, False)
+        self.strict = tk.BooleanVar(root, False)
+        self.output_parent = tk.StringVar(root)
+        self.brush = tk.IntVar(root, 40)
+        self.eraser = tk.BooleanVar(root, False)
+        self.status = tk.StringVar(root)
+        self.events = queue.Queue()
+        self.stop = threading.Event()
+        self.worker = None
+        self.busy = self.closing = False
+        self.timer = None
+        self.photo = None
+        self.last_point = None
+        self.pages = (["source"] if mode != "generate" else []) + (["mask"] if mode == "repaint" else []) + ["model", "prompt", "result"]
+        self.index = 0
+        self.frame = ttk.Frame(root, padding=18)
+        self.frame.pack(fill="both", expand=True)
+        self.heading = ttk.Label(self.frame, font=("TkDefaultFont", 18, "bold"))
+        self.heading.pack(anchor="w", pady=(0, 6))
+        ttk.Label(self.frame, text=f"Models: {self.cache}", wraplength=1000).pack(anchor="w", pady=(0, 8))
+        self.nav = ttk.Frame(self.frame)
+        self.nav.pack(side="bottom", fill="x", pady=(10, 0))
+        self.home_button = ttk.Button(self.nav, text="New workflow", command=self.go_home)
+        self.home_button.pack(side="left")
+        self.back_button = ttk.Button(self.nav, text="Back", command=self.back)
+        self.back_button.pack(side="left", padx=8)
+        self.next_button = ttk.Button(self.nav, text="Next", command=self.next)
+        self.next_button.pack(side="right")
+        self.cancel_button = ttk.Button(self.nav, text="Cancel run", command=self.cancel, state="disabled")
+        self.cancel_button.pack(side="right", padx=8)
+        ttk.Label(self.frame, textvariable=self.status, wraplength=1000).pack(side="bottom", anchor="w")
+        self.body = None
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        if mode != "generate" and input_path:
+            try:
+                self.set_source(input_path)
+            except (OSError, ValueError, UpscaleError):
+                # The user may have launched with a video. They can browse for an image.
+                pass
+        self.show_page()
+
+    @property
+    def page(self):
+        return self.pages[self.index]
+
+    def show_page(self):
+        if self.body is not None:
+            self.body.destroy()
+        self.body = ttk.Frame(self.frame)
+        self.body.pack(fill="both", expand=True)
+        titles = {"source": "Choose the source image", "mask": "Paint the area to replace",
+                  "model": "Choose a diffusion model", "prompt": "Describe the image and settings",
+                  "result": "Result"}
+        self.heading.configure(text=f"{self.mode.title()} — {self.index + 1}/{len(self.pages)} — {titles[self.page]}")
+        self.status.set("")
+        self.back_button.configure(state="normal" if self.index else "disabled")
+        self.next_button.configure(text=(self.mode.title() if self.page == "prompt" else
+                                         "Run again" if self.page == "result" else "Next"), state="normal")
+        getattr(self, "page_" + self.page)()
+
+    def page_source(self):
+        ttk.Button(self.body, text="Browse for image…", command=self.browse_source).pack(anchor="w", pady=5)
+        self.source_label = ttk.Label(self.body, text=str(self.source or "No image selected"), wraplength=1000)
+        self.source_label.pack(anchor="w")
+        self.source_preview = ttk.Label(self.body, anchor="center")
+        self.source_preview.pack(fill="both", expand=True, pady=8)
+        self.preview_source()
+
+    def set_source(self, path):
+        path = Path(path).expanduser().resolve()
+        with Image.open(path) as opened:
+            _check_size(*opened.size)
+            color, _, _ = _prepare(opened)
+        self.source, self.source_image = path, color
+        self.mask = Image.new("L", color.size)
+
+    def browse_source(self):
+        name = filedialog.askopenfilename(parent=self.root, filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff")])
+        if name:
+            try:
+                self.set_source(name)
+                self.source_label.configure(text=str(self.source))
+                self.preview_source()
+            except (OSError, ValueError, UpscaleError) as exc:
+                messagebox.showerror("RasterMoves", str(exc), parent=self.root)
+
+    def preview_source(self):
+        if self.source_image:
+            preview = ImageOps.contain(self.source_image, (880, 480))
+            self.photo = ImageTk.PhotoImage(preview, master=self.root)
+            self.source_preview.configure(image=self.photo)
+
+    def page_mask(self):
+        ttk.Label(self.body, text="Paint red over the regions to regenerate. Unpainted pixels are kept exactly. You can also load a white-on-black mask.",
+                  wraplength=950).pack(anchor="w", pady=(0, 6))
+        tools = ttk.Frame(self.body)
+        tools.pack(fill="x")
+        ttk.Label(tools, text="Brush diameter (source pixels)").pack(side="left")
+        ttk.Spinbox(tools, from_=1, to=1000, textvariable=self.brush, width=6).pack(side="left", padx=6)
+        ttk.Checkbutton(tools, text="Erase", variable=self.eraser).pack(side="left")
+        ttk.Button(tools, text="Load mask…", command=self.load_mask).pack(side="right")
+        ttk.Button(tools, text="Clear", command=self.clear_mask).pack(side="right", padx=5)
+        self.mask_preview = ImageOps.contain(self.source_image, (760, 420))
+        w, h = self.mask_preview.size
+        self.canvas = tk.Canvas(self.body, width=w, height=h, highlightthickness=0, cursor="crosshair")
+        self.canvas.pack(anchor="center", pady=12)
+        self.canvas.bind("<ButtonPress-1>", self.paint_start)
+        self.canvas.bind("<B1-Motion>", self.paint_move)
+        self.canvas.bind("<ButtonRelease-1>", lambda _event: setattr(self, "last_point", None))
+        self.draw_mask()
+
+    def draw_mask(self):
+        size = self.mask_preview.size
+        mask = self.mask.resize(size, Image.Resampling.NEAREST).point(lambda v: v * 0.48)
+        overlay = Image.composite(Image.new("RGB", size, "red"), self.mask_preview, mask)
+        self.photo = ImageTk.PhotoImage(overlay, master=self.root)
+        self.canvas.delete("all")
+        self.canvas.create_image(0, 0, anchor="nw", image=self.photo)
+
+    def paint_start(self, event):
+        self.last_point = None
+        self.paint_move(event)
+
+    def paint_move(self, event):
+        w, h = self.mask.size
+        pw, ph = self.mask_preview.size
+        x = min(w - 1, max(0, int(event.x * w / pw)))
+        y = min(h - 1, max(0, int(event.y * h / ph)))
+        try:
+            diameter = max(1, min(1000, self.brush.get()))
+        except tk.TclError:
+            return
+        fill = 0 if self.eraser.get() else 255
+        draw = ImageDraw.Draw(self.mask)
+        if self.last_point:
+            draw.line([self.last_point, (x, y)], fill=fill, width=diameter)
+        radius = diameter // 2
+        draw.ellipse((x-radius, y-radius, x+radius, y+radius), fill=fill)
+        self.last_point = (x, y)
+        self.draw_mask()
+
+    def clear_mask(self):
+        self.mask = Image.new("L", self.source_image.size)
+        self.draw_mask()
+
+    def load_mask(self):
+        name = filedialog.askopenfilename(parent=self.root, filetypes=[("Images", "*.png *.jpg *.bmp *.tif *.tiff")])
+        if not name:
+            return
+        try:
+            with Image.open(name) as opened:
+                if getattr(opened, "n_frames", 1) != 1 or opened.mode not in {"1", "L", "RGB"}:
+                    raise UpscaleError("Choose a single opaque grayscale or RGB mask.")
+                mask = ImageOps.exif_transpose(opened).convert("L").point(lambda v: 255 if v >= 128 else 0)
+            if mask.size != self.source_image.size:
+                raise UpscaleError("Mask must match the oriented source dimensions.")
+            self.mask = mask
+            self.draw_mask()
+        except (OSError, ValueError, UpscaleError) as exc:
+            messagebox.showerror("RasterMoves", str(exc), parent=self.root)
+
+    def page_model(self):
+        details = {"sd15": "Stable Diffusion 1.5 — lighter, native 512 px.",
+                   "sdxl": "Stable Diffusion XL — larger, native 1024 px."}
+        for model in MODELS:
+            suffix = " Dedicated inpainting checkpoint." if self.mode == "repaint" else " Reuses the existing base model weights."
+            ttk.Radiobutton(self.body, text=details[model] + suffix, variable=self.model, value=model,
+                            command=self.model_changed).pack(anchor="w", pady=12)
+        ttk.Label(self.body, text="Weights are downloaded on first use and cached in the project. All inference is local.",
+                  wraplength=850).pack(anchor="w", pady=12)
+
+    def model_changed(self):
+        default = "512" if self.model.get() == "sd15" else "1024"
+        self.width.set(default)
+        self.height.set(default)
+
+    def page_prompt(self):
+        ttk.Label(self.body, text="Prompt").pack(anchor="w")
+        self.prompt_box = tk.Text(self.body, height=4, wrap="word")
+        self.prompt_box.insert("1.0", self.prompt)
+        self.prompt_box.pack(fill="x", pady=(3, 8))
+        ttk.Label(self.body, text="Negative prompt (optional)").pack(anchor="w")
+        ttk.Entry(self.body, textvariable=self.negative).pack(fill="x", pady=(3, 8))
+        fields = ttk.Frame(self.body)
+        fields.pack(fill="x")
+        fields.columnconfigure(1, weight=1)
+        fields.columnconfigure(3, weight=1)
+        options = [("Steps", self.steps, None), ("Guidance", self.guidance, None), ("Seed", self.seed, None),
+                   ("Device", self.device, ("auto", "cuda", "mps", "cpu")),
+                   ("Precision", self.precision, ("auto", "fp16", "fp32")),
+                   ("CPU offload (CUDA)", self.offload, ("none", "model", "sequential"))]
+        if self.mode == "generate":
+            options = [("Width", self.width, None), ("Height", self.height, None)] + options
+        else:
+            options.insert(0, ("Denoise strength", self.strength, None))
+        for i, (label, var, choices) in enumerate(options):
+            row, col = divmod(i, 2)
+            col *= 2
+            ttk.Label(fields, text=label).grid(row=row, column=col, sticky="w", padx=(0, 8), pady=3)
+            widget = ttk.Combobox(fields, textvariable=var, values=choices, state="readonly") if choices else ttk.Entry(fields, textvariable=var)
+            widget.grid(row=row, column=col+1, sticky="ew", padx=(0, 16), pady=3)
+        ttk.Checkbutton(self.body, text="Offline: use cached weights only", variable=self.offline).pack(anchor="w", pady=(8, 0))
+        ttk.Checkbutton(self.body, text="Require verifiable model checksums", variable=self.strict).pack(anchor="w")
+        ttk.Label(self.body, text="Output parent folder (blank = project for generation; beside input otherwise)").pack(anchor="w", pady=(8, 0))
+        row = ttk.Frame(self.body)
+        row.pack(fill="x")
+        ttk.Entry(row, textvariable=self.output_parent).pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="Folder…", command=self.choose_output).pack(side="right", padx=5)
+
+    def choose_output(self):
+        path = filedialog.askdirectory(parent=self.root, initialdir=self.project)
+        if path:
+            self.output_parent.set(path)
+
+    def save_prompt(self):
+        if self.page == "prompt":
+            self.prompt = self.prompt_box.get("1.0", "end-1c")
+
+    def options(self):
+        return DiffusionOptions(mode=self.mode, model=self.model.get(), prompt=self.prompt,
+                                negative_prompt=self.negative.get(), steps=int(self.steps.get()),
+                                guidance=float(self.guidance.get()), seed=int(self.seed.get()),
+                                strength=float(self.strength.get()), device=self.device.get(),
+                                precision=self.precision.get(), offload=self.offload.get(),
+                                width=int(self.width.get()) if self.mode == "generate" else None,
+                                height=int(self.height.get()) if self.mode == "generate" else None).validate()
+
+    def page_result(self):
+        self.result_label = ttk.Label(self.body, text="Preparing model…", anchor="center")
+        self.result_label.pack(fill="both", expand=True)
+        self.result_path = ttk.Label(self.body, wraplength=960)
+        self.result_path.pack(anchor="w")
+        self.progress = ttk.Progressbar(self.body, maximum=100)
+        self.progress.pack(fill="x", pady=8)
+        if self.output is not None and self.output.is_file():
+            self.display_result(self.output)
+
+    def display_result(self, path):
+        with Image.open(path) as image:
+            preview = ImageOps.contain(image, (920, 485))
+            dimensions = f"{image.width} × {image.height}"
+            self.photo = ImageTk.PhotoImage(preview, master=self.root)
+        self.result_label.configure(image=self.photo, text="")
+        self.result_path.configure(text=f"Saved {dimensions}: {path}")
+
+    def back(self):
+        if self.busy or not self.index:
+            return
+        self.save_prompt()
+        self.index -= 1
+        self.show_page()
+
+    def next(self):
+        if self.busy:
+            return
+        try:
+            if self.page == "source" and self.source is None:
+                raise UpscaleError("Choose an image first.")
+            if self.page == "mask" and not self.mask.getbbox():
+                raise UpscaleError("Paint or load a nonempty repaint mask.")
+            if self.page in {"prompt", "result"}:
+                self.save_prompt()
+                self.start_run()
+            else:
+                self.index += 1
+                self.show_page()
+        except (OSError, ValueError, UpscaleError) as exc:
+            messagebox.showerror("RasterMoves", str(exc), parent=self.root)
+
+    def start_run(self):
+        from .gui import unique_output_dir
+        options = self.options()
+        parent = (Path(self.output_parent.get()).expanduser().resolve() if self.output_parent.get().strip()
+                  else self.source.parent if self.source else self.project)
+        if not parent.is_dir():
+            raise UpscaleError("Choose an existing output parent folder.")
+        # Each attempt gets its own directory, even when the seed is unchanged.
+        folder = unique_output_dir(self.source or (parent / "generated.png"), parent)
+        folder.mkdir()
+        mask_path = None
+        if self.mode == "repaint":
+            mask_path = folder / "mask.png"
+            self.mask.save(mask_path)
+        output = folder / "result.png"
+        offline, strict, source = self.offline.get(), self.strict.get(), self.source
+        self.index = len(self.pages) - 1
+        self.output = None
+        self.show_page()
+        self.busy = True
+        self.stop.clear()
+        self.pending = None
+        for button in (self.home_button, self.back_button, self.next_button):
+            button.configure(state="disabled")
+        self.cancel_button.configure(state="normal")
+        self.progress.configure(mode="indeterminate")
+        self.progress.start(16)
+        def progress(percent, text):
+            self.events.put(("progress", percent, text))
+        def work():
+            try:
+                path = run_diffusion(options, output, source=source, mask=mask_path, cache_dir=self.cache,
+                                     offline=offline, strict_checksums=strict, progress=progress,
+                                     cancelled=self.stop.is_set)
+                self.events.put(("success", path))
+            except DownloadCancelled as exc:
+                self.events.put(("cancelled", str(exc)))
+            except Exception as exc:
+                self.events.put(("error", f"{type(exc).__name__}: {exc}"))
+        self.worker = threading.Thread(target=work, name="rastermoves-diffusion", daemon=False)
+        self.worker.start()
+        self.timer = self.root.after(40, self.poll)
+
+    def poll(self):
+        self.timer = None
+        terminal = None
+        try:
+            for _ in range(100):
+                event = self.events.get_nowait()
+                if event[0] == "progress":
+                    _, percent, text = event
+                    self.status.set(text)
+                    if percent is not None:
+                        self.progress.stop()
+                        self.progress.configure(mode="determinate", value=percent)
+                else:
+                    terminal = event
+        except queue.Empty:
+            pass
+        if terminal is not None:
+            self.pending = terminal
+        if self.worker.is_alive():
+            self.timer = self.root.after(40, self.poll)
+            return
+        # A final event may have arrived after the drain and before thread exit.
+        if not self.events.empty():
+            self.timer = self.root.after(1, self.poll)
+            return
+        self.busy = False
+        self.progress.stop()
+        kind, value = getattr(self, "pending", None) or ("error", "Worker ended without a result.")
+        self.pending = None
+        if self.closing:
+            self.close()
+            return
+        for button in (self.home_button, self.back_button, self.next_button):
+            button.configure(state="normal")
+        self.cancel_button.configure(state="disabled")
+        self.progress.configure(mode="determinate", value=100 if kind == "success" else 0)
+        if kind == "success":
+            self.output = value
+            try:
+                self.display_result(value)
+                self.status.set("Finished")
+            except (OSError, ValueError, tk.TclError) as exc:
+                self.status.set(f"Saved {value}; preview failed: {exc}")
+        else:
+            self.status.set(str(value))
+            self.result_label.configure(text="No new result was published.")
+            if kind == "error":
+                messagebox.showerror("RasterMoves", str(value), parent=self.root)
+
+    def cancel(self):
+        self.stop.set()
+        self.cancel_button.configure(state="disabled")
+        self.status.set("Stopping safely after the current download or denoising step…")
+
+    def go_home(self):
+        if self.busy:
+            return
+        self.frame.destroy()
+        self.home(self.project, self.source)
+
+    def close(self):
+        if self.busy:
+            self.closing = True
+            self.cancel()
+        else:
+            if self.timer is not None:
+                self.root.after_cancel(self.timer)
+            self.root.destroy()

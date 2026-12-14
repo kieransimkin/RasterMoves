@@ -170,6 +170,10 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
                    StableDiffusionControlNetImg2ImgPipeline, StableDiffusionXLControlNetImg2ImgPipeline,
                    CLIPTextModel, CLIPTextModelWithProjection, CLIPTokenizer))
         result["refinement_imports"] = True
+        import diffusers
+        from .diffusion import CLASSES
+        assert all(callable(getattr(diffusers, name)) for name in CLASSES.values())
+        result["diffusion_workflow_imports"] = True
         image = Image.new("RGB", (48, 36), "#18384c")
         ImageDraw.Draw(image).ellipse((6, 6, 28, 28), fill="#f5ce85")
         source = project / "synthetic-source.png"

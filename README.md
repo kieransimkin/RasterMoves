@@ -7,7 +7,8 @@ By **[Kieran Simkin](https://kieransimkin.co.uk/)** · [DanceFlow ecosystem](htt
 Local image upscaling with PyTorch/ONNX model plugins and optional refinement. https://kieransimkin.co.uk/
 
 
-A modular Python CLI and library for **local image upscaling with OpenModelDB models**.
+A modular Python CLI and library for **local image upscaling with OpenModelDB models**,
+plus local text-to-image generation, whole-image editing and masked diffusion repainting.
 Each model is an independent plugin, normally a small JSON manifest. Shared PyTorch/Spandrel
 and ONNX Runtime backends handle architecture loading and inference. Weights are fetched
 from the model's recorded sources only when needed, verified, and cached for later use.
@@ -146,12 +147,35 @@ aspect ratio. Only one may be selected. The neural model still runs at its nativ
 integer scale; a final Lanczos resize produces the requested size. Targets larger
 than native scale emit a warning: the extra enlargement is not another neural pass.
 
-## Desktop GUI
+## Generate, edit and repaint with diffusion
 
-Launch the Python/Tk desktop upscaler with the same model and processing engine as the CLI:
+Install the existing diffusion extra (`pip install "rastermoves[refine]"`) and use
+SD1.5 (`sd15`) or SDXL (`sdxl`) locally. Generate and edit reuse the pinned base
+weights used by ControlNet Tile; repaint uses dedicated inpainting weights.
 
 ```bash
-python -m pip install "rastermoves[torch,gui]"
+rastermoves generate -m sd15 --prompt "A copper observatory in a snowy forest" -o generated.png
+rastermoves edit generated.png -m sdxl --prompt "The same observatory at dawn" --strength 0.55 -o edited.png
+rastermoves repaint edited.png --mask mask.png -m sd15 --prompt "A blue telescope" -o repainted.png
+```
+
+Edit processes the full image in one diffusion pipeline; repaint takes an opaque
+mask at source size (white = regenerate, black = keep exactly). Neither silently
+upscales or uses the tiled ControlNet refiner. Outputs are lossless PNG plus a JSON
+provenance sidecar; see [diffusion workflows](docs/DIFFUSION.md) for model pins,
+settings, memory requirements, and examples.
+
+## Desktop GUI
+
+The desktop opens a wizard asking **Improve existing image or generate a new one**.
+Improve leads to **Upscale**, **Edit** (full-frame img2img), or **Repaint** (inpainting
+with a brush or imported mask). Upscale keeps the existing model catalogue, settings,
+comparison and video processing, organized into input, model and processing steps.
+Generation asks for a model and prompt/settings, then previews the saved result.
+Edit and repaint additionally ask for an input image. All use the CLI's engines.
+
+```bash
+python -m pip install "rastermoves[torch,gui,refine]"
 rastermoves-gui --project-dir /path/to/your/project
 # Equivalent entry points:
 rastermoves gui image.png --project-dir /path/to/your/project
@@ -182,7 +206,7 @@ Missing weights are downloaded, verified and installed automatically under that 
 shows bytes, total size when known, transfer speed and the selected model. Unknown-length
 transfers use an indeterminate indicator. Only the default upscaler is selected initially.
 
-Search the local catalogue, inspect the recorded licence, choose backend/device/precision,
+On the Upscale path, search the local catalogue, inspect the recorded licence, choose backend/device/precision,
 set a final scale or dimension, and optionally enable post-diffusion refinement. Every run
 uses a fresh result folder and retains the source, output images, provenance sidecars and
 `summary.json`. The original and each successful result appear side by side with dimensions;

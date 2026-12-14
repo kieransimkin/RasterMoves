@@ -1,0 +1,95 @@
+"""Headless-capable Tk route and preview smoke tests, using synthetic data."""
+import time
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+
+pytest.importorskip("tkinter")
+pytest.importorskip("PIL.ImageTk")
+from rastermoves import wizard
+
+
+@pytest.fixture
+def root():
+    try:
+        root = wizard.tk.Tk()
+    except wizard.tk.TclError as exc:
+        pytest.skip(f"Tk display unavailable: {exc}")
+    try:
+        yield root
+    finally:
+        try:
+            root.destroy()
+        except wizard.tk.TclError:
+            pass
+
+
+def test_workflow_chooser_and_repaint_mask(root, tmp_path, monkeypatch):
+    source = tmp_path / "source.png"
+    Image.new("RGB", (96, 80), "green").save(source)
+    app = wizard.WorkflowWizard(root, project_dir=tmp_path, input_path=source)
+    assert any(child.cget("text") == "Improve existing image or generate a new one"
+               for child in app.frame.winfo_children() if isinstance(child, wizard.ttk.Label))
+    app.show_improve()
+    app.open_mode("repaint")
+    active = app.active
+    assert active.page == "source"
+    active.next()
+    assert active.page == "mask"
+    active.paint_start(SimpleNamespace(x=40, y=40))
+    assert active.mask.getbbox()
+    active.next()
+    assert active.page == "model"
+    active.next()
+    assert active.page == "prompt"
+    active.go_home()
+    assert app.active is None
+    assert app.frame.winfo_exists()
+
+
+def test_generate_preview_without_download(root, tmp_path, monkeypatch):
+    def fake(options, output, **kw):
+        assert options.mode == "generate"
+        assert options.prompt == "a blue square"
+        assert kw["source"] is None
+        Image.new("RGB", (64, 64), "blue").save(output)
+        return output
+    monkeypatch.setattr(wizard, "run_diffusion", fake)
+    app = wizard.WorkflowWizard(root, project_dir=tmp_path)
+    app.open_mode("generate")
+    active = app.active
+    assert active.page == "model"
+    active.next()
+    active.prompt_box.insert("1.0", "a blue square")
+    active.next()
+    deadline = time.monotonic() + 5
+    while active.busy and time.monotonic() < deadline:
+        root.update()
+        time.sleep(0.01)
+    assert not active.busy
+    assert active.page == "result"
+    assert active.output.is_file()
+    assert active.result_label.cget("image")
+    active.back()
+    assert active.page == "prompt"
+    assert active.prompt_box.get("1.0", "end-1c") == "a blue square"
+
+
+def test_upscale_wizard_reuses_controls(root, tmp_path):
+    source = tmp_path / "source.png"
+    Image.new("RGB", (64, 64), "green").save(source)
+    app = wizard.WorkflowWizard(root, project_dir=tmp_path, input_path=source)
+    app.open_mode("upscale")
+    active = app.active
+    assert active._wizard_index == 0
+    assert not active.run_button.winfo_manager()
+    active._wizard_next()
+    assert active._wizard_index == 1
+    active._wizard_next()
+    assert active._wizard_index == 2
+    assert active.run_button.winfo_manager() == "pack"
+    active._wizard_back()
+    active._wizard_back()
+    active._wizard_back()
+    assert app.active is None

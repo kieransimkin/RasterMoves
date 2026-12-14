@@ -1,0 +1,101 @@
+# Generate, edit and repaint
+
+These local, optional PyTorch/Diffusers workflows use the existing `refine` extra:
+
+```sh
+python -m pip install -e '.[refine,gui,torch]'
+rastermoves doctor
+```
+
+| CLI command | Input | Diffusers workflow | Output |
+|---|---|---|---|
+| `generate` | Prompt | Text-to-image | New image |
+| `edit` | Image + prompt | Full-frame img2img | Same dimensions as input |
+| `repaint` | Image + mask + prompt | Dedicated nine-channel inpainting | Same dimensions as input; black mask pixels preserved |
+
+Select `-m sd15` (default) or `-m sdxl`. The generation and edit commands reuse
+exactly the base component revisions of `sd15-tile` and `sdxl-tile` without
+loading ControlNet. Repaint selects separate inpainting checkpoints:
+
+| Family | Repaint checkpoint (Hugging Face) | Pinned revision | Licence |
+|---|---|---|---|
+| SD1.5 | [stable-diffusion-v1-5/stable-diffusion-inpainting](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-inpainting) | `8a4288a76071f7280aedbdb3253bdb9e9d5d84bb` | CreativeML OpenRAIL-M |
+| SDXL | [diffusers/stable-diffusion-xl-1.0-inpainting-0.1](https://huggingface.co/diffusers/stable-diffusion-xl-1.0-inpainting-0.1) | `115134f363124c53c7d878647567d04daf26e41e` | CreativeML OpenRAIL++-M |
+
+Downloads are allowlisted, use only safetensors and pinned configs and remain in
+`models/diffusion-hub`. The SD1.5 inpainting repository provides safetensors in
+its fp16 variant; those weights are cast to the selected inference precision.
+No downloaded Python, pickle checkpoint fallback or cloud inference is used.
+The base model safety checker, where provided, remains active. Model component
+terms apply separately from RasterMoves' own licence.
+
+## Examples
+
+```sh
+rastermoves generate -m sd15 --prompt "A copper observatory in a snowy forest" --width 768 --height 512 --seed 27 -o observatory.png
+rastermoves edit observatory.png -m sd15 --prompt "An observatory in the same forest at sunset" --strength 0.55 --seed 27 -o sunset.png
+rastermoves repaint sunset.png --mask mask.png -m sd15 --prompt "A cobalt blue telescope" --strength 0.85 -o telescope.png
+rastermoves generate -m sdxl --prompt "A miniature glass garden" --device cuda --precision fp16 --offload model -o garden.png
+```
+
+`mask.png` must be an opaque grayscale or RGB image matching the oriented
+source. Values of 128 or greater become white (regenerate), other values become
+black (preserve). A black-only mask is rejected. The original RGB pixels outside
+the mask and the original alpha channel are restored after inference. The GUI
+also lets you draw or erase a mask directly over the image and saves that mask
+in the run's output directory. This is hard-mask compositing, not feathering.
+
+All three commands take `--negative-prompt`, `--steps` (30), `--guidance` (7.5),
+`--seed` (0), `--device`, `--precision`, `--offload`, `--offline`,
+`--strict-checksums` and `--overwrite`. Edit and repaint take `--strength`
+(default 0.65 and 0.85 respectively). Generation defaults to 512×512 for SD1.5
+and 1024×1024 for SDXL; explicit dimensions must be multiples of eight. The
+existing global `--cache-dir` option precedes the subcommand. For example:
+
+```sh
+rastermoves --cache-dir ./models generate --offline --prompt "A glass garden" -o offline.png
+```
+
+Edit and repaint process the full frame, not independent spatial tiles. Images
+are edge-padded to the next multiple of eight (minimum 64 pixels), then cropped
+back without resampling. Only 8-bit still images are accepted. There is a hard
+4096-pixel bound per axis; actual usable dimensions depend on hardware. The
+upscaler and optional ControlNet Tile refiner retain their existing behavior.
+CUDA is preferred, then MPS, then CPU; automatic precision is FP16 on CUDA and
+FP32 otherwise. CPU offload (`model` or `sequential`) is a CUDA-only option.
+Use smaller dimensions or offload if a full frame does not fit. The GUI runs
+inference in a worker and cancellation is cooperative between files and
+sampling steps; it cannot interrupt a blocking model download immediately.
+
+Output is a lossless PNG and `.png.json` report containing exact model revisions,
+verified file hashes where available, prompts, settings, source/mask/result
+hashes, runtime versions, resolved device and actual step counts. Seeds improve
+repeatability on the same runtime but do not promise bitwise equality across
+hardware. Output and report are separate atomic publications, not a single
+filesystem transaction. Inputs are never deliberately overwritten.
+
+## Desktop wizard
+
+Open `rastermoves-gui` or `rastermoves gui`. The first screen asks **Improve
+existing image or generate a new one**. Improve offers Upscale, Edit and Repaint.
+Upscale guides you through source selection, models and the existing processing
+settings, retaining the comparison view. Edit asks for an image, model and
+prompt/settings. Repaint adds the mask editor before model selection. Generate
+starts directly with model selection. After running, the saved image is shown
+in the result view. Use Back to change settings, Run again for another saved
+attempt, or New workflow to return to the initial chooser.
+
+## Validation
+
+The offline regression tests use a fake inference pipeline to verify argument
+routing, full-frame geometry, mask preservation, cancellation, and output
+provenance without downloading checkpoints. The GUI tests require a graphical
+display (or Xvfb). Native package self-test checks imports for all six pipeline
+classes. Full pretrained inference on each model and rebuilt native packages
+must be qualified separately; offline tests do not establish model quality or
+hardware memory requirements.
+
+```sh
+pytest -q tests/test_diffusion_workflows.py
+xvfb-run -a pytest -q tests/test_diffusion_wizard.py
+```

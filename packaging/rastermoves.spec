@@ -23,6 +23,13 @@ for distribution in importlib.metadata.distributions():
 hidden = collect_submodules("rastermoves") + collect_submodules("spandrel") + collect_submodules("av")
 hidden += ["diffusers.pipelines.controlnet.pipeline_controlnet_img2img",
            "diffusers.pipelines.controlnet.pipeline_controlnet_sd_xl_img2img",
+           "diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion",
+           "diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion_img2img",
+           "diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion_inpaint",
+           "diffusers.pipelines.stable_diffusion_xl.pipeline_stable_diffusion_xl",
+           "diffusers.pipelines.stable_diffusion_xl.pipeline_stable_diffusion_xl_img2img",
+           "diffusers.pipelines.stable_diffusion_xl.pipeline_stable_diffusion_xl_inpaint",
+           "diffusers.schedulers.scheduling_pndm",
            "diffusers.models.controlnets.controlnet", "diffusers.models.autoencoders.autoencoder_kl",
            "diffusers.models.unets.unet_2d_condition", "diffusers.schedulers.scheduling_ddim",
            "diffusers.schedulers.scheduling_euler_discrete", "transformers.models.clip.modeling_clip",

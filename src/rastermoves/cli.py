@@ -97,6 +97,8 @@ def parser():
     video.add_argument("--extra-arches", action="store_true")
     from .refinement.cli import add_arguments
     add_arguments(commands, up)
+    from .diffusion import add_arguments as add_diffusion_arguments
+    add_diffusion_arguments(commands)
     return p
 
 
@@ -215,6 +217,9 @@ def _all_models(args) -> int:
 
 
 def run(args) -> int:
+    if args.command in {"generate", "edit", "repaint"}:
+        from .diffusion import run_command
+        return run_command(args)
     if args.command == "video":
         from .video import upscale_video
         with Upscaler(args.model, model_file=args.model_file, native_scale=args.native_scale,

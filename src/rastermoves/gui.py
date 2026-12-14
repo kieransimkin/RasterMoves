@@ -100,8 +100,11 @@ class RunRequest:
 
 
 class RasterMovesGUI:
-    def __init__(self, root: tk.Tk, *, project_dir=None, input_path=None):
+    def __init__(self, root: tk.Tk, *, project_dir=None, input_path=None, wizard_home=None):
         self.root = root
+        self.wizard_home = wizard_home
+        self._wizard_pages = []
+        self._wizard_index = 0
         root.title(f"RasterMoves {__version__}")
         root.geometry("1320x900")
         root.minsize(960, 680)
@@ -154,6 +157,7 @@ class RasterMovesGUI:
         style.configure("Section.TLabel", font=("TkDefaultFont", 10, "bold"))
         style.configure("Run.TButton", padding=(12, 8))
         outer = ttk.Frame(self.root, padding=14)
+        self._wizard_outer = outer
         outer.pack(fill="both", expand=True)
         header = ttk.Frame(outer)
         header.pack(fill="x", pady=(0, 12))
@@ -180,6 +184,9 @@ class RasterMovesGUI:
         controls.bind("<Configure>", lambda _e: scroller.configure(scrollregion=scroller.bbox("all")))
         scroller.bind("<Configure>", lambda e: scroller.itemconfigure(window, width=e.width))
 
+        self._wizard_parent = controls
+        self._wizard_scroller = scroller
+        controls = self._wizard_section()
         ttk.Label(controls, text="1   INPUT MEDIA", style="Section.TLabel").pack(anchor="w")
         self.drop = ttk.Label(controls, text="Drop an image or video here", anchor="center", relief="groove", padding=12)
         self.drop.pack(fill="x", pady=(6, 4))
@@ -187,6 +194,7 @@ class RasterMovesGUI:
         self.input_label = ttk.Label(controls, text="PNG, JPEG, WebP, BMP or TIFF", wraplength=330)
         self.input_label.pack(anchor="w", pady=(5, 12))
 
+        controls = self._wizard_section()
         ttk.Label(controls, text="2   SELECT MODELS", style="Section.TLabel").pack(anchor="w")
         self.search = tk.StringVar()
         self._track(ttk.Entry(controls, textvariable=self.search)).pack(fill="x", pady=(6, 4))
@@ -208,6 +216,7 @@ class RasterMovesGUI:
         self.model_details = tk.StringVar()
         ttk.Label(controls, textvariable=self.model_details, wraplength=330).pack(anchor="w", pady=(0, 10))
 
+        controls = self._wizard_section()
         ttk.Label(controls, text="3   OUTPUT & PROCESSING", style="Section.TLabel").pack(anchor="w")
         options = ttk.Frame(controls)
         options.pack(fill="x", pady=(6, 0))
@@ -286,6 +295,61 @@ class RasterMovesGUI:
         self.progress.pack(side="right", fill="x", expand=True, padx=(16, 0))
         self.status = tk.StringVar(value="Choose an image or video and model. Missing weights download automatically when you run.")
         ttk.Label(outer, textvariable=self.status, wraplength=1180).pack(anchor="w", pady=(8, 0))
+
+        if self.wizard_home is not None:
+            self._wizard_nav = ttk.Frame(self._wizard_parent)
+            self._wizard_nav.pack(fill="x", pady=(12, 0))
+            self._wizard_back_button = self._track(ttk.Button(self._wizard_nav, text="Back", command=self._wizard_back))
+            self._wizard_back_button.pack(side="left")
+            self._wizard_next_button = self._track(ttk.Button(self._wizard_nav, text="Next", command=self._wizard_next))
+            self._wizard_next_button.pack(side="right")
+            self._wizard_show()
+
+    def _wizard_section(self):
+        if self.wizard_home is None:
+            return self._wizard_parent
+        page = ttk.Frame(self._wizard_parent)
+        self._wizard_pages.append(page)
+        return page
+
+    def _wizard_show(self):
+        for page in self._wizard_pages:
+            page.pack_forget()
+        self._wizard_pages[self._wizard_index].pack(fill="x", before=self._wizard_nav)
+        self._wizard_scroller.yview_moveto(0)
+        self.download_button.pack_forget()
+        self.run_button.pack_forget()
+        if self._wizard_index >= 1:
+            self.download_button.pack(side="left", before=self.cancel_button)
+        if self._wizard_index == 2:
+            self.run_button.pack(side="left", padx=8, before=self.cancel_button)
+        self._wizard_next_button.configure(state="disabled" if self._wizard_index == 2 else "normal")
+        self._wizard_back_button.configure(text="New workflow" if self._wizard_index == 0 else "Back")
+
+    def _wizard_next(self):
+        if self.busy or self._wizard_index == 2:
+            return
+        if self._wizard_index == 0 and self.source is None:
+            messagebox.showinfo("RasterMoves", "Choose an input image or video first.", parent=self.root)
+            return
+        if self._wizard_index == 1 and not self._selected_specs():
+            messagebox.showinfo("RasterMoves", "Select at least one model.", parent=self.root)
+            return
+        self._wizard_index += 1
+        self._wizard_show()
+
+    def _wizard_back(self):
+        if self.busy or (self.worker and self.worker.is_alive()):
+            return
+        if self._wizard_index:
+            self._wizard_index -= 1
+            self._wizard_show()
+            return
+        if self.resize_timer:
+            self.root.after_cancel(self.resize_timer)
+        self.root.after_cancel(self.poll_timer)
+        self._wizard_outer.destroy()
+        self.wizard_home(self.project_dir, self.source)
 
     def _install_drop_target(self):
         try:
@@ -401,6 +465,8 @@ class RasterMovesGUI:
             widget.configure(state="disabled" if value else normal)
         self.cancel_button.configure(state="normal" if value else "disabled", text="Cancel")
         if not value:
+            if self.wizard_home is not None and self._wizard_index == 2:
+                self._wizard_next_button.configure(state="disabled")
             self.progress.stop()
             self.progress.configure(mode="determinate")
             self._refresh_models()
@@ -701,7 +767,7 @@ def create_root():
 
 
 def main(argv=None, *, require_project=False) -> int:
-    parser = argparse.ArgumentParser(description="RasterMoves desktop image upscaler and model manager.")
+    parser = argparse.ArgumentParser(description="RasterMoves desktop upscale, generate, edit and repaint wizard.")
     parser.add_argument("input", type=Path, nargs="?", help="Optional image to open.")
     parser.add_argument("--project-dir", type=Path, help="Project root; weights and provider caches use its models/ folder.")
     parser.add_argument("--version", action="version", version=f"RasterMoves {__version__}")
@@ -713,13 +779,9 @@ def main(argv=None, *, require_project=False) -> int:
     except tk.TclError as exc:
         parser.exit(1, f"Cannot open the RasterMoves desktop window: {exc}\n")
     try:
-        if require_project and args.project_dir is None:
-            from .desktop import select_project
-            args.project_dir = select_project(root)
-            if args.project_dir is None:
-                root.destroy()
-                return 0
-        RasterMovesGUI(root, project_dir=args.project_dir, input_path=args.input)
+        from .wizard import WorkflowWizard
+        WorkflowWizard(root, project_dir=args.project_dir, input_path=args.input,
+                       require_project=require_project)
         root.mainloop()
     except (OSError, UpscaleError) as exc:
         messagebox.showerror("RasterMoves startup", str(exc), parent=root)

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add local `generate`, `edit` and `repaint` commands using explicit SD1.5/SDXL Diffusers pipelines, with dedicated masked inpainting checkpoints, pinned downloads and provenance.
+- Start the desktop with a workflow wizard; preserve existing upscale/video comparison in guided steps and add generation, whole-image editing, brush-mask repainting and result previews.
+
 ## 0.5.0 - 2026-12-11
 
 - Build standalone Windows x64 installers and Linux x86-64 AppImages in separate CPU/CUDA 13 editions, plus an Apple Silicon macOS CPU/MPS installer package.
