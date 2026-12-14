@@ -11,7 +11,7 @@ from ..tracing import span
 from .api import config_refiner, paths_for, refinement_identity, run_workflow, validate_paths
 from .specs import BUILTINS, get_spec
 
-OPTION_FIELDS = ("strength", "steps", "guidance", "control_scale", "tile", "overlap", "blend", "mask_feather")
+OPTION_FIELDS = ("strength", "steps", "guidance", "control_scale", "prompt_mix", "tile", "overlap", "blend", "mask_feather")
 
 
 def add_arguments(commands, upscale):
@@ -55,6 +55,9 @@ def add_arguments(commands, upscale):
         command.add_argument("--seed", type=int, help="Reproducible root seed; default 0 (tile seeds are coordinate-derived).")
         command.add_argument("--refine-prompt", "--prompt", dest="refine_prompt", help="Optional content description; default empty.")
         command.add_argument("--refine-negative-prompt", "--negative-prompt", dest="refine_negative_prompt")
+        command.add_argument("--refine-prompt-to", "--prompt-to", dest="refine_prompt_to")
+        command.add_argument("--refine-negative-prompt-to", "--negative-prompt-to", dest="refine_negative_prompt_to")
+        command.add_argument("--refine-prompt-mix", "--prompt-mix", type=float, dest="refine_prompt_mix")
         command.add_argument("--refine-device", help="auto/cpu/mps/cuda/cuda:N, independently of the upscaler.")
         command.add_argument("--refine-precision", choices=["auto", "fp16", "fp32"])
         command.add_argument("--refine-offload", choices=["none", "model", "sequential"])
@@ -74,7 +77,8 @@ def configuration(args) -> dict:
     options = {key: getattr(args, "refine_" + key) for key in OPTION_FIELDS
                if getattr(args, "refine_" + key) is not None}
     options.update(max_output_mp=args.max_output_mp, color_match=args.refine_color_match)
-    for key, attr in (("seed", "seed"), ("prompt", "refine_prompt"), ("negative_prompt", "refine_negative_prompt")):
+    for key, attr in (("seed", "seed"), ("prompt", "refine_prompt"), ("negative_prompt", "refine_negative_prompt"),
+                      ("prompt_to", "refine_prompt_to"), ("negative_prompt_to", "refine_negative_prompt_to")):
         if getattr(args, attr) is not None:
             options[key] = getattr(args, attr)
     config = {"refiner": args.refiner, "options": options, "cache_dir": args.cache_dir, "offline": args.offline,

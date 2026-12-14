@@ -96,6 +96,10 @@ class RefineOptions:
     mask_feather: float = 0.0
     max_output_mp: float = 64.0
 
+    prompt_to: str | None = None
+    negative_prompt_to: str | None = None
+    prompt_mix: float = 0.0
+
     def validate(self, spec: RefinerSpec) -> RefineOptions:
         for key in ("strength", "guidance", "control_scale", "blend", "mask_feather", "max_output_mp"):
             if not math.isfinite(getattr(self, key)):
@@ -118,6 +122,14 @@ class RefineOptions:
             raise UpscaleError("Guidance, control scale and feather must be nonnegative; output limit must be positive.")
         if not isinstance(self.prompt, str) or not isinstance(self.negative_prompt, str):
             raise UpscaleError("Prompts must be strings.")
+        for target in (self.prompt_to, self.negative_prompt_to):
+            if target is not None and not isinstance(target, str):
+                raise UpscaleError("Prompt targets must be strings or null.")
+        if (type(self.prompt_mix) not in (int, float) or not math.isfinite(self.prompt_mix)
+                or not 0 <= self.prompt_mix <= 1):
+            raise UpscaleError("Prompt mix must be between 0 and 1.")
+        if self.prompt_mix and self.prompt_to is None and self.negative_prompt_to is None:
+            raise UpscaleError("A nonzero prompt mix needs at least one target prompt.")
         return self
 
     def to_dict(self) -> dict:

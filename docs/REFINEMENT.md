@@ -331,3 +331,16 @@ RASTERMOVES_REFINE_LIVE=1 RASTERMOVES_REFINE_DEVICE=cuda \
 In PowerShell, set the two environment variables with `$env:NAME="value"`, then run
 pytest normally. See [TESTING.md](TESTING.md) for what was and was not actually executed
 for this patch. None of the synthetic/no-op tests is a visual quality benchmark.
+
+### Morph between two prompts
+
+Use `--prompt "fractal" --prompt-to "knot" --prompt-mix 0.5` with either
+built-in Tile refiner. The same fields are available on `RefineOptions` as
+`prompt`, `prompt_to` and `prompt_mix`. Optionally supply
+`--negative-prompt-to`; otherwise the original negative prompt is inherited.
+The model encodes each endpoint separately with its own tokenizer and encoders.
+Interior samples interpolate the conditioning tensors (including SDXL pooled
+conditioning); 0 and 1 use the equivalent ordinary text inputs. Current
+refiner, prompt endpoints, seed and mix are recorded in the normal report.
+This does not accept external embedding files, and smoothing conditioning
+does not guarantee temporally coherent images.

@@ -4,6 +4,7 @@ Runs when the optional runtime is installed. CI sets REQUIRE_DIFFUSERS to turn a
 missing/broken installation into failure rather than a skip. This is not a quality
 benchmark and does not validate the published full-size checkpoints.
 """
+from collections import OrderedDict
 import json
 import os
 
@@ -15,7 +16,8 @@ from rastermoves.refinement.specs import BUILTINS, RefineOptions
 
 
 @pytest.mark.parametrize('family',['sd15','sdxl'])
-def test_tiny_real_diffusers(tmp_path, family):
+@pytest.mark.parametrize('mix',[0,.5])
+def test_tiny_real_diffusers(tmp_path, family, mix):
     try:
         import torch
         from transformers import CLIPTextConfig, CLIPTextModel, CLIPTextModelWithProjection, CLIPTokenizer
@@ -57,10 +59,12 @@ def test_tiny_real_diffusers(tmp_path, family):
     pipe.set_progress_bar_config(disable=True)
     backend=DiffusersTileBackend.__new__(DiffusersTileBackend)
     backend.pipe,backend.torch,backend.device,backend.precision=pipe,torch,'cpu','fp32'
+    backend._prompt_cache=OrderedDict()
     backend.spec=BUILTINS[family+'-tile']
     try:
         output,stats=backend.predict(Image.new('RGB',(64,64),(80,100,160)),
-                options=RefineOptions(steps=4,strength=0.5,guidance=1.0),seed=99)
+                options=RefineOptions(steps=4,strength=0.5,guidance=5.0, prompt="fractal",
+                                      prompt_to="knot", prompt_mix=mix),seed=99)
         assert output.mode=='RGB' and output.size==(64,64)
         assert stats['executed_denoising_steps']==2
         assert stats['refine_vae_encode_seconds']>=0

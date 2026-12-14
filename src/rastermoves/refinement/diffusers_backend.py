@@ -1,6 +1,7 @@
 """Native, pinned SD1.5/SDXL ControlNet Tile img2img. Heavy imports are lazy."""
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import ExitStack, contextmanager
 from importlib.metadata import PackageNotFoundError, version
 import gc
@@ -19,6 +20,36 @@ from .specs import Component, RefineOptions, RefinerSpec
 
 log = logging.getLogger(__name__)
 BIN_SHA256 = "eb05b4c3665bd76dad70a90652014a9b3aab391abd8a5bb484e860330f9492fb"
+
+
+def prompt_conditioning(pipe, family, options, cache):
+    """Mix model-local CLIP tensors, with native text calls at the exact endpoints."""
+    start = options.prompt, options.negative_prompt
+    target = (start[0] if options.prompt_to is None else options.prompt_to,
+              start[1] if options.negative_prompt_to is None else options.negative_prompt_to)
+    ratio = options.prompt_mix
+    if ratio in (0, 1) or start == target:
+        prompt, negative = target if ratio == 1 else start
+        return {"prompt": prompt, "negative_prompt": negative}
+
+    def endpoint(pair):
+        device = pipe._execution_device
+        cfg = options.guidance > 1
+        key = (*pair, str(device), cfg)
+        if key not in cache:
+            cache[key] = pipe.encode_prompt(
+                prompt=pair[0], negative_prompt=pair[1], device=device,
+                num_images_per_prompt=1, do_classifier_free_guidance=cfg)
+        cache.move_to_end(key)
+        while len(cache) > 8:
+            cache.popitem(last=False)
+        return cache[key]
+
+    kwargs = ("prompt_embeds", "negative_prompt_embeds")
+    if family == "sdxl":
+        kwargs += ("pooled_prompt_embeds", "negative_pooled_prompt_embeds")
+    return {name: None if a is None else a.lerp(b, ratio)
+            for name, a, b in zip(kwargs, endpoint(start), endpoint(target), strict=True)}
 
 
 def runtime_versions() -> dict:
@@ -218,6 +249,7 @@ class DiffusersTileBackend:
         self.torch, self.pipe = torch, None
         self.device, self.precision = select_device(torch, device, precision)
         self.spec = spec
+        self._prompt_cache = OrderedDict()
         if offload not in {"none", "model", "sequential"} or (offload != "none" and not self.device.startswith("cuda")):
             raise UpscaleError("Model/sequential CPU offload is supported only with CUDA; use offload=none otherwise.")
         if scheduler not in {"ddim", "euler"}:
@@ -344,7 +376,8 @@ class DiffusersTileBackend:
                 stack.enter_context(self._timed_method(pipe.vae, "decode", "refine_vae_decode", timings,
                                                      before=finish_denoising))
                 stack.enter_context(torch.inference_mode())
-                result = pipe(prompt=options.prompt, negative_prompt=options.negative_prompt,
+                conditioning = prompt_conditioning(pipe, self.spec.family, options, self._prompt_cache)
+                result = pipe(**conditioning,
                               image=image, control_image=image, width=image.width, height=image.height,
                               strength=options.strength, num_inference_steps=options.steps,
                               guidance_scale=options.guidance, controlnet_conditioning_scale=options.control_scale,
@@ -372,6 +405,7 @@ class DiffusersTileBackend:
     def close(self):
         with span("refine_cleanup"):
             self.pipe = None
+            self._prompt_cache.clear()
             gc.collect()
             if self.device.startswith("cuda"):
                 with self.torch.cuda.device(self.device):

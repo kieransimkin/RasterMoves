@@ -341,6 +341,8 @@ upscaling can invent or alter detail; it is not forensic reconstruction.
 
 ## Optional generative detail refinement
 
+Blend model-encoded prompts with `--prompt-to` and `--prompt-mix`; see [the refinement guide](docs/REFINEMENT.md#morph-between-two-prompts).
+
 RasterMoves can now **upscale, then refine at the same dimensions**, or refine an
 already enlarged image. The independent `sd15-tile` and `sdxl-tile` workflows use
 ControlNet Tile with image-to-image diffusion. This synthesises plausible detail;
