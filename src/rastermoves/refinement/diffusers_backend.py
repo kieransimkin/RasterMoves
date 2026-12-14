@@ -28,7 +28,10 @@ def prompt_conditioning(pipe, family, options, cache):
     target = (start[0] if options.prompt_to is None else options.prompt_to,
               start[1] if options.negative_prompt_to is None else options.negative_prompt_to)
     ratio = options.prompt_mix
-    if ratio in (0, 1) or start == target:
+    weight_a = 1 - ratio if options.prompt_strength is None else options.prompt_strength
+    weight_b = ratio if options.prompt_to_strength is None else options.prompt_to_strength
+    weighted = (weight_a, weight_b) != (1 - ratio, ratio)
+    if not weighted and (ratio in (0, 1) or start == target):
         prompt, negative = target if ratio == 1 else start
         return {"prompt": prompt, "negative_prompt": negative}
 
@@ -48,8 +51,19 @@ def prompt_conditioning(pipe, family, options, cache):
     kwargs = ("prompt_embeds", "negative_prompt_embeds")
     if family == "sdxl":
         kwargs += ("pooled_prompt_embeds", "negative_pooled_prompt_embeds")
-    return {name: None if a is None else a.lerp(b, ratio)
-            for name, a, b in zip(kwargs, endpoint(start), endpoint(target), strict=True)}
+    a_tensors, b_tensors = endpoint(start), endpoint(target)
+    neutral = endpoint(("", start[1])) if weighted else None
+    result = {}
+    for i, (name, a, b) in enumerate(zip(kwargs, a_tensors, b_tensors, strict=True)):
+        if neutral is not None and i in (0, 2):
+            # Scale contributions relative to a model-encoded empty positive
+            # prompt so reducing both strengths can remove text conditioning.
+            # Do not scale the negative/CFG branch or renormalize the weights.
+            n = neutral[i]
+            result[name] = n + (a - n) * weight_a + (b - n) * weight_b
+        else:
+            result[name] = None if a is None else a.lerp(b, ratio)
+    return result
 
 
 def runtime_versions() -> dict:

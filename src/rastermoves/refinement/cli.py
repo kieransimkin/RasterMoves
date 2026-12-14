@@ -11,7 +11,7 @@ from ..tracing import span
 from .api import config_refiner, paths_for, refinement_identity, run_workflow, validate_paths
 from .specs import BUILTINS, get_spec
 
-OPTION_FIELDS = ("strength", "steps", "guidance", "control_scale", "prompt_mix", "tile", "overlap", "blend", "mask_feather")
+OPTION_FIELDS = ("strength", "steps", "guidance", "control_scale", "prompt_mix", "prompt_strength", "prompt_to_strength", "tile", "overlap", "blend", "mask_feather")
 
 
 def add_arguments(commands, upscale):
@@ -58,6 +58,10 @@ def add_arguments(commands, upscale):
         command.add_argument("--refine-prompt-to", "--prompt-to", dest="refine_prompt_to")
         command.add_argument("--refine-negative-prompt-to", "--negative-prompt-to", dest="refine_negative_prompt_to")
         command.add_argument("--refine-prompt-mix", "--prompt-mix", type=float, dest="refine_prompt_mix")
+        command.add_argument("--refine-prompt-strength", "--prompt-strength", type=float,
+                             help="Independent start prompt strength (0..1).")
+        command.add_argument("--refine-prompt-to-strength", "--prompt-to-strength", type=float,
+                             help="Independent target prompt strength (0..1).")
         command.add_argument("--refine-device", help="auto/cpu/mps/cuda/cuda:N, independently of the upscaler.")
         command.add_argument("--refine-precision", choices=["auto", "fp16", "fp32"])
         command.add_argument("--refine-offload", choices=["none", "model", "sequential"])

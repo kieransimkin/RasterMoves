@@ -99,6 +99,8 @@ class RefineOptions:
     prompt_to: str | None = None
     negative_prompt_to: str | None = None
     prompt_mix: float = 0.0
+    prompt_strength: float | None = None
+    prompt_to_strength: float | None = None
 
     def validate(self, spec: RefinerSpec) -> RefineOptions:
         for key in ("strength", "guidance", "control_scale", "blend", "mask_feather", "max_output_mp"):
@@ -128,6 +130,13 @@ class RefineOptions:
         if (type(self.prompt_mix) not in (int, float) or not math.isfinite(self.prompt_mix)
                 or not 0 <= self.prompt_mix <= 1):
             raise UpscaleError("Prompt mix must be between 0 and 1.")
+        for key in ("prompt_strength", "prompt_to_strength"):
+            weight = getattr(self, key)
+            if weight is not None and (type(weight) not in (int, float) or not math.isfinite(weight)
+                                       or not 0 <= weight <= 1):
+                raise UpscaleError(f"{key} must be between 0 and 1 or null.")
+        if self.prompt_to_strength and self.prompt_to is None:
+            raise UpscaleError("A positive prompt_to_strength requires a target prompt.")
         if self.prompt_mix and self.prompt_to is None and self.negative_prompt_to is None:
             raise UpscaleError("A nonzero prompt mix needs at least one target prompt.")
         return self

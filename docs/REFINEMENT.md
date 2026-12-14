@@ -344,3 +344,10 @@ conditioning); 0 and 1 use the equivalent ordinary text inputs. Current
 refiner, prompt endpoints, seed and mix are recorded in the normal report.
 This does not accept external embedding files, and smoothing conditioning
 does not guarantee temporally coherent images.
+
+Use `--prompt-strength 0.8 --prompt-to-strength 0.4` to set independent
+positive text strengths. Unset values inherit `1 − prompt_mix` and
+`prompt_mix` respectively. The two coefficients scale contributions relative
+to the encoder's empty positive prompt; they are not renormalized. This
+allows both to rise together, or both to drop to zero, without changing CFG,
+negative conditioning, or img2img denoising strength.

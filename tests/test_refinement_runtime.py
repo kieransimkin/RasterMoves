@@ -16,8 +16,8 @@ from rastermoves.refinement.specs import BUILTINS, RefineOptions
 
 
 @pytest.mark.parametrize('family',['sd15','sdxl'])
-@pytest.mark.parametrize('mix',[0,.5])
-def test_tiny_real_diffusers(tmp_path, family, mix):
+@pytest.mark.parametrize('mix,weight',[(0,None),(.5,None),(.5,.8)])
+def test_tiny_real_diffusers(tmp_path, family, mix, weight):
     try:
         import torch
         from transformers import CLIPTextConfig, CLIPTextModel, CLIPTextModelWithProjection, CLIPTokenizer
@@ -64,7 +64,7 @@ def test_tiny_real_diffusers(tmp_path, family, mix):
     try:
         output,stats=backend.predict(Image.new('RGB',(64,64),(80,100,160)),
                 options=RefineOptions(steps=4,strength=0.5,guidance=5.0, prompt="fractal",
-                                      prompt_to="knot", prompt_mix=mix),seed=99)
+                                      prompt_to="knot", prompt_mix=mix, prompt_strength=weight),seed=99)
         assert output.mode=='RGB' and output.size==(64,64)
         assert stats['executed_denoising_steps']==2
         assert stats['refine_vae_encode_seconds']>=0
