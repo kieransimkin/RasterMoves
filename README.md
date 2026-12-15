@@ -58,8 +58,9 @@ The [workflow registration API](docs/MOVES_TRAY.md#registration-api-compatible-w
 allows FrameRudiments and other callers to annotate logical image nodes and fragments.
 A shared `tray.pid` and interprocess election lock prevent duplicate trays. Renderers poll the
 tray's own authenticated IPC heartbeat and replace it only if no new heartbeat arrives for
-over 60 seconds and the recorded owner process is gone. Set `RASTERMOVES_TRAY_AUTOSTART=0`
-on headless machines to disable auto-launch while retaining the bitmap service.
+over 60 seconds and the recorded owner process is gone. Set `VIBEFLOW_AUTOSTART=0`
+on headless machines to disable tray auto-launch while retaining the producer socket.
+The legacy `RASTERMOVES_TRAY_AUTOSTART=0` alias still works.
 See the [migration and compatibility guide](docs/MOVES_TRAY.md) and [VibeFlow releases](https://github.com/kieransimkin/VibeFlow/releases) for the archive, demo, desktop requirements and independent native builds.
 
 ## Upscale a video

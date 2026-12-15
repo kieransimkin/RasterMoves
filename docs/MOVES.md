@@ -6,8 +6,11 @@ DanceFlow producers in the same process use their own endpoints. VibeFlow 0.3.0
 retains the legacy RasterMoves endpoint names and shared tray supervision. The CLI and desktop start it at entry;
 Python callers start it on their first bitmap-producing operation. It listens
 only on local IPC, never on a TCP port. A failure to start is logged and does
-not prevent image processing. Set `RASTERMOVES_MOVES=0` before starting the
-process to disable the service explicitly.
+not prevent image processing. For headless use, set `VIBEFLOW_AUTOSTART=0`:
+this disables the desktop tray launcher without disabling producer IPC.
+With the corresponding VibeFlow producer update, remove any old
+`RASTERMOVES_MOVES` or `VIBEFLOW_MOVES` overrides; they no longer suppress
+the socket.
 
 | Platform | Endpoint | Discovery descriptor |
 |---|---|---|
