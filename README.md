@@ -842,3 +842,6 @@ affected tests, while GitHub Actions owns the complete platform matrix.
 This is a command-line environment-isolation contract, so screenshots or video
 would not add reliable evidence. The probe messages, selected test output and
 process exit code are the verification evidence.
+
+
+Developer setup: see [cross-platform repository hygiene](docs/repository-hygiene.md).

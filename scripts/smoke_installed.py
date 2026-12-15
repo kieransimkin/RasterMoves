@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
+from rastermoves.temporary import TemporaryDirectory
 
 
 def main():
@@ -26,7 +26,7 @@ def main():
     subprocess.run([sys.executable, "-m", "rastermoves", "--version"], check=True)
     subprocess.run([sys.executable, "-m", "rastermoves.gui", "--version"], check=True)
     subprocess.run([sys.executable, "-m", "rastermoves", "upscale", "--help"], check=True, stdout=subprocess.DEVNULL)
-    with tempfile.TemporaryDirectory() as temp:
+    with TemporaryDirectory() as temp:
         from PIL import Image
         directory = Path(temp)
         source = directory / "input.png"

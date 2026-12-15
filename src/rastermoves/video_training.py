@@ -9,7 +9,7 @@ import gc
 import json
 from pathlib import Path
 import random
-import tempfile
+from rastermoves.temporary import TemporaryDirectory
 
 from PIL import Image, ImageOps
 
@@ -315,7 +315,7 @@ def train_video_lora(options, items, output, *, trigger, cache_dir, offline, pro
     dtype = torch.bfloat16
     cache = resolve_cache(cache_dir)
     # Check write/read/rename/cleanup before expensive model-backed work.
-    with tempfile.TemporaryDirectory(prefix=".video-train-probe-", dir=Path(output).parent) as probe:
+    with TemporaryDirectory(prefix=".video-train-probe-", dir=Path(output).parent) as probe:
         first = Path(probe) / "probe"
         first.write_bytes(b"rastermoves")
         if first.read_bytes() != b"rastermoves":

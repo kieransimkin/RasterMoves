@@ -6,7 +6,7 @@ import logging
 import math
 import os
 from pathlib import Path
-import tempfile
+from rastermoves.temporary import allocate_file
 import time
 
 from filelock import FileLock
@@ -259,7 +259,7 @@ class Upscaler:
                 raise UpscaleError("JPEG cannot preserve alpha. Select PNG/WebP/TIFF or flatten the input explicitly.")
             result = self.upscale_image(original, **kwargs)
         output.parent.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=".rastermoves-", suffix=output.suffix, dir=output.parent)
+        fd, name = allocate_file(output.parent, prefix=".rastermoves-", suffix=output.suffix)
         os.close(fd)
         try:
             options = {}

@@ -17,7 +17,7 @@ import queue
 import re
 import shutil
 import subprocess
-import tempfile
+from rastermoves.temporary import TemporaryDirectory
 import threading
 
 from filelock import FileLock
@@ -415,7 +415,7 @@ def render_native(options, exe, *, color, alpha, binary, size, padded, cache_dir
         assets.append((asset.flag, path.resolve()))
         inventory.append(record)
         stamps.append((path, stamp))
-    with tempfile.TemporaryDirectory(prefix="native-run-", dir=cache.root) as name:
+    with TemporaryDirectory(prefix="native-run-", dir=cache.root) as name:
         work = Path(name).resolve()
         source = mask = None
         if color is not None:

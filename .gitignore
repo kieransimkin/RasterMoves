@@ -37,3 +37,12 @@ dist-tray/
 
 # Private, project-local training datasets, captions, logs and learned weights.
 /training/
+
+# Isolated test and developer state.
+.pytest-tmp/
+.test-runs/
+pytest-cache-files-*/
+.mypy_cache/
+*.un~
+.env.*
+!.env.example

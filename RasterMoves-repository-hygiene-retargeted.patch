@@ -1,0 +1,1499 @@
+diff --git a/.gitattributes b/.gitattributes
+index fbbb5d08ea31d61ed7f086e869f08d47043b078e..092c891426a6af910842c0b76ebec8f01f2400b3 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -1,13 +1,48 @@
++# Repository: normalize text in Git while preserving native binary content.
++# This file is committed so behavior is consistent on Windows and Linux.
++* text=auto eol=lf
+ 
++# Source, configuration and documentation use LF in index and checkout.
++*.py   text eol=lf
++*.pyi  text eol=lf
++*.sh   text eol=lf
++*.bash text eol=lf
++*.ps1  text eol=lf
++*.rs   text eol=lf
++*.toml text eol=lf
++*.yml  text eol=lf
++*.yaml text eol=lf
++*.json text eol=lf
++*.jsonl text eol=lf
++*.sql  text eol=lf
++*.ts   text eol=lf
++*.tsx  text eol=lf
++*.js   text eol=lf
++*.jsx  text eol=lf
++*.mjs  text eol=lf
++*.cjs  text eol=lf
++*.css  text eol=lf
++*.scss text eol=lf
++*.html text eol=lf
++*.htm  text eol=lf
++*.md   text eol=lf
++*.rst  text eol=lf
++*.xml  text eol=lf
++*.svg  text eol=lf
++*.txt  text eol=lf
++*.csv  text eol=lf
++*.lock text eol=lf
++*.patch text eol=lf
++*.diff text eol=lf
++.gitattributes text eol=lf
++Dockerfile text eol=lf
++*.Dockerfile text eol=lf
+ 
+-# Keep original DanceFlow artwork byte-identical across platform packages.
+-**/branding/*.svg text eol=lf
+-**/branding/*.png binary
+-
+-# Canonical cross-platform checkout policy.
+-* text=auto eol=lf
++# Windows command scripts use CRLF on checkout but normalize LF in Git.
+ *.bat text eol=crlf
+ *.cmd text eol=crlf
++
++# Explicit binaries cannot be misinterpreted as source (including images).
+ *.png binary
+ *.jpg binary
+ *.jpeg binary
+@@ -18,8 +53,6 @@
+ *.zip binary
+ *.gz binary
+ *.7z binary
+-*.wasm binary
+-*.whl binary
+ *.woff binary
+ *.woff2 binary
+ *.ttf binary
+@@ -29,10 +62,33 @@
+ *.flac binary
+ *.mp4 binary
+ *.webm binary
+-*.onnx binary
+-*.safetensors binary
+ *.gguf binary
++*.safetensors binary
++*.onnx binary
+ *.exe binary
+ *.dll binary
+ *.so binary
+ *.dylib binary
++
++# Other packaged assets and neural model formats.
++*.wasm binary
++*.whl binary
++*.pth binary
++*.pt binary
++*.ckpt binary
++*.npy binary
++*.npz binary
++*.tif binary
++*.tiff binary
++*.bmp binary
++*.avif binary
++*.tar binary
++*.xz binary
++*.bin binary
++*.pyd binary
++*.pickle binary
++*.pkl binary
++
++# Preserve original DanceFlow artwork byte identity.
++**/branding/*.svg text eol=lf
++**/branding/*.png binary
+diff --git a/.github/workflows/tests.yml b/.github/workflows/tests.yml
+index b91b77789126ed87e88826c9d5e6393d2fd67fd1..6dc6153553956d78214b6abe36195fd89f45ce91 100644
+--- a/.github/workflows/tests.yml
++++ b/.github/workflows/tests.yml
+@@ -43,6 +43,7 @@ jobs:
+         with:
+           python-version: ${{ matrix.python }}
+           cache: pip
++      - run: python scripts/check_checkout.py
+       - run: python -m pip install -e '.[dev]'
+       - run: python -m pytest -q
+   runtimes:
+diff --git a/.gitignore b/.gitignore
+index 988d344930d5c8dc89834df1cc2db667ec35b86d..5193fb5a206a62a5d5cd9dde1480c66028f61523 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -37,3 +37,12 @@ dist-tray/
+ 
+ # Private, project-local training datasets, captions, logs and learned weights.
+ /training/
++
++# Isolated test and developer state.
++.pytest-tmp/
++.test-runs/
++pytest-cache-files-*/
++.mypy_cache/
++*.un~
++.env.*
++!.env.example
+diff --git a/MANIFEST.in b/MANIFEST.in
+index e11b82cec5e451d76fa34abd7d44a7a6bbf1846d..b00624e9ffeff23ff09cb0521f92fbd67a752ba9 100644
+--- a/MANIFEST.in
++++ b/MANIFEST.in
+@@ -13,3 +13,9 @@ recursive-include docs/media *.png *.mp4
+ include start_gui.bat start_gui.ps1 start_gui.sh
+ recursive-include packaging *.py *.spec *.json *.iss *.plist *.md
+ include AGENTS.md CONTRIBUTING.md
++
++include conftest.py .gitattributes .gitignore
++recursive-include scripts *.ps1
++prune .test-tmp
++prune .pytest-tmp
++prune .test-runs
+diff --git a/README.md b/README.md
+index ea72244ecd778f94db58bca151fcc4220aeac553..41f22a88073376d2695a0dc58b555bff314519d8 100644
+--- a/README.md
++++ b/README.md
+@@ -838,3 +838,6 @@ affected tests, while GitHub Actions owns the complete platform matrix.
+ This is a command-line environment-isolation contract, so screenshots or video
+ would not add reliable evidence. The probe messages, selected test output and
+ process exit code are the verification evidence.
++
++
++Developer setup: see [cross-platform repository hygiene](docs/repository-hygiene.md).
+diff --git a/conftest.py b/conftest.py
+index 9a84672a41d86db0c56de40925bd935ce6a9f1b2..8f8f5ba0e8ccbb0c5cbf42167779495ee986c872 100644
+--- a/conftest.py
++++ b/conftest.py
+@@ -1,68 +1,105 @@
+-"""Keep pytest fixtures off stale Windows temp roots and CR/LF-sensitive checkouts."""
++"""Isolated user-owned scratch paths for every pytest file and directory."""
+ 
+ from __future__ import annotations
+ 
+ import hashlib
+ import os
+-import shutil
+-import uuid
+-from collections.abc import Mapping
++import re
++import sys
++import tempfile
+ from pathlib import Path
+ 
+ import pytest
+ 
++from rastermoves.temporary import TemporaryDirectory, create_directory
+ 
+-def default_temp_root(
+-    checkout: Path,
+-    *,
+-    environment: Mapping[str, str] | None = None,
+-    platform: str | None = None,
+-) -> Path:
+-    """Choose a per-checkout, user-owned location for pytest scratch data."""
+-    current_environment = os.environ if environment is None else environment
+-    platform = os.name if platform is None else platform
+-    checkout = Path(checkout).resolve()
+-    if platform == "nt":
+-        base = Path(current_environment.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+-        return base / checkout.name / "pytest-tmp"
+-    return checkout / ".pytest-tmp"
+-
+-
+-def _new_run_root(checkout: Path) -> Path:
+-    """Return a fresh root so a killed run can never poison the next run."""
+-    checkout = checkout.resolve()
+-    key = hashlib.sha256(str(checkout).casefold().encode("utf-8")).hexdigest()[:12]
+-    return default_temp_root(checkout) / (
+-        f"direct-{key}-{os.getpid()}-{uuid.uuid4().hex}"
+-    )
++_FACTORY = pytest.StashKey["WorkspaceTempFactory"]()
++
++
++class WorkspaceTempFactory:
++    """The public getbasetemp/mktemp fixture contract without mkdir(0700) on Windows."""
+ 
++    def __init__(self, root: Path) -> None:
++        self.root = root
+ 
+-def _probe_temp_root(root: Path) -> None:
+-    """Fail before collection when create/read/atomic-rename/cleanup is unavailable."""
+-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+-    probe = root / f"probe-{uuid.uuid4().hex}"
+-    renamed = root / f"{probe.name}-renamed"
+-    try:
+-        probe.mkdir()
+-        marker = probe / "probe.txt"
+-        marker.write_text("pytest-temp-probe", encoding="utf-8")
+-        if marker.read_text(encoding="utf-8") != "pytest-temp-probe":
+-            raise OSError(f"pytest temp probe readback failed: {probe}")
+-        probe.rename(renamed)
+-    finally:
+-        shutil.rmtree(renamed, ignore_errors=True)
+-        shutil.rmtree(probe, ignore_errors=True)
+-    if probe.exists() or renamed.exists():
+-        raise OSError(f"pytest temp probe cleanup failed: {root}")
++    def getbasetemp(self) -> Path:
++        return self.root
++
++    def mktemp(self, basename: str, numbered: bool = True) -> Path:
++        if (
++            not isinstance(basename, str)
++            or not re.fullmatch(r"[A-Za-z0-9._-]{1,48}", basename)
++            or basename in {".", ".."}
++        ):
++            raise ValueError("Temporary basename must be a bounded relative path component")
++        if numbered:
++            return Path(TemporaryDirectory(prefix=basename + "-", dir=self.root).name)
++        path = self.root / basename
++        path.mkdir(mode=0o777 if os.name == "nt" else 0o700)
++        return path
+ 
+ 
+ @pytest.hookimpl(tryfirst=True)
+ def pytest_configure(config: pytest.Config) -> None:
+-    """Redirect pytest's default tmp_path fixtures unless the caller chose a root."""
+-    if config.getoption("basetemp") is not None or os.environ.get("PYTEST_DEBUG_TEMPROOT"):
+-        return
+-    root = _new_run_root(Path(config.rootpath))
+-    _probe_temp_root(root)
+-    os.environ["PYTEST_DEBUG_TEMPROOT"] = str(root)
+-    config._inicache["cache_dir"] = str(root / "cache")
+-    config.add_cleanup(lambda: shutil.rmtree(root, ignore_errors=True))
++    supplied = config.option.basetemp
++    configured = os.environ.get("RASTERMOVES_TEMP_ROOT") or os.environ.get("PYTEST_DEBUG_TEMPROOT")
++    checkout = Path(__file__).parent.resolve()
++    checkout_key = hashlib.sha256(str(checkout).casefold().encode("utf-8")).hexdigest()[:12]
++    # Linux AF_UNIX paths are capped at 108 bytes. GitHub's long checkout path
++    # plus two private fixture generations can exceed that bound. On CI only,
++    # place the still-unique, mode-0700 scratch tree directly under /tmp.
++    # Explicit --basetemp and RASTERMOVES_TEMP_ROOT always take precedence.
++    parent = (
++        Path(supplied).absolute()
++        if supplied
++        else Path(configured).absolute()
++        if configured
++        else Path("/tmp")
++        if sys.platform.startswith("linux") and os.environ.get("GITHUB_ACTIONS") == "true"
++        else Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
++        / "rastermoves"
++        / "pytest-tmp"
++        if os.name == "nt"
++        else checkout / ".test-tmp"
++    )
++    parent = create_directory(parent)
++    # Windows needs the checkout identity because all worktrees share the
++    # project LocalAppData parent. Linux CI already uses /tmp and AF_UNIX has a
++    # 108-byte path ceiling, so keep that unique prefix deliberately short.
++    owner_prefix = f"rm-pytest-{checkout_key}-" if os.name == "nt" else "rm-pytest-"
++    owner = TemporaryDirectory(prefix=owner_prefix, dir=parent)
++    base = create_directory(Path(owner.name) / "run")
++    config.option.basetemp = str(base)
++    config.stash[_FACTORY] = WorkspaceTempFactory(base)
++    # Cache writes must inherit the same tested parent ACL, including v/cache.
++    cache = create_directory(Path(owner.name) / "cache" / "v" / "cache").parents[1]
++    config._inicache["cache_dir"] = str(cache)
++    process = create_directory(Path(owner.name) / "process")
++    env_names = ("TEMP", "TMP", "TMPDIR")
++    previous = {name: os.environ.get(name) for name in env_names}
++    previous_tempdir = tempfile.tempdir
++    for name in env_names:
++        os.environ[name] = str(process)
++    tempfile.tempdir = str(process)
++
++    def cleanup() -> None:
++        tempfile.tempdir = previous_tempdir
++        for name, value in previous.items():
++            if value is None:
++                os.environ.pop(name, None)
++            else:
++                os.environ[name] = value
++        owner.cleanup()
++
++    config.add_cleanup(cleanup)
++
++
++@pytest.fixture(scope="session")
++def tmp_path_factory(request: pytest.FixtureRequest) -> WorkspaceTempFactory:
++    return request.config.stash[_FACTORY]
++
++
++@pytest.fixture
++def tmp_path(tmp_path_factory: WorkspaceTempFactory, request: pytest.FixtureRequest) -> Path:
++    name = re.sub(r"[^A-Za-z0-9._-]", "_", request.node.name)[:12] or "test"
++    return tmp_path_factory.mktemp(name)
+diff --git a/docs/repository-hygiene.md b/docs/repository-hygiene.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2d9bfcd125fdea70196f234fa163e7dda9becd1
+--- /dev/null
++++ b/docs/repository-hygiene.md
+@@ -0,0 +1,27 @@
++# Cross-platform repository hygiene
++
++Ported from Potbot's Windows/POSIX scratch policy, with the repository-specific
++changes below. Never solve permissions problems by granting broad access,
++changing global Git settings or deleting shared `%TEMP%` folders.
++
++- Git normalizes source/configuration/patches to LF; `.bat` and `.cmd` check out
++  with CRLF. Explicit binary attributes protect media, wheels and model weights.
++  Run `python scripts/check_checkout.py` before release. If the index needs
++  normalization, review `git add --renormalize .` separately; do not commit
++  unrelated working-tree changes.
++- Run `python -m pytest` normally, or on Windows use
++  `powershell -ExecutionPolicy Bypass -File scripts/Invoke-Tests.ps1 -FullSuite`
++  (or pass focused test paths). This wrapper is for testing, not production.
++- The pytest plugin allocates a fresh owned run directory under LocalAppData on
++  Windows, `/tmp` on Linux CI (short Unix socket paths), and `.test-tmp` locally
++  elsewhere. `--basetemp`, `RASTERMOVES_TEMP_ROOT` and
++  `PYTEST_DEBUG_TEMPROOT` can select the parent. A new child is always allocated;
++  the supplied parent is never removed. Cache and child temp variables are
++  isolated and restored. A failed cleanup names the retained tree.
++- Runtime scratch uses inherited Windows ACLs, private POSIX permissions,
++  exclusive sibling-file allocation for atomic replacements, and bounded
++  sharing-violation retries. Stop child writers before cleanup. Explicit
++  destination-local roots remain on the same filesystem.
++- CI must exercise the temporary-file lifecycle and child readback on Windows,
++  Linux and macOS. These fixes do not change production secret-vault ACLs,
++  GPU drivers or model dependencies.
+diff --git a/scripts/build_desktop.py b/scripts/build_desktop.py
+index e774efd8fc1594d57aee3f58456d06016656750f..7c25532ba46e45c02045881c2392a86d44dfcda7 100644
+--- a/scripts/build_desktop.py
++++ b/scripts/build_desktop.py
+@@ -13,12 +13,14 @@ import shutil
+ import struct
+ import subprocess
+ import sys
+-import tempfile
+ import urllib.request
+ 
+ from desktop_artifacts import describe, split_asset
+ 
+ ROOT = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(ROOT / "src"))
++from rastermoves.temporary import TemporaryDirectory
++
+ WORK = ROOT / ".desktop-build"
+ OUTPUT = ROOT / "native-dist"
+ TOOLS = json.loads((ROOT / "packaging/toolchain.json").read_text(encoding="utf-8"))
+@@ -30,15 +32,14 @@ def run(command, *, env=None, timeout=1200, cwd=None):
+ 
+ 
+ def preflight(parent: Path):
+-    parent.mkdir(parents=True, exist_ok=True)
+-    probe = Path(tempfile.mkdtemp(prefix="probe-", dir=parent))
+-    first = probe / "first"
+-    first.write_bytes(b"native package probe")
+-    if first.read_bytes() != b"native package probe":
+-        raise RuntimeError("Temporary directory readback failed")
+-    first.replace(probe / "renamed")
+-    (probe / "renamed").unlink()
+-    probe.rmdir()
++    with TemporaryDirectory(prefix="probe-", dir=parent) as scratch:
++        probe = Path(scratch)
++        first = probe / "first"
++        first.write_bytes(b"native package probe")
++        if first.read_bytes() != b"native package probe":
++            raise RuntimeError("Temporary directory readback failed")
++        first.replace(probe / "renamed")
++        (probe / "renamed").unlink()
+ 
+ 
+ def remove_owned(path: Path):
+diff --git a/scripts/check_checkout.py b/scripts/check_checkout.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..da0fc8ccda0e1d07928452ec39a4ab8203d90918
+--- /dev/null
++++ b/scripts/check_checkout.py
+@@ -0,0 +1,33 @@
++"""Check Git's text normalization without changing global Git settings."""
++from pathlib import Path
++import subprocess
++import sys
++
++
++def main() -> int:
++    root = Path(__file__).resolve().parents[1]
++    output = subprocess.check_output(["git", "ls-files", "--eol", "-z"], cwd=root)
++    failures = []
++    for entry in output.split(b"\0"):
++        if not entry:
++            continue
++        metadata, path = entry.split(b"\t", 1)
++        index, worktree, *attributes = metadata.split()
++        attr = b" ".join(attributes)
++        if b"attr/-text" in attr or index == b"i/-text":
++            continue
++        if index in {b"i/crlf", b"i/mixed"}:
++            failures.append((path, b"index must be LF"))
++        if b"eol=lf" in attr and worktree in {b"w/crlf", b"w/mixed"}:
++            failures.append((path, b"checkout must be LF"))
++        if b"eol=crlf" in attr and worktree == b"w/mixed":
++            failures.append((path, b"mixed Windows command script"))
++    for path, reason in failures:
++        print(f"{path.decode(errors='replace')}: {reason.decode()}", file=sys.stderr)
++    if failures:
++        print("Review git add --renormalize . and refresh the affected checkout files.", file=sys.stderr)
++    return bool(failures)
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/scripts/smoke_installed.py b/scripts/smoke_installed.py
+index c8a9b7ca9628fe1eaf69eafac8c9dc171e565d97..96a32192ace9487dc93f4f1568a7899b1f58c53c 100644
+--- a/scripts/smoke_installed.py
++++ b/scripts/smoke_installed.py
+@@ -5,7 +5,7 @@ import json
+ from pathlib import Path
+ import subprocess
+ import sys
+-import tempfile
++from rastermoves.temporary import TemporaryDirectory
+ 
+ 
+ def main():
+@@ -26,7 +26,7 @@ def main():
+     subprocess.run([sys.executable, "-m", "rastermoves", "--version"], check=True)
+     subprocess.run([sys.executable, "-m", "rastermoves.gui", "--version"], check=True)
+     subprocess.run([sys.executable, "-m", "rastermoves", "upscale", "--help"], check=True, stdout=subprocess.DEVNULL)
+-    with tempfile.TemporaryDirectory() as temp:
++    with TemporaryDirectory() as temp:
+         from PIL import Image
+         directory = Path(temp)
+         source = directory / "input.png"
+diff --git a/src/rastermoves/catalog.py b/src/rastermoves/catalog.py
+index efdcbf5e0b86fb813d960f78eeafc1421feafb95..44c539c567f093a3e32ba1243202cedb918abed9 100644
+--- a/src/rastermoves/catalog.py
++++ b/src/rastermoves/catalog.py
+@@ -5,7 +5,7 @@ from datetime import datetime, timezone
+ import json
+ from pathlib import Path, PurePosixPath
+ import tarfile
+-import tempfile
++from rastermoves.temporary import TemporaryDirectory
+ 
+ from filelock import FileLock
+ 
+@@ -85,7 +85,7 @@ def sync_catalog(cache: Path, source: str | None = None, *, offline=False) -> di
+     cache = Path(cache)
+     cache.mkdir(parents=True, exist_ok=True)
+     origin = source or API_URL
+-    with FileLock(str(cache / "catalog.lock"), timeout=600), tempfile.TemporaryDirectory() as tmp:
++    with FileLock(str(cache / "catalog.lock"), timeout=600), TemporaryDirectory() as tmp:
+         path = Path(origin).expanduser() if not origin.startswith("https://") else None
+         if path is not None and path.is_dir():
+             data_dir = path / "data" / "models" if (path / "data" / "models").is_dir() else path
+@@ -119,7 +119,7 @@ def fetch_one(model_id: str, cache: Path, *, offline=False) -> ModelSpec:
+     validate_id(model_id)
+     if offline:
+         raise DownloadError(f"{model_id} is not in the local catalogue; run sync online first.")
+-    with tempfile.TemporaryDirectory() as tmp:
++    with TemporaryDirectory() as tmp:
+         path = Path(tmp) / "model.json"
+         stream_download(RAW_BASE + model_id + ".json", path, max_bytes=1024**2)
+         spec = from_openmodeldb(model_id, json.loads(path.read_text(encoding="utf-8")))
+diff --git a/src/rastermoves/diffusion.py b/src/rastermoves/diffusion.py
+index 6af72c74b859113ac47a2712281863467c094550..f9efeea73785f3c8ffc0e6f388218be878ee8c5a 100644
+--- a/src/rastermoves/diffusion.py
++++ b/src/rastermoves/diffusion.py
+@@ -13,7 +13,7 @@ import math
+ from pathlib import Path, PurePosixPath
+ import os
+ import shutil
+-import tempfile
++from rastermoves.temporary import TemporaryDirectory, allocate_file
+ import time
+ 
+ from PIL import Image, ImageOps
+@@ -492,7 +492,7 @@ def _load_local_checkpoint(cls, options, kwargs, *, cache_dir, offline, strict_c
+                                      progress=progress, cancelled=cancelled, config_only=True)
+     # Keep the checkpoint loader isolated from any previously cached base UNet,
+     # VAE or CLIP weights: an incomplete checkpoint must fail, not silently mix models.
+-    with tempfile.TemporaryDirectory(prefix="checkpoint-config-", dir=Downloader(cache_dir, offline=offline).root) as temp:
++    with TemporaryDirectory(prefix="checkpoint-config-", dir=Downloader(cache_dir, offline=offline).root) as temp:
+         config_root = Path(temp)
+         for record in config["files"]:
+             name = record["filename"]
+@@ -833,7 +833,7 @@ def _run_image_workflow(render_image, options, output, *, source=None, mask=None
+     fingerprints = [sha256_file(p) for p in inputs]
+     image, report = render_image(options, source=source, mask=mask, **runtime)
+     output.parent.mkdir(parents=True, exist_ok=True)
+-    fd, temp_name = tempfile.mkstemp(suffix=".png", prefix=".rastermoves-", dir=output.parent)
++    fd, temp_name = allocate_file(output.parent, suffix=".png", prefix=".rastermoves-")
+     os.close(fd)
+     temp = Path(temp_name)
+     try:
+diff --git a/src/rastermoves/native_backend.py b/src/rastermoves/native_backend.py
+index 143e99474a5a152fdf4a3e86061db13053610103..34088ce2badbb4341b58b512261434622991920f 100644
+--- a/src/rastermoves/native_backend.py
++++ b/src/rastermoves/native_backend.py
+@@ -17,7 +17,7 @@ import queue
+ import re
+ import shutil
+ import subprocess
+-import tempfile
++from rastermoves.temporary import TemporaryDirectory
+ import threading
+ 
+ from filelock import FileLock
+@@ -415,7 +415,7 @@ def render_native(options, exe, *, color, alpha, binary, size, padded, cache_dir
+         assets.append((asset.flag, path.resolve()))
+         inventory.append(record)
+         stamps.append((path, stamp))
+-    with tempfile.TemporaryDirectory(prefix="native-run-", dir=cache.root) as name:
++    with TemporaryDirectory(prefix="native-run-", dir=cache.root) as name:
+         work = Path(name).resolve()
+         source = mask = None
+         if color is not None:
+diff --git a/src/rastermoves/network.py b/src/rastermoves/network.py
+index eb4101fcd1feea40efd3047181c6ccae2c89cdcf..48db1c7383788a4e79fcd72f639ef56ecc8c7b18 100644
+--- a/src/rastermoves/network.py
++++ b/src/rastermoves/network.py
+@@ -4,7 +4,7 @@ from __future__ import annotations
+ import json
+ import os
+ from pathlib import Path
+-import tempfile
++from rastermoves.temporary import allocate_file
+ from urllib.parse import urlparse
+ 
+ import requests
+@@ -79,7 +79,7 @@ def stream_download(url: str, dest: Path, *, max_bytes: int, http=None, progress
+ 
+ def atomic_json(path: Path, obj) -> None:
+     path.parent.mkdir(parents=True, exist_ok=True)
+-    fd, name = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
++    fd, name = allocate_file(path.parent, prefix=".tmp-")
+     try:
+         with os.fdopen(fd, "w", encoding="utf-8") as f:
+             json.dump(obj, f, indent=2, ensure_ascii=False)
+diff --git a/src/rastermoves/pipeline.py b/src/rastermoves/pipeline.py
+index bf04ec0b33d5ab8d2b8c87321a298e5a2f3b5a58..f3c123d79653e368608529377ba7fe19689087af 100644
+--- a/src/rastermoves/pipeline.py
++++ b/src/rastermoves/pipeline.py
+@@ -6,7 +6,7 @@ import logging
+ import math
+ import os
+ from pathlib import Path
+-import tempfile
++from rastermoves.temporary import allocate_file
+ import time
+ 
+ from filelock import FileLock
+@@ -259,7 +259,7 @@ class Upscaler:
+                 raise UpscaleError("JPEG cannot preserve alpha. Select PNG/WebP/TIFF or flatten the input explicitly.")
+             result = self.upscale_image(original, **kwargs)
+         output.parent.mkdir(parents=True, exist_ok=True)
+-        fd, name = tempfile.mkstemp(prefix=".rastermoves-", suffix=output.suffix, dir=output.parent)
++        fd, name = allocate_file(output.parent, prefix=".rastermoves-", suffix=output.suffix)
+         os.close(fd)
+         try:
+             options = {}
+diff --git a/src/rastermoves/refinement/api.py b/src/rastermoves/refinement/api.py
+index c8fa8a27ae8d804e69577463f283e188da8d1597..a99d20a9d85a86688c215d9379c28981a6f3f1e3 100644
+--- a/src/rastermoves/refinement/api.py
++++ b/src/rastermoves/refinement/api.py
+@@ -7,7 +7,7 @@ import hashlib
+ import json
+ import os
+ from pathlib import Path
+-import tempfile
++from rastermoves.temporary import allocate_file
+ import time
+ 
+ from filelock import FileLock, Timeout
+@@ -62,7 +62,7 @@ def validate_paths(source: Path, paths: dict[str, Path], *, mask: Path | None =
+ 
+ def save_image(image: Image.Image, destination: Path, *, overwrite=False) -> str:
+     destination.parent.mkdir(parents=True, exist_ok=True)
+-    fd, name = tempfile.mkstemp(prefix=".rastermoves-refine-", suffix=destination.suffix, dir=destination.parent)
++    fd, name = allocate_file(destination.parent, prefix=".rastermoves-refine-", suffix=destination.suffix)
+     os.close(fd)
+     try:
+         options = {"icc_profile": image.info["icc_profile"]} if image.info.get("icc_profile") else {}
+diff --git a/src/rastermoves/restoration.py b/src/rastermoves/restoration.py
+index d148c8cc807bd2bf3535c8e17c910c390d312ce9..903a09f608763c8fe6ac45a9097e9e68ef15016d 100644
+--- a/src/rastermoves/restoration.py
++++ b/src/rastermoves/restoration.py
+@@ -11,7 +11,7 @@ import hashlib
+ import math
+ import os
+ from pathlib import Path
+-import tempfile
++from rastermoves.temporary import TemporaryDirectory
+ 
+ from PIL import Image
+ 
+@@ -288,7 +288,7 @@ def render_restoration(options, *, source=None, mask=None, cache_dir=None, offli
+         raise UpscaleError("Restoration working size exceeds 4 MP / 4096 px. Reduce scale or resize the input; this route does not tile the diffusion model.")
+     dl = Downloader(cache_dir, offline=offline)
+     cache = dl.root.resolve()
+-    with tempfile.TemporaryDirectory(prefix="restore-run-", dir=cache) as dirname:
++    with TemporaryDirectory(prefix="restore-run-", dir=cache) as dirname:
+         work = Path(dirname).resolve()
+         source_dir, output_dir = work / "input", work / "output"
+         source_dir.mkdir(); output_dir.mkdir()
+diff --git a/src/rastermoves/temporary.py b/src/rastermoves/temporary.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e9b938786c7df93f8ab4d3844264c658a8b7bed
+--- /dev/null
++++ b/src/rastermoves/temporary.py
+@@ -0,0 +1,297 @@
++"""Workspace scratch storage with inherited Windows ACLs and bounded cleanup.
++
++Native identity/vault files retain their separate custody and atomic-file policy.
++Creation never rewrites an existing parent ACL. POSIX cleanup restores owner
++permissions only on verified directories inside the disposable tree; it never
++chmods regular files, follows symlinks, or grants group/other permissions.
++"""
++
++from __future__ import annotations
++
++import os
++import re
++import shutil
++import stat
++import time
++import tempfile
++import sys
++import warnings
++from base64 import urlsafe_b64encode
++from collections.abc import Mapping
++from pathlib import Path
++from uuid import uuid4
++
++_WINDOWS = os.name == "nt"
++# Capture capabilities once: fault-injection wrappers must not change dispatch.
++_POSIX_FD_CLEANUP = (
++    os.name == "posix"
++    and hasattr(os, "O_DIRECTORY")
++    and hasattr(os, "O_NOFOLLOW")
++    and hasattr(os, "fchmod")
++    and {os.open, os.stat, os.unlink, os.rmdir} <= os.supports_dir_fd
++    and os.scandir in os.supports_fd
++)
++_COMPONENT = re.compile(r"[A-Za-z0-9._-]{0,64}\Z")
++
++
++def _unique_name() -> str:
++    # Preserve all UUID entropy in 22 characters, leaving Windows path headroom.
++    return urlsafe_b64encode(uuid4().bytes).decode("ascii").rstrip("=")
++
++
++class TemporaryStorageError(OSError):
++    """Scratch storage is unusable; permanent denials retain the owned tree."""
++
++
++def create_directory(path: Path) -> Path:
++    """Inherit the selected Windows parent ACL; retain POSIX private mode."""
++    path.mkdir(mode=0o777 if _WINDOWS else 0o700, parents=True, exist_ok=True)
++    if path.is_symlink() or not path.is_dir():
++        raise TemporaryStorageError(f"Scratch root is not an ordinary directory: {path}")
++    return path
++
++
++def scratch_root(root: Path | None = None) -> Path:
++    """Select an explicit, environment-selected or current-project scratch root."""
++    if root is None:
++        configured = os.environ.get("RASTERMOVES_TEMP_ROOT")
++        if configured:
++            root = Path(configured)
++        elif _WINDOWS:
++            root = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "rastermoves" / "temporary"
++        else:
++            root = Path(tempfile.gettempdir()).resolve()
++    if not isinstance(root, Path):
++        raise TypeError("Scratch root must be a Path")
++    return create_directory(root.absolute())
++
++
++def allocate_file(parent: Path, *, prefix: str = "rastermoves-", suffix: str = "") -> tuple[int, Path]:
++    """Exclusively create a destination-local file; never retry access denials.
++
++    Unlike Windows tempfile's permission-as-collision loop, only an actual name
++    collision is retryable. This does not create or change the parent's ACL.
++    Close the returned descriptor before replacing or reopening the file.
++    """
++    if not _COMPONENT.fullmatch(prefix) or not _COMPONENT.fullmatch(suffix):
++        raise ValueError("Temporary names must be bounded path components")
++    flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
++    for _ in range(8):
++        path = parent / (prefix + _unique_name() + suffix)
++        try:
++            return os.open(path, flags, 0o600), path
++        except FileExistsError:
++            continue
++    raise FileExistsError(f"Temporary file name collisions at {parent}")
++
++
++def _directory_identity(info: os.stat_result) -> tuple[int, int]:
++    if not stat.S_ISDIR(info.st_mode):
++        raise TemporaryStorageError("Scratch directory was replaced by a non-directory")
++    return info.st_dev, info.st_ino
++
++
++def _same_directory(info: os.stat_result, identity: tuple[int, int]) -> None:
++    if _directory_identity(info) != identity:
++        raise TemporaryStorageError("Scratch directory identity changed during cleanup")
++
++
++def _remove_posix_tree(path: Path, expected_identity: tuple[int, int] | None) -> None:
++    """Unlink through pinned descriptors, repairing owned directories only.
++
++    Callers must stop writers before cleanup. Unreadable directories,
++    ownership denials and cross-device subtrees are not permission workarounds.
++    In particular, never use chmod(path) in a pathname-based rmtree callback:
++    a symlink swap could otherwise change permissions outside the scratch tree.
++    """
++    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
++
++    def empty(directory: int, device: int) -> None:
++        info = os.fstat(directory)
++        if info.st_dev != device:
++            raise TemporaryStorageError("Refusing a cross-device scratch subtree")
++        mode = stat.S_IMODE(info.st_mode)
++        if mode & stat.S_IRWXU != stat.S_IRWXU:
++            if info.st_uid != os.geteuid():
++                raise PermissionError("Refusing to repair a foreign-owned scratch directory")
++            # Unlink requires parent-directory write/search permission, NOT a
++            # writable file. Preserve read-only files and external hardlinks.
++            os.fchmod(directory, mode | stat.S_IRWXU)
++        with os.scandir(directory) as entries:
++            for entry in entries:
++                try:
++                    child_info = entry.stat(follow_symlinks=False)
++                    if not stat.S_ISDIR(child_info.st_mode):
++                        os.unlink(entry.name, dir_fd=directory)
++                        continue
++                    identity = _directory_identity(child_info)
++                    child = os.open(entry.name, flags, dir_fd=directory)
++                    try:
++                        _same_directory(os.fstat(child), identity)
++                        empty(child, device)
++                        _same_directory(
++                            os.stat(entry.name, dir_fd=directory, follow_symlinks=False), identity
++                        )
++                        os.rmdir(entry.name, dir_fd=directory)
++                    finally:
++                        os.close(child)
++                except FileNotFoundError:
++                    # A vanished descendant is already gone; other failures
++                    # must propagate, leaving _cleaned false and naming the tree.
++                    continue
++
++    parent = os.open(path.parent, flags)
++    try:
++        directory = os.open(path.name, flags, dir_fd=parent)
++        try:
++            info = os.fstat(directory)
++            identity = _directory_identity(info)
++            if expected_identity is not None:
++                _same_directory(info, expected_identity)
++            empty(directory, info.st_dev)
++            _same_directory(os.stat(path.name, dir_fd=parent, follow_symlinks=False), identity)
++            os.rmdir(path.name, dir_fd=parent)
++        finally:
++            os.close(directory)
++    finally:
++        os.close(parent)
++
++
++def _remove_tree(path: Path, *, expected_identity: tuple[int, int] | None = None) -> None:
++    if not _WINDOWS and _POSIX_FD_CLEANUP:
++        _remove_posix_tree(path, expected_identity)
++        return
++    # Preserve native Windows read-only-file handling and sharing-lock retries.
++    # Platforms lacking descriptor APIs do not get a path-based POSIX chmod
++    # fallback: ordinary cleanup can proceed, but access denials remain errors.
++    if expected_identity is not None:
++        _same_directory(path.lstat(), expected_identity)
++
++    def readonly(function: object, name: str, error: BaseException) -> None:
++        target = Path(name)
++        if isinstance(error, FileNotFoundError):
++            return
++        if _WINDOWS and isinstance(error, PermissionError) and not target.is_symlink():
++            mode = target.stat().st_mode
++            if stat.S_ISREG(mode) and not mode & stat.S_IWRITE:
++                target.chmod(mode | stat.S_IWRITE)
++                os.unlink(target)
++                return
++        raise error
++
++    if sys.version_info >= (3, 12):
++        shutil.rmtree(path, onexc=readonly)
++    else:
++        def onerror(function, name, exc_info):
++            readonly(function, name, exc_info[1])
++        shutil.rmtree(path, onerror=onerror)
++
++
++class TemporaryDirectory:
++    """Fresh owned scratch tree, including files opened by child processes.
++
++    Windows mkdir(0700) replaces inherited sandbox ACEs on supported Python
++    versions. Using the selected parent's existing ACL avoids that replacement.
++    File/rename/read/delete preflight runs before the caller can write payloads.
++    Cleanup retries transient locks; permanent denials retain a named directory.
++    Stop child writers first. POSIX teardown may restore owner rwx on readable,
++    owned directories in this exact allocation, without mutating file modes.
++    """
++
++    def __init__(
++        self,
++        suffix: str = "",
++        prefix: str = "rastermoves-",
++        dir: Path | str | None = None,
++        *,
++        ignore_cleanup_errors: bool = False,
++    ) -> None:
++        if (
++            not _COMPONENT.fullmatch(prefix)
++            or not _COMPONENT.fullmatch(suffix)
++            or prefix in {".", ".."}
++            or suffix in {".", ".."}
++        ):
++            raise ValueError("Temporary names must be bounded path components")
++        self._ignore = ignore_cleanup_errors
++        self._cleaned = False
++        parent = Path(dir) if dir is not None else None
++        try:
++            parent = scratch_root(parent)
++            self.path = parent / (prefix + _unique_name() + suffix)
++            self.path.mkdir(mode=0o777 if _WINDOWS else 0o700)
++            self._identity = _directory_identity(self.path.lstat())
++        except OSError as error:
++            raise TemporaryStorageError(
++                f"Scratch directory allocation failed at {parent}; "
++                "select an accessible RASTERMOVES_TEMP_ROOT or use the host's approved execution scope"
++            ) from error
++        self.name = str(self.path)
++        try:
++            probe = self.path / ".access-probe"
++            with probe.open("xb") as stream:
++                stream.write(b"rastermoves-scratch-probe")
++                stream.flush()
++                os.fsync(stream.fileno())
++            moved = probe.with_name(".access-probe-renamed")
++            probe.replace(moved)
++            if moved.read_bytes() != b"rastermoves-scratch-probe":
++                raise OSError("Scratch readback failed")
++            moved.unlink()
++            child = self.path / ".directory-probe"
++            child.mkdir()
++            list(child.iterdir())
++            child.rmdir()
++        except OSError as error:
++            try:
++                self.cleanup()
++            except OSError:
++                pass
++            raise TemporaryStorageError(
++                f"Scratch create/read/rename/delete preflight failed: {self.path}; "
++                "select an accessible RASTERMOVES_TEMP_ROOT or use the host's approved execution scope"
++            ) from error
++
++    def __enter__(self) -> str:
++        return self.name
++
++    def environment(self, base: Mapping[str, str] | None = None) -> dict[str, str]:
++        """Route ordinary child-process tempfile APIs into this validated tree."""
++        if self._cleaned or not self.path.is_dir() or self.path.is_symlink():
++            raise TemporaryStorageError("Temporary process environment is no longer active")
++        result = dict(os.environ if base is None else base)
++        for name in ("TEMP", "TMP", "TMPDIR", "RASTERMOVES_TEMP_ROOT"):
++            result[name] = self.name
++        return result
++
++    def __exit__(self, kind: object, error: BaseException | None, traceback: object) -> None:
++        try:
++            self.cleanup()
++        except TemporaryStorageError as cleanup_error:
++            if error is None:
++                raise
++            if hasattr(error, "add_note"):
++                error.add_note(str(cleanup_error))
++            warnings.warn(str(cleanup_error), RuntimeWarning, stacklevel=2)
++
++    def cleanup(self) -> None:
++        if self._cleaned:
++            return
++        for attempt in range(6):
++            try:
++                _remove_tree(self.path, expected_identity=self._identity)
++                self._cleaned = True
++                return
++            except FileNotFoundError:
++                self._cleaned = True
++                return
++            except OSError as error:
++                transient = _WINDOWS and getattr(error, "winerror", None) in {32, 33, 145}
++                if transient and attempt < 5:
++                    time.sleep(0.05 * (attempt + 1))
++                    continue
++                message = f"Temporary directory retained after cleanup failure: {self.path}"
++                if self._ignore:
++                    warnings.warn(message, RuntimeWarning, stacklevel=2)
++                    return
++                raise TemporaryStorageError(message) from error
+diff --git a/src/rastermoves/training.py b/src/rastermoves/training.py
+index 37a4c764f796d9dddb509c5f115d56526fba72c1..242ee881c694830dc3eb2965536b3cb1b2ce6f90 100644
+--- a/src/rastermoves/training.py
++++ b/src/rastermoves/training.py
+@@ -14,7 +14,7 @@ import os
+ from pathlib import Path
+ import re
+ import shutil
+-import tempfile
++from rastermoves.temporary import allocate_file
+ import uuid
+ 
+ from filelock import FileLock
+@@ -79,7 +79,7 @@ def _lock(root):
+ 
+ def _write_text(path, text):
+     _plain(path)
+-    fd, temp = tempfile.mkstemp(prefix=".caption-", dir=path.parent)
++    fd, temp = allocate_file(path.parent, prefix=".caption-")
+     try:
+         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as out:
+             out.write(text.strip() + "\n" if text.strip() else "")
+@@ -187,7 +187,7 @@ def import_images(name, paths, cache_dir=None):
+             # when two different source folders contain the same filename).
+             stem = re.sub(r"[^A-Za-z0-9_-]", "_", path.stem)[:70] or "image"
+             dest = folder / "images" / f"{stem}-{uuid.uuid4().hex[:12]}{path.suffix.lower()}"
+-            fd, temp = tempfile.mkstemp(prefix=".image-", dir=dest.parent)
++            fd, temp = allocate_file(dest.parent, prefix=".image-")
+             os.close(fd)
+             try:
+                 shutil.copyfile(path, temp)
+diff --git a/src/rastermoves/video.py b/src/rastermoves/video.py
+index e6f592842a6054fc8d0efe898b67491e0ed873fe..ddf582d7f57ae709761e9973c5bd1a7805f75a1c 100644
+--- a/src/rastermoves/video.py
++++ b/src/rastermoves/video.py
+@@ -2,7 +2,7 @@
+ from fractions import Fraction
+ import os
+ from pathlib import Path
+-import tempfile
++from rastermoves.temporary import TemporaryDirectory
+ 
+ from .errors import UpscaleError
+ from .pipeline import target_size
+@@ -44,7 +44,7 @@ def upscale_video(source, output, upscaler, *, overwrite=False, on_frame=None, *
+     if output.exists() and not overwrite:
+         raise UpscaleError(f"Output already exists: {output}")
+     output.parent.mkdir(parents=True, exist_ok=True)
+-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".rastermoves-") as scratch:
++    with TemporaryDirectory(dir=output.parent, prefix=".rastermoves-") as scratch:
+         stage = Path(scratch) / ("video" + output.suffix.lower())
+         with av.open(str(source)) as reader, av.open(str(stage), "w") as writer:
+             video = _video_stream(reader)
+diff --git a/src/rastermoves/video_generation.py b/src/rastermoves/video_generation.py
+index 2599e73ce2f0c07147c6a9617bf6601c4efbf4e3..fb0647bb1e5331faf298dc92fbd9f0f52919190a 100644
+--- a/src/rastermoves/video_generation.py
++++ b/src/rastermoves/video_generation.py
+@@ -14,7 +14,7 @@ import os
+ from pathlib import Path
+ import re
+ import sys
+-import tempfile
++from rastermoves.temporary import TemporaryDirectory
+ 
+ from PIL import Image, ImageOps
+ 
+@@ -376,7 +376,7 @@ def generate_video(options, output, *, source=None, cache_dir=None, offline=Fals
+             resolve_trained_adapter(selection.name, dl.root, family=options.model, mode="generate", verify_target=True)
+     output.parent.mkdir(parents=True, exist_ok=True)
+     # Probe the actual destination before starting costly downloads/inference.
+-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".rastermoves-probe-") as probe:
++    with TemporaryDirectory(dir=output.parent, prefix=".rastermoves-probe-") as probe:
+         first = Path(probe) / "write-test"
+         first.write_bytes(b"rastermoves")
+         if first.read_bytes() != b"rastermoves":
+@@ -407,7 +407,7 @@ def generate_video(options, output, *, source=None, cache_dir=None, offline=Fals
+                     "dtype": dtype, "offload": options.effective_offload, "model_inventory": inventory,
+                     "source": str(source) if source is not None else None, "audio": False,
+                     "duration_seconds": options.frames / options.fps}
+-        with tempfile.TemporaryDirectory(dir=output.parent, prefix=".rastermoves-video-") as scratch:
++        with TemporaryDirectory(dir=output.parent, prefix=".rastermoves-video-") as scratch:
+             stage = Path(scratch) / "result.mp4"
+             sidecar = Path(scratch) / "result.mp4.json"
+             _encode_frames(frames, stage, options, progress, cancel)
+diff --git a/src/rastermoves/video_training.py b/src/rastermoves/video_training.py
+index 78b0be3931a2e171746ed572518b580ed76b34ef..d84c4c537a1f2e2732f3fff9321703891d62aa5f 100644
+--- a/src/rastermoves/video_training.py
++++ b/src/rastermoves/video_training.py
+@@ -9,7 +9,7 @@ import gc
+ import json
+ from pathlib import Path
+ import random
+-import tempfile
++from rastermoves.temporary import TemporaryDirectory
+ 
+ from PIL import Image, ImageOps
+ 
+@@ -315,7 +315,7 @@ def train_video_lora(options, items, output, *, trigger, cache_dir, offline, pro
+     dtype = torch.bfloat16
+     cache = resolve_cache(cache_dir)
+     # Check write/read/rename/cleanup before expensive model-backed work.
+-    with tempfile.TemporaryDirectory(prefix=".video-train-probe-", dir=Path(output).parent) as probe:
++    with TemporaryDirectory(prefix=".video-train-probe-", dir=Path(output).parent) as probe:
+         first = Path(probe) / "probe"
+         first.write_bytes(b"rastermoves")
+         if first.read_bytes() != b"rastermoves":
+diff --git a/tests/test_moves.py b/tests/test_moves.py
+index 090bb30ac59c89ab09adf302400039a0b336938e..ea559f97abe828da71cc457e6a3218075a3fc4cf 100644
+--- a/tests/test_moves.py
++++ b/tests/test_moves.py
+@@ -5,7 +5,7 @@ import json
+ import os
+ from pathlib import Path
+ import subprocess
+-import tempfile
++from rastermoves.temporary import TemporaryDirectory
+ import sys
+ import time
+ 
+@@ -84,7 +84,7 @@ def test_actual_ipc_binary_group_and_cleanup(tmp_path):
+     socketio = pytest.importorskip("socketio")
+     aiohttp = pytest.importorskip("aiohttp")
+     # macOS limits Unix socket paths to around 104 bytes; keep this fixture short.
+-    scratch = tempfile.TemporaryDirectory(prefix="rm-ipc-", dir="/tmp") if os.name != "nt" else None
++    scratch = TemporaryDirectory(prefix="rm-ipc-", dir=Path("/tmp").resolve()) if os.name != "nt" else None
+     directory = (Path(scratch.name) if scratch else tmp_path) / "ipc"
+     # Use a separate PID even if another test has already started the singleton.
+     script = r'''
+diff --git a/tests/test_moves_supervisor.py b/tests/test_moves_supervisor.py
+index 01cd6b7404704cb1a5edbe48792758ba6b3d0028..da9e8484a5a8466350f2d3ee63c5d0841de9ab60 100644
+--- a/tests/test_moves_supervisor.py
++++ b/tests/test_moves_supervisor.py
+@@ -5,7 +5,7 @@ import os
+ from pathlib import Path
+ import subprocess
+ import sys
+-import tempfile
++from rastermoves.temporary import TemporaryDirectory
+ import threading
+ import time
+ 
+@@ -192,7 +192,7 @@ def test_malformed_pidfile_is_not_removed(tmp_path):
+ def test_real_local_heartbeat_authentication_and_cleanup():
+     pytest.importorskip("aiohttp")
+     # macOS AF_UNIX path length is short; Windows uses the real named pipe.
+-    with tempfile.TemporaryDirectory(prefix="rmhb-", dir="/tmp" if os.name != "nt" else None) as scratch:
++    with TemporaryDirectory(prefix="rmhb-", dir=Path("/tmp").resolve() if os.name != "nt" else None) as scratch:
+         owner = s.TrayOwner(Path(scratch) / "ipc")
+         assert owner.claim()
+         try:
+@@ -214,7 +214,7 @@ def test_real_local_heartbeat_authentication_and_cleanup():
+ 
+ 
+ def test_actual_dead_process_detection():
+-    with tempfile.TemporaryDirectory(prefix="rm-pid-") as scratch:
++    with TemporaryDirectory(prefix="rm-pid-") as scratch:
+         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+         try:
+             record = s.new_record(child.pid, Path(scratch))
+@@ -260,7 +260,7 @@ try:
+ finally:
+     owner.close()
+ '''
+-    with tempfile.TemporaryDirectory(prefix="rmwatch-", dir="/tmp" if os.name != "nt" else None) as scratch:
++    with TemporaryDirectory(prefix="rmwatch-", dir=Path("/tmp").resolve() if os.name != "nt" else None) as scratch:
+         directory = Path(scratch) / "ipc"
+         monkeypatch.setenv("PYTHONPATH", str(Path(s.__file__).resolve().parents[1]) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+         monkeypatch.setattr(s, "launch_command", lambda: [sys.executable, "-c", code, str(directory)])
+diff --git a/tests/test_moves_tray.py b/tests/test_moves_tray.py
+index 1303c22bc87280adb0116f2f24add4a26f85e043..f8395ef35c18b97608ca7abc5919ba60dcdf331d 100644
+--- a/tests/test_moves_tray.py
++++ b/tests/test_moves_tray.py
+@@ -5,7 +5,7 @@ import os
+ from pathlib import Path
+ import subprocess
+ import sys
+-import tempfile
++from rastermoves.temporary import TemporaryDirectory
+ import time
+ 
+ from PIL import Image
+@@ -146,7 +146,7 @@ def test_live_socketio_archive(tmp_path):
+     pytest.importorskip("aiohttp")
+     # Short AF_UNIX path for macOS. The actual Windows named pipe connector
+     # is exercised by this same test on a Windows runner.
+-    with tempfile.TemporaryDirectory(prefix="rmtray-", dir="/tmp" if os.name != "nt" else None) as scratch:
++    with TemporaryDirectory(prefix="rmtray-", dir=Path("/tmp").resolve() if os.name != "nt" else None) as scratch:
+         registry = Path(scratch) / "ipc"
+         history = r.History(tmp_path / "archive")
+         service = moves.MovesService(registry).start()
+diff --git a/tests/test_pytest_temp_isolation.py b/tests/test_pytest_temp_isolation.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ba860a5446c110877d5ef3afcd2cfd4483341169
+--- /dev/null
++++ b/tests/test_pytest_temp_isolation.py
+@@ -0,0 +1,123 @@
++"""Regression checks for rastermoves-wide pytest temporary-directory isolation."""
++
++from __future__ import annotations
++
++import getpass
++import os
++import shutil
++import subprocess
++import sys
++from pathlib import Path
++
++import pytest
++
++
++def _project(tmp_path: Path) -> Path:
++    """Build a tiny self-contained pytest project to exercise the real plugin."""
++    project = tmp_path / "probe-project"
++    project.mkdir()
++    source = Path(__file__).resolve().parents[1] / "conftest.py"
++    shutil.copyfile(source, project / "conftest.py")
++    (project / "pyproject.toml").write_text("[tool.pytest.ini_options]\n", encoding="utf-8")
++    (project / "test_probe.py").write_text(
++        "from pathlib import Path\n"
++        "def test_tmp_path(tmp_path, request):\n"
++        "    base = Path(request.config.option.basetemp).resolve()\n"
++        "    assert tmp_path.resolve().is_relative_to(base)\n"
++        "    print('RASTERMOVES_BASETEMP=' + str(base))\n",
++        encoding="utf-8",
++    )
++    return project
++
++
++def _environment(temp_root: Path) -> dict[str, str]:
++    env = os.environ.copy()
++    for name in ("TMPDIR", "TMP", "TEMP", "RASTERMOVES_TEMP_ROOT"):
++        env[name] = str(temp_root)
++    env.pop("PYTEST_ADDOPTS", None)
++    env.pop("PYTEST_PLUGINS", None)
++    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
++    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
++    return env
++
++
++def _base(output: str) -> Path:
++    records = [
++        line.split("RASTERMOVES_BASETEMP=", 1)[1].strip()
++        for line in output.splitlines()
++        if "RASTERMOVES_BASETEMP=" in line
++    ]
++    assert len(records) == 1, output
++    return Path(records[0])
++
++
++def _call(project: Path, env: dict[str, str], *args: str) -> tuple[int, str]:
++    completed = subprocess.run(
++        [sys.executable, "-m", "pytest", "-q", "-s", *args, "test_probe.py"],
++        cwd=project,
++        env=env,
++        text=True,
++        capture_output=True,
++        timeout=30,
++        check=False,
++    )
++    return completed.returncode, completed.stdout + completed.stderr
++
++
++def test_no_shared_pytest_of_user_directory(tmp_path: Path) -> None:
++    project = _project(tmp_path)
++    temp_root = tmp_path / "writable-temp"
++    temp_root.mkdir()
++    # If pytest used its default shared folder, this ordinary file would block
++    # creation of the pytest-of-<username> directory on both Windows and Linux.
++    (temp_root / ("pytest-of-" + getpass.getuser())).write_text("blocked", encoding="utf-8")
++    env = _environment(temp_root)
++    result, output = _call(project, env)
++    assert result == 0, output
++    base = _base(output)
++    assert base.is_relative_to(temp_root)
++    assert base.parent.name.startswith("rm-pytest-")
++
++
++def test_multiple_pytest_processes_use_different_bases(tmp_path: Path) -> None:
++    project = _project(tmp_path)
++    temp_root = tmp_path / "writable-temp"
++    temp_root.mkdir()
++    env = _environment(temp_root)
++    first_result, first_output = _call(project, env)
++    second_result, second_output = _call(project, env)
++    assert first_result == 0, first_output
++    assert second_result == 0, second_output
++    assert _base(first_output) != _base(second_output)
++
++
++def test_explicit_basetemp_is_not_overridden(tmp_path: Path) -> None:
++    project = _project(tmp_path)
++    temp_root = tmp_path / "writable-temp"
++    temp_root.mkdir()
++    explicit = tmp_path / "explicit base"
++    result, output = _call(project, _environment(temp_root), f"--basetemp={explicit}")
++    assert result == 0, output
++    assert _base(output).is_relative_to(explicit.resolve())
++
++
++@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux AF_UNIX path bound")
++def test_ci_private_fixture_preserves_room_for_real_operator_socket(tmp_path: Path) -> None:
++    project = _project(tmp_path)
++    with (project / "test_probe.py").open("a", encoding="utf-8") as target:
++        target.write(
++            "\ndef test_operator_socket_inside_private_fixture(tmp_path):\n"
++            "    import os, socket\n"
++            "    private = tmp_path / 'private'\n"
++            "    private.mkdir(mode=0o700)\n"
++            "    path = private / 'operator.sock'\n"
++            "    assert len(os.fsencode(path)) < 108\n"
++            "    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:\n"
++            "        connection.bind(str(path))\n"
++        )
++    env = _environment(tmp_path)
++    env.pop("RASTERMOVES_TEMP_ROOT")
++    env["GITHUB_ACTIONS"] = "true"
++    result, output = _call(project, env)
++    assert result == 0, output
++    assert _base(output).parent.parent == Path("/tmp")
+diff --git a/tests/test_temporary_storage.py b/tests/test_temporary_storage.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..79e1c89f8037f2830ef61329bec814d8059629b1
+--- /dev/null
++++ b/tests/test_temporary_storage.py
+@@ -0,0 +1,241 @@
++"""Actual file lifecycle and fault injection for shared Windows/POSIX scratch."""
++
++import ast
++import os
++import stat
++import subprocess
++import sys
++from pathlib import Path
++
++import pytest
++
++from rastermoves import temporary
++from rastermoves.temporary import TemporaryDirectory, TemporaryStorageError, scratch_root
++
++
++def test_all_file_types_unicode_child_reopen_and_complete_cleanup(tmp_path):
++    owner = TemporaryDirectory(dir=tmp_path)
++    with owner as name:
++        work = Path(name)
++        child = work / "nested"
++        child.mkdir()
++        payload = bytes(range(256)) * 8
++        for suffix in ("bin", "json", "log", "png", "wav", "py"):
++            path = child / f"café-日本語.{suffix}"
++            path.write_bytes(payload)
++            assert path.read_bytes() == payload
++        reopened = child / "closed-before-child.bin"
++        reopened.write_bytes(payload)
++        result = subprocess.run(
++            [
++                sys.executable,
++                "-c",
++                "from pathlib import Path; import sys; assert len(Path(sys.argv[1]).read_bytes()) == 2048",
++                str(reopened),
++            ],
++            capture_output=True,
++            timeout=10,
++            check=True,
++        )
++        assert not result.stderr
++        readonly = child / "readonly.bin"
++        readonly.write_bytes(payload)
++        readonly.chmod(stat.S_IREAD)
++    assert not owner.path.exists()
++    owner.cleanup()
++
++
++def test_each_run_and_pytest_fixture_has_a_private_project_root(
++    tmp_path, tmp_path_factory, pytestconfig
++):
++    with TemporaryDirectory(dir=tmp_path) as first, TemporaryDirectory(dir=tmp_path) as second:
++        assert first != second
++        assert Path(first).parent == Path(second).parent == tmp_path
++        if os.name != "nt":
++            assert stat.S_IMODE(Path(first).stat().st_mode) == 0o700
++    base = tmp_path_factory.getbasetemp()
++    assert base.name == "run" and base.parent.name.startswith("rm-pytest-")
++    assert tmp_path.is_relative_to(base)
++    assert str(base.parent) in str(pytestconfig.getini("cache_dir"))
++    pytestconfig.cache.set("temporary-storage/readback", {"ok": True})
++    assert pytestconfig.cache.get("temporary-storage/readback", None) == {"ok": True}
++
++
++def test_root_precedence_never_depends_on_global_temp_or_caller_cwd_after_creation(
++    tmp_path, monkeypatch
++):
++    monkeypatch.chdir(tmp_path)
++    monkeypatch.delenv("RASTERMOVES_TEMP_ROOT", raising=False)
++    default = scratch_root()
++    assert default.is_dir() and default.is_absolute()
++    monkeypatch.setenv("RASTERMOVES_TEMP_ROOT", str(tmp_path / "configured"))
++    assert scratch_root() == tmp_path / "configured"
++    assert scratch_root(tmp_path / "explicit") == tmp_path / "explicit"
++    owner = TemporaryDirectory(dir=tmp_path)
++    monkeypatch.chdir(tmp_path.parent)
++    owner.cleanup()
++    assert not owner.path.exists()
++
++
++def test_preflight_reports_access_failure_before_payload_work(tmp_path, monkeypatch):
++    original = Path.replace
++
++    def denied(path, target):
++        if path.name == ".access-probe":
++            raise PermissionError("fixture denied rename")
++        return original(path, target)
++
++    monkeypatch.setattr(Path, "replace", denied)
++    with pytest.raises(TemporaryStorageError, match="preflight failed"):
++        TemporaryDirectory(dir=tmp_path)
++    assert list(tmp_path.iterdir()) == []
++
++
++def test_sharing_violation_retries_boundedly_without_changing_acl(tmp_path, monkeypatch):
++    owner = TemporaryDirectory(dir=tmp_path)
++    original, calls = temporary._remove_tree, []
++
++    def busy(path, **kwargs):
++        calls.append(path)
++        if len(calls) < 3:
++            error = PermissionError("fixture sharing violation")
++            error.winerror = 32
++            raise error
++        original(path, **kwargs)
++
++    monkeypatch.setattr(temporary, "_WINDOWS", True)
++    monkeypatch.setattr(temporary, "_remove_tree", busy)
++    monkeypatch.setattr(temporary.time, "sleep", lambda _: None)
++    owner.cleanup()
++    assert len(calls) == 3 and not owner.path.exists()
++
++
++def test_permanent_denial_is_explicit_and_keeps_the_owned_directory(tmp_path, monkeypatch):
++    owner = TemporaryDirectory(dir=tmp_path)
++
++    def denied(path, **kwargs):
++        raise PermissionError("fixture permanent denial")
++
++    with monkeypatch.context() as patch:
++        patch.setattr(temporary, "_remove_tree", denied)
++        with pytest.raises(TemporaryStorageError, match=str(owner.path).replace("\\", r"\\")):
++            owner.cleanup()
++        assert owner.path.is_dir()
++    owner.cleanup()
++
++
++def test_cleanup_failure_preserves_the_original_failure(tmp_path, monkeypatch):
++    owner = TemporaryDirectory(dir=tmp_path)
++
++    def denied(path, **kwargs):
++        raise PermissionError("fixture permanent denial")
++
++    with monkeypatch.context() as patch:
++        patch.setattr(temporary, "_remove_tree", denied)
++        with (
++            pytest.warns(RuntimeWarning, match="retained"),
++            pytest.raises(ValueError, match="original operation") as caught,
++        ):
++            with owner:
++                raise ValueError("original operation")
++        if hasattr(caught.value, "__notes__"):
++            assert any("retained" in note for note in caught.value.__notes__)
++    owner.cleanup()
++
++
++@pytest.mark.parametrize("name", ["..", ".", "../outside", "/absolute", "a\\b", "a" * 65])
++def test_temporary_names_cannot_escape_the_owned_root(tmp_path, name):
++    with pytest.raises(ValueError):
++        TemporaryDirectory(prefix=name, dir=tmp_path)
++
++
++def test_repo_owned_scratch_allocations_cannot_regress_to_protected_tempfile_directories():
++    root = Path(__file__).resolve().parents[1]
++    files = [root / "conftest.py", *(root / "src").rglob("*.py")]
++    violations = []
++    for path in files:
++        tree = ast.parse(path.read_text(encoding="utf-8"))
++        for node in ast.walk(tree):
++            if (
++                isinstance(node, ast.ImportFrom)
++                and node.module == "tempfile"
++                and any(
++                    n.name in {"TemporaryDirectory", "mkdtemp", "mkstemp", "NamedTemporaryFile"}
++                    for n in node.names
++                )
++            ):
++                violations.append(str(path.relative_to(root)))
++            if (
++                isinstance(node, ast.Attribute)
++                and isinstance(node.value, ast.Name)
++                and node.value.id == "tempfile"
++                and node.attr in {"TemporaryDirectory", "mkdtemp", "mkstemp", "NamedTemporaryFile"}
++            ):
++                violations.append(str(path.relative_to(root)))
++    assert violations == []
++
++
++def test_all_standard_child_tempfile_apis_use_the_managed_environment(tmp_path):
++    owner = TemporaryDirectory(dir=tmp_path)
++    original = dict(os.environ)
++    with owner:
++        environment = owner.environment()
++        assert all(
++            environment[key] == owner.name for key in ("TMP", "TEMP", "TMPDIR", "RASTERMOVES_TEMP_ROOT")
++        )
++        program = (
++            "import os,tempfile; from pathlib import Path; "
++            "fd,name=tempfile.mkstemp(suffix='.bin'); "
++            "stream=os.fdopen(fd,'wb'); stream.write(bytes(range(256))); stream.close(); "
++            "assert Path(name).read_bytes()==bytes(range(256)); "
++            "print(Path(name).parent); Path(name).unlink()"
++        )
++        result = subprocess.run(
++            [sys.executable, "-c", program],
++            env=environment,
++            capture_output=True,
++            text=True,
++            timeout=10,
++            check=True,
++        )
++        assert Path(result.stdout.strip()) == owner.path
++        assert dict(os.environ) == original
++    assert not owner.path.exists()
++    with pytest.raises(TemporaryStorageError):
++        owner.environment()
++
++
++def test_atomic_file_is_closed_before_replacement_and_keeps_destination_acl(tmp_path):
++    descriptor, path = temporary.allocate_file(tmp_path, prefix=".public-", suffix=".json")
++    with os.fdopen(descriptor, "wb") as stream:
++        stream.write(b"complete bytes")
++    if os.name != "nt":
++        assert stat.S_IMODE(path.stat().st_mode) == 0o600
++    target = tmp_path / "café-日本語.json"
++    path.replace(target)
++    assert target.read_bytes() == b"complete bytes"
++
++
++def test_atomic_file_retries_only_real_collisions_and_never_permission_denial(
++    tmp_path, monkeypatch
++):
++    calls = []
++
++    def denied(*args):
++        calls.append(args)
++        raise PermissionError("fixture inaccessible parent")
++
++    monkeypatch.setattr(temporary.os, "open", denied)
++    with pytest.raises(PermissionError):
++        temporary.allocate_file(tmp_path)
++    assert len(calls) == 1
++    calls.clear()
++
++    def collision(*args):
++        calls.append(args)
++        raise FileExistsError("fixture collision")
++
++    monkeypatch.setattr(temporary.os, "open", collision)
++    with pytest.raises(FileExistsError, match="collisions"):
++        temporary.allocate_file(tmp_path)
++    assert len(calls) == 8

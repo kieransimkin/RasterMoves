@@ -1,13 +1,48 @@
-
-
-# Keep original DanceFlow artwork byte-identical across platform packages.
-**/branding/*.svg text eol=lf
-**/branding/*.png binary
-
-# Canonical cross-platform checkout policy.
+# Repository: normalize text in Git while preserving native binary content.
+# This file is committed so behavior is consistent on Windows and Linux.
 * text=auto eol=lf
+
+# Source, configuration and documentation use LF in index and checkout.
+*.py   text eol=lf
+*.pyi  text eol=lf
+*.sh   text eol=lf
+*.bash text eol=lf
+*.ps1  text eol=lf
+*.rs   text eol=lf
+*.toml text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.sql  text eol=lf
+*.ts   text eol=lf
+*.tsx  text eol=lf
+*.js   text eol=lf
+*.jsx  text eol=lf
+*.mjs  text eol=lf
+*.cjs  text eol=lf
+*.css  text eol=lf
+*.scss text eol=lf
+*.html text eol=lf
+*.htm  text eol=lf
+*.md   text eol=lf
+*.rst  text eol=lf
+*.xml  text eol=lf
+*.svg  text eol=lf
+*.txt  text eol=lf
+*.csv  text eol=lf
+*.lock text eol=lf
+*.patch text eol=lf
+*.diff text eol=lf
+.gitattributes text eol=lf
+Dockerfile text eol=lf
+*.Dockerfile text eol=lf
+
+# Windows command scripts use CRLF on checkout but normalize LF in Git.
 *.bat text eol=crlf
 *.cmd text eol=crlf
+
+# Explicit binaries cannot be misinterpreted as source (including images).
 *.png binary
 *.jpg binary
 *.jpeg binary
@@ -18,8 +53,6 @@
 *.zip binary
 *.gz binary
 *.7z binary
-*.wasm binary
-*.whl binary
 *.woff binary
 *.woff2 binary
 *.ttf binary
@@ -29,10 +62,33 @@
 *.flac binary
 *.mp4 binary
 *.webm binary
-*.onnx binary
-*.safetensors binary
 *.gguf binary
+*.safetensors binary
+*.onnx binary
 *.exe binary
 *.dll binary
 *.so binary
 *.dylib binary
+
+# Other packaged assets and neural model formats.
+*.wasm binary
+*.whl binary
+*.pth binary
+*.pt binary
+*.ckpt binary
+*.npy binary
+*.npz binary
+*.tif binary
+*.tiff binary
+*.bmp binary
+*.avif binary
+*.tar binary
+*.xz binary
+*.bin binary
+*.pyd binary
+*.pickle binary
+*.pkl binary
+
+# Preserve original DanceFlow artwork byte identity.
+**/branding/*.svg text eol=lf
+**/branding/*.png binary

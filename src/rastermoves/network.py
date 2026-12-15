@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import tempfile
+from rastermoves.temporary import allocate_file
 from urllib.parse import urlparse
 
 import requests
@@ -79,7 +79,7 @@ def stream_download(url: str, dest: Path, *, max_bytes: int, http=None, progress
 
 def atomic_json(path: Path, obj) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+    fd, name = allocate_file(path.parent, prefix=".tmp-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(obj, f, indent=2, ensure_ascii=False)

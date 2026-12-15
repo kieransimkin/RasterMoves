@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
+from rastermoves.temporary import allocate_file
 import time
 
 from filelock import FileLock, Timeout
@@ -62,7 +62,7 @@ def validate_paths(source: Path, paths: dict[str, Path], *, mask: Path | None = 
 
 def save_image(image: Image.Image, destination: Path, *, overwrite=False) -> str:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=".rastermoves-refine-", suffix=destination.suffix, dir=destination.parent)
+    fd, name = allocate_file(destination.parent, prefix=".rastermoves-refine-", suffix=destination.suffix)
     os.close(fd)
     try:
         options = {"icc_profile": image.info["icc_profile"]} if image.info.get("icc_profile") else {}

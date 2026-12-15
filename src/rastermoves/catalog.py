@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path, PurePosixPath
 import tarfile
-import tempfile
+from rastermoves.temporary import TemporaryDirectory
 
 from filelock import FileLock
 
@@ -85,7 +85,7 @@ def sync_catalog(cache: Path, source: str | None = None, *, offline=False) -> di
     cache = Path(cache)
     cache.mkdir(parents=True, exist_ok=True)
     origin = source or API_URL
-    with FileLock(str(cache / "catalog.lock"), timeout=600), tempfile.TemporaryDirectory() as tmp:
+    with FileLock(str(cache / "catalog.lock"), timeout=600), TemporaryDirectory() as tmp:
         path = Path(origin).expanduser() if not origin.startswith("https://") else None
         if path is not None and path.is_dir():
             data_dir = path / "data" / "models" if (path / "data" / "models").is_dir() else path
@@ -119,7 +119,7 @@ def fetch_one(model_id: str, cache: Path, *, offline=False) -> ModelSpec:
     validate_id(model_id)
     if offline:
         raise DownloadError(f"{model_id} is not in the local catalogue; run sync online first.")
-    with tempfile.TemporaryDirectory() as tmp:
+    with TemporaryDirectory() as tmp:
         path = Path(tmp) / "model.json"
         stream_download(RAW_BASE + model_id + ".json", path, max_bytes=1024**2)
         spec = from_openmodeldb(model_id, json.loads(path.read_text(encoding="utf-8")))

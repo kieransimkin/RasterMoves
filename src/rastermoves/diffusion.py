@@ -13,7 +13,7 @@ import math
 from pathlib import Path, PurePosixPath
 import os
 import shutil
-import tempfile
+from rastermoves.temporary import TemporaryDirectory, allocate_file
 import time
 
 from PIL import Image, ImageOps
@@ -495,7 +495,7 @@ def _load_local_checkpoint(cls, options, kwargs, *, cache_dir, offline, strict_c
                                      progress=progress, cancelled=cancelled, config_only=True)
     # Keep the checkpoint loader isolated from any previously cached base UNet,
     # VAE or CLIP weights: an incomplete checkpoint must fail, not silently mix models.
-    with tempfile.TemporaryDirectory(prefix="checkpoint-config-", dir=Downloader(cache_dir, offline=offline).root) as temp:
+    with TemporaryDirectory(prefix="checkpoint-config-", dir=Downloader(cache_dir, offline=offline).root) as temp:
         config_root = Path(temp)
         for record in config["files"]:
             name = record["filename"]
@@ -838,7 +838,7 @@ def _run_image_workflow(render_image, options, output, *, source=None, mask=None
     fingerprints = [sha256_file(p) for p in inputs]
     image, report = render_image(options, source=source, mask=mask, **runtime)
     output.parent.mkdir(parents=True, exist_ok=True)
-    fd, temp_name = tempfile.mkstemp(suffix=".png", prefix=".rastermoves-", dir=output.parent)
+    fd, temp_name = allocate_file(output.parent, suffix=".png", prefix=".rastermoves-")
     os.close(fd)
     temp = Path(temp_name)
     try:

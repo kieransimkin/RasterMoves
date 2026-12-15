@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 import re
 import sys
-import tempfile
+from rastermoves.temporary import TemporaryDirectory
 
 from PIL import Image, ImageOps
 
@@ -376,7 +376,7 @@ def generate_video(options, output, *, source=None, cache_dir=None, offline=Fals
             resolve_trained_adapter(selection.name, dl.root, family=options.model, mode="generate", verify_target=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     # Probe the actual destination before starting costly downloads/inference.
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".rastermoves-probe-") as probe:
+    with TemporaryDirectory(dir=output.parent, prefix=".rastermoves-probe-") as probe:
         first = Path(probe) / "write-test"
         first.write_bytes(b"rastermoves")
         if first.read_bytes() != b"rastermoves":
@@ -407,7 +407,7 @@ def generate_video(options, output, *, source=None, cache_dir=None, offline=Fals
                     "dtype": dtype, "offload": options.effective_offload, "model_inventory": inventory,
                     "source": str(source) if source is not None else None, "audio": False,
                     "duration_seconds": options.frames / options.fps}
-        with tempfile.TemporaryDirectory(dir=output.parent, prefix=".rastermoves-video-") as scratch:
+        with TemporaryDirectory(dir=output.parent, prefix=".rastermoves-video-") as scratch:
             stage = Path(scratch) / "result.mp4"
             sidecar = Path(scratch) / "result.mp4.json"
             _encode_frames(frames, stage, options, progress, cancel)

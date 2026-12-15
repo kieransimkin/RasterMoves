@@ -14,7 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-import tempfile
+from rastermoves.temporary import allocate_file
 import uuid
 
 from filelock import FileLock
@@ -79,7 +79,7 @@ def _lock(root):
 
 def _write_text(path, text):
     _plain(path)
-    fd, temp = tempfile.mkstemp(prefix=".caption-", dir=path.parent)
+    fd, temp = allocate_file(path.parent, prefix=".caption-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as out:
             out.write(text.strip() + "\n" if text.strip() else "")
@@ -187,7 +187,7 @@ def import_images(name, paths, cache_dir=None):
             # when two different source folders contain the same filename).
             stem = re.sub(r"[^A-Za-z0-9_-]", "_", path.stem)[:70] or "image"
             dest = folder / "images" / f"{stem}-{uuid.uuid4().hex[:12]}{path.suffix.lower()}"
-            fd, temp = tempfile.mkstemp(prefix=".image-", dir=dest.parent)
+            fd, temp = allocate_file(dest.parent, prefix=".image-")
             os.close(fd)
             try:
                 shutil.copyfile(path, temp)

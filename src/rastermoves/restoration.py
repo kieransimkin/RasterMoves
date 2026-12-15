@@ -11,7 +11,7 @@ import hashlib
 import math
 import os
 from pathlib import Path
-import tempfile
+from rastermoves.temporary import TemporaryDirectory
 
 from PIL import Image
 
@@ -288,7 +288,7 @@ def render_restoration(options, *, source=None, mask=None, cache_dir=None, offli
         raise UpscaleError("Restoration working size exceeds 4 MP / 4096 px. Reduce scale or resize the input; this route does not tile the diffusion model.")
     dl = Downloader(cache_dir, offline=offline)
     cache = dl.root.resolve()
-    with tempfile.TemporaryDirectory(prefix="restore-run-", dir=cache) as dirname:
+    with TemporaryDirectory(prefix="restore-run-", dir=cache) as dirname:
         work = Path(dirname).resolve()
         source_dir, output_dir = work / "input", work / "output"
         source_dir.mkdir(); output_dir.mkdir()

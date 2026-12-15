@@ -13,12 +13,14 @@ import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import urllib.request
 
 from desktop_artifacts import describe, split_asset
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from rastermoves.temporary import TemporaryDirectory
+
 WORK = ROOT / ".desktop-build"
 OUTPUT = ROOT / "native-dist"
 TOOLS = json.loads((ROOT / "packaging/toolchain.json").read_text(encoding="utf-8"))
@@ -30,15 +32,14 @@ def run(command, *, env=None, timeout=1200, cwd=None):
 
 
 def preflight(parent: Path):
-    parent.mkdir(parents=True, exist_ok=True)
-    probe = Path(tempfile.mkdtemp(prefix="probe-", dir=parent))
-    first = probe / "first"
-    first.write_bytes(b"native package probe")
-    if first.read_bytes() != b"native package probe":
-        raise RuntimeError("Temporary directory readback failed")
-    first.replace(probe / "renamed")
-    (probe / "renamed").unlink()
-    probe.rmdir()
+    with TemporaryDirectory(prefix="probe-", dir=parent) as scratch:
+        probe = Path(scratch)
+        first = probe / "first"
+        first.write_bytes(b"native package probe")
+        if first.read_bytes() != b"native package probe":
+            raise RuntimeError("Temporary directory readback failed")
+        first.replace(probe / "renamed")
+        (probe / "renamed").unlink()
 
 
 def remove_owned(path: Path):

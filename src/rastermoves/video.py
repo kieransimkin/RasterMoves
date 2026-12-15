@@ -2,7 +2,7 @@
 from fractions import Fraction
 import os
 from pathlib import Path
-import tempfile
+from rastermoves.temporary import TemporaryDirectory
 
 from .errors import UpscaleError
 from .pipeline import target_size
@@ -44,7 +44,7 @@ def upscale_video(source, output, upscaler, *, overwrite=False, on_frame=None, *
     if output.exists() and not overwrite:
         raise UpscaleError(f"Output already exists: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".rastermoves-") as scratch:
+    with TemporaryDirectory(dir=output.parent, prefix=".rastermoves-") as scratch:
         stage = Path(scratch) / ("video" + output.suffix.lower())
         with av.open(str(source)) as reader, av.open(str(stage), "w") as writer:
             video = _video_stream(reader)
