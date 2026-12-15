@@ -167,6 +167,9 @@ class DiffusionOptions:
             raise UpscaleError(f"This distilled FLUX model uses fixed guidance {flux_spec(self.model).guidance:g}.")
         if type(self.steps) is not int or not 1 <= self.steps <= 1000:
             raise UpscaleError("Steps must be an integer from 1 to 1000.")
+        if self.model.startswith("sana-sprint-"):
+            from .sprint_training import inference_schedule
+            inference_schedule(self.steps)
         if self.model == "pixart-alpha-512-diffusers" and self.steps < 2:
             raise UpscaleError("PixArt Alpha with DPM-Solver requires at least two inference steps.")
         if self.model == "sd-turbo" and self.steps > 4:
@@ -742,7 +745,9 @@ def _render_prepared(options, color, alpha, binary, size, padded, *, cache_dir=N
             if options.model.startswith("sana-"):
                 kwargs["use_resolution_binning"] = False
             if options.model.startswith("sana-sprint-"):
+                from .sprint_training import inference_schedule
                 kwargs.pop("negative_prompt")
+                kwargs.update(inference_schedule(options.steps))
             if options.model.startswith("z-image-"):
                 kwargs.update(width=padded[0], height=padded[1])
         if options.model in KLEIN_MODELS:

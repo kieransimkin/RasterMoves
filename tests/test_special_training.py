@@ -33,7 +33,7 @@ def test_model_settings(model):
             t.TrainingOptions(model=model, **invalid).validate()
 
 
-@pytest.mark.parametrize("model", ("sana-sprint-0.6b", "sana-sprint-1.6b", "z-image-turbo-diffusers", "z-image-base", "pixart-sigma"))
+@pytest.mark.parametrize("model", ("z-image-turbo-diffusers", "z-image-base", "pixart-sigma"))
 def test_unqualified_recipes_not_offered(model):
     assert not t.training_supported(model)
     with pytest.raises(UpscaleError):

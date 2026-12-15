@@ -233,7 +233,7 @@ class TrainingDialog:
         self.back_button.configure(state="normal")
         self.next_button.configure(text="Train!", state="normal")
         ttk.Label(self.body, text=f"Dataset: {self.dataset.get()} · outputs remain inside its runs/ folder", wraplength=740).pack(anchor="w", pady=4)
-        ttk.Label(self.body, text="Train SD, FLUX, SANA, Z-Image, PixArt or video attention LoRAs on CUDA. Start with SANA 600M or PixArt Alpha 512px/rank 8; video at 256px/9 frames. Real clips teach motion; AnimateDiff adapts appearance only. Full frozen denoisers must fit in VRAM; Z-Image and SANA 4.8B need larger cards.", wraplength=740).pack(anchor="w", pady=(0, 8))
+        ttk.Label(self.body, text="Train SD, FLUX, SANA, Z-Image, PixArt or video attention LoRAs on CUDA. Start with SANA 600M, SANA Sprint 600M or PixArt Alpha at 512px/rank 8. Sprint consistency LoRAs are experimental; test 1–4 steps after training; video at 256px/9 frames. Real clips teach motion; AnimateDiff adapts appearance only. Full frozen denoisers must fit in VRAM; Z-Image and SANA 4.8B need larger cards.", wraplength=740).pack(anchor="w", pady=(0, 8))
         fields = ttk.Frame(self.body)
         fields.pack(fill="x")
         fields.columnconfigure(1, weight=1)

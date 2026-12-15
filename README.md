@@ -233,6 +233,10 @@ PixArt Alpha 512 and PixArt Sigma 1024 also offer captioned dataset LoRAs on
 separate Diffusers recipes with compact denoisers and CPU caption encoding.
 Start with Alpha at 512px/rank 8; actual training VRAM remains unqualified.
 The native `pixart-sigma` recipe is unchanged and cannot load these adapters.
+SANA Sprint 600M and 1.6B now offer experimental, consistency-aware LoRA
+fine-tuning with clean-endpoint, paired-angle and frozen-base anchor losses.
+The original one-to-four-step inference schedule is retained; trained image
+quality and VRAM use must be qualified on the target GPU.
 Select a dataset on the inference LoRA page
 (or `--dataset NAME WEIGHT`): a missing or stale adapter opens the training flow;
 completed weights are reused from their dataset, never copied into `models/lora/`.

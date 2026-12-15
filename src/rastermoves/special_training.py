@@ -1,4 +1,4 @@
-"""Captioned LoRA recipes for non-distilled SANA, Z-Image and PixArt checkpoints.
+"""Captioned LoRA recipes for SANA, SANA Sprint, Z-Image and PixArt checkpoints.
 
 The project-local snapshot manifest is the source of model identity. SANA
 predicts noise-minus-clean at scheduler time; Z-Image uses reverse time and
@@ -17,12 +17,14 @@ import re
 from PIL import Image, ImageOps
 
 from .errors import UpscaleError
-from . import linear_lora
+from . import linear_lora, sprint_training
 
 SANA_MODELS = ("sana-0.6b-512", "sana-1-5-1.6b", "sana-1-5-4.8b")
 Z_IMAGE = "z-image-base-diffusers"
 PIXART_MODELS = ("pixart-alpha-512-diffusers", "pixart-sigma-diffusers")
-SPECIAL_TRAINABLE = (*SANA_MODELS, Z_IMAGE, *PIXART_MODELS)
+SPRINT_MODELS = sprint_training.SPRINT_MODELS
+RESIDUAL_MODELS = (*PIXART_MODELS, *SPRINT_MODELS)
+SPECIAL_TRAINABLE = (*SANA_MODELS, Z_IMAGE, *PIXART_MODELS, *SPRINT_MODELS)
 FORMAT = "rastermoves-special-lora-v1"
 
 
@@ -41,14 +43,14 @@ def special_identity(model, cache_dir=None, *, offline=True, cancel=lambda: None
 
 
 def supports_training(model, mode):
-    return (model in (*SANA_MODELS, *PIXART_MODELS) and mode == "generate") or (
+    return (model in (*SANA_MODELS, *PIXART_MODELS, *SPRINT_MODELS) and mode == "generate") or (
         model == Z_IMAGE and mode in {"generate", "edit", "repaint"})
 
 
 def is_target(model, name):
     if model in PIXART_MODELS:
         return bool(re.fullmatch(r"transformer_blocks\.\d+\.attn[12]\.to_(?:[qkv]|out\.0)", name))
-    if model in SANA_MODELS:
+    if model in (*SANA_MODELS, *SPRINT_MODELS):
         return bool(re.fullmatch(r"transformer_blocks\.\d+\.attn[12]\.to_[qkv]", name))
     if model == Z_IMAGE:
         return bool(re.fullmatch(r"(?:layers|noise_refiner|context_refiner)\.\d+\.attention\.to_(?:[qkv]|out\.0)", name))
@@ -129,9 +131,9 @@ def load_special_adapters(pipe, model, selections, cache_dir, *, progress, cance
         after = path.stat()
         if path.is_symlink() or (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
             raise UpscaleError("Special image adapter changed while loading.")
-        if model in PIXART_MODELS:
+        if model in RESIDUAL_MODELS:
             if progress:
-                progress(None, f"Loading PixArt residual {selection.name} · weight {selection.weight:g}")
+                progress(None, f"Loading {model} residual {selection.name} · weight {selection.weight:g}")
             linear_lora.apply_adapter(pipe.transformer, state, names, selection.weight, wrappers, torch, dtype,
                 component="transformer", is_target=lambda name: is_target(model, name))
             records.append({"name": selection.name, "weight": selection.weight, "sha256": digest,
@@ -185,6 +187,7 @@ def encode_samples(pipe, items, options, torch, device, dtype, progress, cancel,
 
     z = options.model == Z_IMAGE
     pixart = options.model in PIXART_MODELS
+    sprint = options.model in SPRINT_MODELS
     encoder = pipe.text_encoder.requires_grad_(False).eval().to("cpu", dtype=dtype)
     text = []
     with torch.no_grad():
@@ -200,6 +203,9 @@ def encode_samples(pipe, items, options, torch, device, dtype, progress, cancel,
             elif pixart:
                 embeds, mask, _, _ = pipe.encode_prompt(caption, device="cpu",
                     do_classifier_free_guidance=False, clean_caption=False)
+                text.append((embeds.detach().to(device="cpu", dtype=dtype), mask.detach().cpu()))
+            elif sprint:
+                embeds, mask = sprint_training.encode_prompt(pipe, caption)
                 text.append((embeds.detach().to(device="cpu", dtype=dtype), mask.detach().cpu()))
             else:
                 embeds, mask, _, _ = _sana_prompt(pipe, caption)
@@ -378,6 +384,9 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
         if options.model == Z_IMAGE and type(pipe.scheduler).__name__ != "FlowMatchEulerDiscreteScheduler":
             raise UpscaleError("Z-Image snapshot is not a flow-matching checkpoint.")
         pixart = options.model in PIXART_MODELS
+        sprint = options.model in SPRINT_MODELS
+        if sprint:
+            sprint_training.validate_pipeline(pipe)
         if pixart:
             if pipe.scheduler.config.prediction_type != "epsilon":
                 raise UpscaleError("PixArt snapshot is not an epsilon-prediction checkpoint.")
@@ -397,7 +406,7 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
             cancel()
             progress(None, "Moving frozen denoiser to CUDA; encoder and VAE remain on host")
             denoiser.to(device, dtype=dtype)
-            if pixart:
+            if options.model in RESIDUAL_MODELS:
                 wrappers = linear_lora.install_trainable(denoiser, options.rank, torch,
                     is_target=lambda name: is_target(options.model, name))
             else:
@@ -410,7 +419,11 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
                 p.data = p.data.float()
             denoiser.enable_gradient_checkpointing()
             denoiser.train()
-            if pixart:
+            if sprint:
+                steps = sprint_training.optimize_sprint(denoiser, wrappers, data, parameters, options, torch, device,
+                    dtype, generator, progress, cancel)
+                state = linear_lora.export_adapters(wrappers, "transformer")
+            elif pixart:
                 steps = optimize_pixart(denoiser, scheduler, data, parameters, options, torch, device,
                                         dtype, generator, progress, cancel)
                 state = linear_lora.export_adapters(wrappers, "transformer")
@@ -422,9 +435,15 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
             if not state or not all(torch.isfinite(tensor).all().item() for tensor in state.values()):
                 raise UpscaleError("Training did not produce finite LoRA tensors.")
             progress(None, "Saving learned attention adapter")
-            save_file(state, str(output), metadata=adapter_metadata(options.model, identity, trigger, steps))
-            return {"base": inventory, "optimizer_steps": steps, "precision": "bf16", "device": device,
-                    "runtime_versions": runtime_versions(), "trainable_parameters": sum(p.numel() for p in parameters)}
+            metadata = adapter_metadata(options.model, identity, trigger, steps)
+            if sprint:
+                metadata["rastermoves.objective"] = sprint_training.OBJECTIVE
+            save_file(state, str(output), metadata=metadata)
+            report = {"base": inventory, "optimizer_steps": steps, "precision": "bf16", "device": device,
+                      "runtime_versions": runtime_versions(), "trainable_parameters": sum(p.numel() for p in parameters)}
+            if sprint:
+                report["objective"] = sprint_training.objective_record()
+            return report
     except torch.cuda.OutOfMemoryError as exc:
         raise UpscaleError("Inference offload does not apply to training. Use SANA 0.6B or PixArt Alpha at 256–512px or a larger GPU; lower rank/resolution may help.") from exc
     finally:

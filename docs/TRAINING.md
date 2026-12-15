@@ -17,11 +17,53 @@ SANA 600M (512px), SANA 1.5 1.6B/4.8B and Z-Image Base (Diffusers) also have
 captioned attention LoRA training. Z-Image reuses its concept/style adapter in
 Generate, Edit and Repaint; this is not paired-edit or mask-specific training.
 SANA supports Generate. PixArt Alpha 512 and Sigma 1024 now also support Generate
-with captioned LoRAs on the explicit Diffusers recipes. Distilled SANA Sprint and
-Z-Image Turbo, FLUX.3, FLUX Fill,
+with captioned LoRAs on the explicit Diffusers recipes. SANA Sprint 600M and 1.6B
+now offer experimental consistency-aware captioned LoRAs. Z-Image Turbo,
+FLUX.3, FLUX Fill,
 native-only recipes and restoration models still need appropriate trainers or
 compatible adapter routes.
 Full-weight fine-tuning and other methods are not implemented in this milestone.
+
+## SANA Sprint: experimental consistency-aware LoRAs
+
+Select the existing `sana-sprint-0.6b` or `sana-sprint-1.6b` Generate recipe.
+Reuse the same captioned image dataset and exact pinned checkpoint identity:
+
+```sh
+rastermoves training run portraits -m sana-sprint-0.6b --steps 10 --rank 8 --resolution 512 --learning-rate 0.00005
+rastermoves generate -m sana-sprint-0.6b --dataset portraits 0.6 --prompt "myportrait in a garden" --steps 2 -o sprint.png
+```
+
+The existing frozen VAE and CPU caption cache are reused. Sprint requires
+`SCMScheduler` with TrigFlow and embedded guidance; the training prompt encoder
+uses the Sprint-specific two-value signature. The normalized latent path is
+`x(t) = cos(t) * clean + sin(t) * noise`. With `u = sin(t)/(cos(t)+sin(t))`, the
+network receives `x_FM = x(t)*sqrt(u*u+(1-u)*(1-u))`, time `u` and embedded
+guidance 4.5 (scaled by the pinned model configuration). The SCM clean-endpoint
+prediction simplifies to `x_FM - u * velocity`. No ordinary DDPM noise loss or
+SANA 1.5 timestep scaling is applied.
+
+Training samples angles from the one-to-four-step inference schedules, including
+the initial pure-noise angle. The loss combines supervised clean endpoint MSE,
+0.1 times the MSE against a detached lower-angle prediction on the same noise
+path, and 0.05 times the MSE against the original frozen model at the high
+angle. Temporarily suspending the residuals provides that frozen reference
+without allocating a second denoiser. Only the high-angle student pass retains
+a gradient graph. These fixed coefficients and the objective version are
+recorded in the run inventory. This is a practical consistency-aware fine-tune,
+**not** a recreation of the original continuous-time JVP and adversarial
+distillation algorithm. It aims to limit degradation; it does not guarantee
+preservation of the original one-step quality. Evaluate held-out prompts with
+and without the adapter at 1, 2 and 4 steps, including a fixed seed.
+
+The model continues to use the SCM sampler: two steps use the published
+intermediate angle 1.3; one, three and four steps disable that special argument.
+Inference accepts independent weights for multiple exact-model datasets.
+Start with Sprint 600M at 256–512px and rank 8 on 8 GB CUDA; training holds the
+frozen BF16 denoiser in VRAM and takes three forward passes per optimizer step.
+No pretrained CUDA memory, speed or image-quality qualification has been run.
+See [SANA-Sprint](https://hanlab.mit.edu/projects/sana-sprint) and the pinned
+[Diffusers implementation](https://github.com/huggingface/diffusers/blob/v0.38.0/src/diffusers/pipelines/sana/pipeline_sana_sprint.py).
 
 ## SANA and Z-Image training
 

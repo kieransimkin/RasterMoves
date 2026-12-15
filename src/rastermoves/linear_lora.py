@@ -7,6 +7,7 @@ never imports Torch at dataset-discovery time or merges weights into a base.
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 
 from .errors import UpscaleError
 
@@ -18,6 +19,7 @@ def _wrapper(torch, base):
             self.base = base
             self.pairs = torch.nn.ModuleList()
             self.scales = []
+            self.suspended = False
             self.in_features = base.in_features
             self.out_features = base.out_features
 
@@ -31,6 +33,8 @@ def _wrapper(torch, base):
 
         def forward(self, inputs):
             result = self.base(inputs)
+            if self.suspended:
+                return result
             for pair, scale in zip(self.pairs, self.scales):
                 residual = pair[1](pair[0](inputs.to(dtype=pair[0].weight.dtype)))
                 result = result + residual.to(result.dtype) * scale
@@ -117,3 +121,20 @@ def apply_adapter(root, tensors, names, weight, wrappers, torch, dtype, *, compo
         pair.requires_grad_(False).eval()
         wrapper.pairs.append(pair)
         wrapper.scales.append(weight)
+
+
+@contextmanager
+def suspend_adapters(wrappers):
+    """Temporarily expose the frozen base, without copying its tensors.
+
+    Restore prior state even on cancellation, and allow nested use. Call only
+    for detached reference predictions, before the checkpointed student forward.
+    """
+    saved = [(wrapper, wrapper.suspended) for wrapper in wrappers.values()]
+    try:
+        for wrapper, _ in saved:
+            wrapper.suspended = True
+        yield
+    finally:
+        for wrapper, suspended in saved:
+            wrapper.suspended = suspended
