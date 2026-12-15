@@ -279,6 +279,11 @@ of the same dataset and exact encoding configuration by default. The shared
 `encoded-cache/` is separate from private recovery data; use `--encoded-cache
 refresh` or `off` on new/continued runs, `rastermoves training cache-info NAME`
 to inspect sizes, and `rastermoves training cache-clear NAME` to reclaim disk.
+All trainers support `--gradient-accumulation N` (alias `--effective-batch-size`),
+1–64 samples per optimizer update with a physical batch of one. The default is
+one. Training steps, checkpoints and previews count completed optimizer updates;
+training reports the mean microbatch loss. Continued adapters inherit the setting
+unless explicitly overridden; older recovery manifests remain batch-one compatible.
 See [training workflows](docs/TRAINING.md) for commands, hardware guidance and
 supported model families. Training files are ignored by Git.
 

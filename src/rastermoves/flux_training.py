@@ -276,6 +276,8 @@ def _encode_samples(pipe, options, items, torch, device, dtype, generator, progr
 
 def optimize_flow(transformer, data, parameters, options, torch, device, dtype, generator, progress, cancel):
     """Rectified flow: x_t=(1-t)x+t*epsilon; predict epsilon-x, not DDPM noise."""
+    from . import training_batch
+    batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     order = list(range(len(data)))
     rng = random.Random(options.seed)
@@ -283,32 +285,35 @@ def optimize_flow(transformer, data, parameters, options, torch, device, dtype, 
     resume = training_checkpoint.begin(transformer, optimizer, parameters, options, rng, order, generator,
         torch, device, dtype, "flux-flow-v1", progress)
     for step in range(resume.step, options.steps):
-        cancel()
-        if step % len(order) == 0:
-            rng.shuffle(order)
-        clean, embed, pooled, text_ids, image_ids = data[order[step % len(order)]]
-        clean = clean.to(device, dtype)
-        noise = torch.randn(clean.shape, device=device, dtype=dtype, generator=generator)
-        t = torch.rand((clean.shape[0],), device=device, dtype=torch.float32, generator=generator)
-        mix = t.to(dtype).view(-1, 1, 1)
-        noisy = clean * (1 - mix) + noise * mix
-        extra = {"pooled_projections": pooled.to(device, dtype)} if pooled is not None else {}
-        guidance = torch.full_like(t, guidance_value).to(dtype) if transformer.config.guidance_embeds else None
         optimizer.zero_grad(set_to_none=True)
-        prediction = transformer(hidden_states=noisy, timestep=t.to(dtype), guidance=guidance,
-                                 encoder_hidden_states=embed.to(device, dtype), txt_ids=text_ids.to(device),
-                                 img_ids=image_ids.to(device), return_dict=False, **extra)[0]
-        loss = torch.nn.functional.mse_loss(prediction.float(), (noise.float() - clean.float()))
-        if not torch.isfinite(loss).item():
-            raise UpscaleError("Non-finite FLUX training loss; lower the learning rate or use FP32.")
-        loss.backward()
+        batch_loss = 0.0
+        for sample in training_batch.samples(data, order, rng, step, batch_size, cancel):
+            clean, embed, pooled, text_ids, image_ids = sample
+            clean = clean.to(device, dtype)
+            noise = torch.randn(clean.shape, device=device, dtype=dtype, generator=generator)
+            t = torch.rand((clean.shape[0],), device=device, dtype=torch.float32, generator=generator)
+            mix = t.to(dtype).view(-1, 1, 1)
+            noisy = clean * (1 - mix) + noise * mix
+            extra = {"pooled_projections": pooled.to(device, dtype)} if pooled is not None else {}
+            guidance = torch.full_like(t, guidance_value).to(dtype) if transformer.config.guidance_embeds else None
+
+            prediction = transformer(hidden_states=noisy, timestep=t.to(dtype), guidance=guidance,
+                                     encoder_hidden_states=embed.to(device, dtype), txt_ids=text_ids.to(device),
+                                     img_ids=image_ids.to(device), return_dict=False, **extra)[0]
+            loss = torch.nn.functional.mse_loss(prediction.float(), (noise.float() - clean.float()))
+            if not torch.isfinite(loss).item():
+                raise UpscaleError("Non-finite FLUX training loss; lower the learning rate or use FP32.")
+            training_batch.mean_contribution(loss, batch_size).backward()
+            batch_loss += loss.item()
+            del loss, prediction
         norm = torch.nn.utils.clip_grad_norm_(parameters, 1.0)
         if not torch.isfinite(norm).item():
             raise UpscaleError("Non-finite FLUX training gradients; lower the learning rate.")
+        cancel()
         optimizer.step()
         resume.commit(step + 1, cancel=cancel)
         progress(100 * (step + 1) / options.steps,
-                 f"Training FLUX LoRA · {step + 1}/{options.steps} optimizer steps · loss {loss.item():.5f}")
+                 f"Training FLUX LoRA · {step + 1}/{options.steps} optimizer steps · batch {batch_size} · loss {batch_loss / batch_size:.5f}")
     return options.steps
 
 

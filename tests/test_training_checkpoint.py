@@ -92,18 +92,22 @@ def dataset(torch, route):
     return data
 
 
-@pytest.mark.parametrize("route,model_id", [
+ROUTES = [
     ("sd", "sd15"), ("flux", "flux2-klein-base-4b-q5-k-s"),
     ("wan", "wan21-1.3b"), ("ltx", "ltx-2b-095"), ("lightning", "animatediff-lightning-4step"),
     ("sana", "sana-0.6b-512"), ("z-base", "z-image-base-diffusers"),
     ("pixart", "pixart-alpha-512-diffusers"), ("sprint", "sana-sprint-0.6b"),
     ("turbo", "z-image-turbo-diffusers"),
-])
-def test_interrupted_optimizer_matches_uninterrupted(tmp_path, route, model_id):
+]
+
+
+@pytest.mark.parametrize("route,model_id", ROUTES)
+@pytest.mark.parametrize("batch_size,interruption", [(1, "boundary"), (4, "boundary"), (4, "mid-batch")])
+def test_interrupted_optimizer_matches_uninterrupted(tmp_path, route, model_id, batch_size, interruption, monkeypatch):
     torch = pytest.importorskip("torch")
     pytest.importorskip("safetensors")
     from rastermoves.training import TrainingOptions
-    opts = TrainingOptions(model=model_id, steps=6, checkpoint_every=2)
+    opts = TrainingOptions(model=model_id, steps=6, checkpoint_every=2, gradient_accumulation=batch_size)
     full, resumed = tmp_path / "full", tmp_path / "resumed"
     full.mkdir(); resumed.mkdir()
     identity = "a" * 64
@@ -117,11 +121,22 @@ def test_interrupted_optimizer_matches_uninterrupted(tmp_path, route, model_id):
             torch.rand((), generator=gen)
             return dataset(torch, route)
         def progress(pct, _text):
-            if interrupted and pct is not None and pct >= 100 * 2 / opts.steps:
+            if interrupted and interruption == "boundary" and pct is not None and pct >= 100 * 2 / opts.steps:
                 stop()
-        with cp.scope(path, identity, opts.checkpoint_every, resumed=resume):
-            data = cp.prepare_data(encode, torch, noop, noop)
-            objective(torch, route, net, opts, data, gen, progress, noop)
+        from rastermoves import training_batch
+        original = training_batch.samples
+        def samples(*args, **kwargs):
+            for micro, sample in enumerate(original(*args, **kwargs)):
+                # The first microbatch of update 3 already backpropagated;
+                # cancel before the next sample, without committing the update.
+                if interrupted and interruption == "mid-batch" and args[3] == 2 and micro == 1:
+                    stop()
+                yield sample
+        with monkeypatch.context() as patch:
+            patch.setattr(training_batch, "samples", samples)
+            with cp.scope(path, identity, opts.checkpoint_every, resumed=resume):
+                data = cp.prepare_data(encode, torch, noop, noop)
+                objective(torch, route, net, opts, data, gen, progress, noop)
         return net
     expected = run(full, False)
     with pytest.raises(DownloadCancelled):
@@ -137,6 +152,46 @@ def test_interrupted_optimizer_matches_uninterrupted(tmp_path, route, model_id):
     assert torch.equal(a["torch_rng"], b["torch_rng"])
     for key, value in a["optimizer"]["state"][0].items():
         assert torch.equal(value, b["optimizer"]["state"][0][key])
+
+
+@pytest.mark.parametrize("route,model_id", ROUTES)
+def test_accumulated_gradient_is_mean_and_update_count(route, model_id, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from rastermoves.training import TrainingOptions
+    original_adam = torch.optim.AdamW
+    original_clip = torch.nn.utils.clip_grad_norm_
+    gradients, updates = [], []
+
+    class MeasureAdamW(original_adam):
+        def step(self, *args, **kwargs):
+            # Hold the weights fixed so the batch-one reference computes each
+            # microgradient at the same point as the accumulated group.
+            updates.append(1)
+
+    def clip(parameters, *args, **kwargs):
+        parameters = list(parameters)
+        gradients.append(parameters[0].grad.detach().clone())
+        return original_clip(parameters, *args, **kwargs)
+
+    monkeypatch.setattr(torch.optim, "AdamW", MeasureAdamW)
+    monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", clip)
+    def run(steps, batch):
+        gradients.clear(); updates.clear()
+        torch.manual_seed(17)
+        net = toy(torch, route)
+        gen = torch.Generator().manual_seed(31)
+        opts = TrainingOptions(model=model_id, steps=steps, gradient_accumulation=batch)
+        reports = []
+        objective(torch, route, net, opts, dataset(torch, route), gen,
+                  lambda pct, message: reports.append((pct, message)), noop)
+        assert len(updates) == len(gradients) == steps
+        assert len(reports) == steps and reports[-1][0] == 100
+        assert torch.equal(net.adapter, torch.tensor(0.1))
+        return torch.stack(gradients)
+    expected = run(4, 1).mean(0)
+    actual, = run(1, 4)
+    torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-7)
+
 
 
 def test_atomic_failure_preserves_previous_checkpoint(tmp_path, monkeypatch):
@@ -187,7 +242,8 @@ def test_cache_recovery_and_disabled_mode(tmp_path):
         cp.prepare_data(stop, torch, noop, noop)
 
 
-def test_run_lifecycle_resume_and_identity(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_run_lifecycle_resume_and_identity(tmp_path, monkeypatch, legacy):
     torch = pytest.importorskip("torch")
     sf = pytest.importorskip("safetensors.torch")
     from rastermoves import training as t, special_training as st
@@ -204,7 +260,8 @@ def test_run_lifecycle_resume_and_identity(tmp_path, monkeypatch):
     Image.new("RGB", (32, 32), "green").save(img)
     img.with_suffix(".txt").write_text("subject", encoding="utf-8")
     t.import_images("portraits", [img], cache)
-    opts = t.TrainingOptions(model=model_id, steps=4, checkpoint_every=1)
+    opts = t.TrainingOptions(model=model_id, steps=4, checkpoint_every=1,
+                             gradient_accumulation=1 if legacy else 4)
     interrupt = [True]
     def trainer(options, items, output, *, progress, cancel, **_kwargs):
         torch.manual_seed(42)
@@ -227,6 +284,18 @@ def test_run_lifecycle_resume_and_identity(tmp_path, monkeypatch):
     assert row["resumable"] and row["checkpoint_step"] == 2
     assert row["status"] == "cancelled" and t.ready_adapter("portraits", model_id, None, "generate", cache) is None
     assert not (run / "adapter.safetensors").exists()
+    if legacy:
+        manifest = json.loads((run / "run.json").read_text())
+        old_identity = cp.binding(manifest)
+        data, _ = cp._read(run / cp.CACHE, "cache", old_identity, torch)
+        state, header = cp._read(run / cp.STATE, "state", old_identity, torch)
+        # Simulate a checkpoint written before gradient accumulation existed.
+        manifest["options"].pop("gradient_accumulation")
+        legacy_identity = cp.binding(manifest)
+        cp._write(run / cp.CACHE, "cache", legacy_identity, data, torch)
+        cp._write(run / cp.STATE, "state", legacy_identity, state, torch,
+                  step=header["step"], cache_sha256=cp._file_digest(run / cp.CACHE))
+        t.atomic_json(run / "run.json", manifest)
     old_manifest = (run / "run.json").read_bytes()
     revision[0] = "b" * 40
     with pytest.raises(UpscaleError, match="changed"):
@@ -243,6 +312,42 @@ def test_run_lifecycle_resume_and_identity(tmp_path, monkeypatch):
     assert ref == f"training:portraits/{run_id}"
     assert t.ready_adapter("portraits", model_id, None, "generate", cache) == ref
     assert not (run / cp.STATE).exists() and not (run / cp.CACHE).exists()
-    assert json.loads((run / "run.json").read_text())["status"] == "complete"
+    final_manifest = json.loads((run / "run.json").read_text())
+    assert final_manifest["status"] == "complete"
+    assert final_manifest["options"].get("gradient_accumulation", 1) == opts.gradient_accumulation
+    if legacy:
+        assert "gradient_accumulation" not in final_manifest["options"]
     with pytest.raises(UpscaleError, match="incomplete"):
         t.resume_dataset("portraits", run_id, cache, offline=True)
+
+
+def test_fp16_overflow_discards_full_accumulation_group(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("safetensors")
+    if not torch.cuda.is_available():
+        pytest.skip("requires CUDA FP16 GradScaler")
+    from rastermoves.training import TrainingOptions
+    from rastermoves.training_backend import optimize_lora
+    opts = TrainingOptions(model="sd15", steps=2, checkpoint_every=1, gradient_accumulation=4)
+    # Use a small initial scale so only the deliberately injected overflow
+    # is responsible for skipped updates in this tiny fixture.
+    original_scaler = torch.amp.GradScaler
+    monkeypatch.setattr(torch.amp, "GradScaler", lambda *args, **kwargs:
+                        original_scaler(*args, init_scale=16.0, **kwargs))
+    device = "cuda:0"
+    net = toy(torch, "sd").to(device)
+    gen = torch.Generator(device=device).manual_seed(31)
+    seen = []
+    def overflow_once(grad):
+        seen.append(1)
+        return torch.full_like(grad, float("inf")) if len(seen) == 1 else grad
+    net.adapter.register_hook(overflow_once)
+    reports = []
+    with cp.scope(tmp_path, "test", 1):
+        data = cp.prepare_data(lambda: dataset(torch, "sd"), torch, noop, noop)
+        optimize_lora(net, Scheduler(), data, [net.adapter], opts, torch, device, torch.float16,
+                      gen, lambda pct, msg: reports.append(msg), noop)
+    state, header = cp._read(tmp_path / cp.STATE, "state", "test", torch)
+    assert header["step"] == 2 and state["attempts"] == 3
+    assert len(seen) == 12 and any("overflow" in line for line in reports)
+    assert state["optimizer"]["state"][0]["step"].item() == 2

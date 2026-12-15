@@ -37,6 +37,7 @@ class TrainingDialog:
         self.mode = tk.StringVar(self.window, "generate")
         self.offline = tk.BooleanVar(self.window, offline)
         self.steps = tk.StringVar(self.window, "600")
+        self.gradient_accumulation = tk.StringVar(self.window, "1")
         self.rank = tk.StringVar(self.window, "8")
         self.resolution = tk.StringVar(self.window, "512")
         self.video_frames = tk.StringVar(self.window, "9")
@@ -179,6 +180,11 @@ class TrainingDialog:
         steps = simpledialog.askinteger("Additional training", "Number of additional optimizer steps (original settings otherwise inherited):",
                                         parent=self.window, initialvalue=200, minvalue=1, maxvalue=100000)
         if steps is not None:
+            batch = simpledialog.askinteger("Effective batch size",
+                "Samples per optimizer update (0 = inherit parent setting):",
+                parent=self.window, initialvalue=0, minvalue=0, maxvalue=64)
+            if batch is None:
+                return
             every = simpledialog.askinteger("Training previews", "Generate a fixed-seed validation sample every N steps (0 = off):",
                                             parent=self.window, initialvalue=0, minvalue=0, maxvalue=100000)
             if every is None:
@@ -188,7 +194,8 @@ class TrainingDialog:
                 prompt = simpledialog.askstring("Preview prompt", "Fixed validation prompt (blank = first caption):", parent=self.window)
                 if prompt is None:
                     return
-            self.start(parent_run=run_id, additional_steps=steps, preview_every=every, preview_prompt=prompt)
+            self.start(parent_run=run_id, additional_steps=steps, preview_every=every, preview_prompt=prompt,
+                       gradient_accumulation=batch or None)
 
     def new_dataset(self):
         self.save_current()
@@ -298,6 +305,7 @@ class TrainingDialog:
         self.model_picker.bind("<<ComboboxSelected>>", lambda _e: self.guarded(self.model_defaults))
         rows = [("Workflow", self.mode_picker), ("Base model", self.model_picker)]
         for label, var, choices in [("Optimizer steps", self.steps, None), ("LoRA rank", self.rank, None),
+                                    ("Effective batch size (1–64)", self.gradient_accumulation, None),
                                     ("Square training resolution", self.resolution, None), ("Video clip frames", self.video_frames, None),
                                     ("Learning rate", self.rate, None),
                                     ("Seed", self.seed, None), ("CUDA device", self.device, None),
@@ -363,7 +371,8 @@ class TrainingDialog:
                                device=self.device.get(), precision=self.precision.get(),
                                video_frames=int(self.video_frames.get()) if family in VIDEO_MODELS else None,
                                training_offload=self.training_offload.get(),
-                               checkpoint_every=int(self.checkpoint_every.get())).validate()
+                               checkpoint_every=int(self.checkpoint_every.get()),
+                               gradient_accumulation=int(self.gradient_accumulation.get())).validate()
 
     def next(self):
         if self.busy:
@@ -384,7 +393,8 @@ class TrainingDialog:
         if not self.busy:
             self.show_dataset()
 
-    def start(self, resume_run=None, parent_run=None, additional_steps=None, preview_every=0, preview_prompt=None):
+    def start(self, resume_run=None, parent_run=None, additional_steps=None, preview_every=0, preview_prompt=None,
+              gradient_accumulation=None):
         options = self.options() if resume_run is None and parent_run is None else None
         name, offline = self.dataset.get(), self.offline.get()
         encoded_cache = self.encoded_cache.get()
@@ -412,7 +422,8 @@ class TrainingDialog:
                 if parent_run is not None:
                     ref = continue_dataset(name, parent_run, self.cache, steps=additional_steps,
                                            preview_every=preview_every, preview_prompt=preview_prompt,
-                                           encoded_cache=encoded_cache, **kwargs)
+                                           encoded_cache=encoded_cache, gradient_accumulation=gradient_accumulation,
+                                           **kwargs)
                 elif resume_run is not None:
                     ref = resume_dataset(name, resume_run, self.cache, **kwargs)
                 else:

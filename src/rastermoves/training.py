@@ -392,6 +392,7 @@ class TrainingOptions:
     video_frames: int | None = None
     training_offload: str = "auto"
     checkpoint_every: int = 25  # 0 disables private interruption recovery
+    gradient_accumulation: int = 1  # physical batch remains one sample
 
     def __post_init__(self):
         if self.model in VIDEO_MODELS and self.video_frames is None:
@@ -402,6 +403,8 @@ class TrainingOptions:
     def validate(self):
         if not training_supported(self.model, self.mode):
             raise UpscaleError("No supported LoRA training recipe for this model/workflow.")
+        from .training_batch import size
+        size(self)
         if type(self.checkpoint_every) is not int or not 0 <= self.checkpoint_every <= 100000:
             raise UpscaleError("Checkpoint interval must be 0–100000 optimizer steps (0 disables recovery).")
         if self.training_offload not in {"auto", "none", "linear"}:
@@ -482,7 +485,7 @@ def resume_dataset(name, run_id, cache_dir=None, *, offline=False, progress=None
 
 def continue_dataset(name, run_id, cache_dir=None, *, steps, learning_rate=None, checkpoint_every=None,
                      offline=False, progress=None, cancelled=None, preview_every=0, preview_prompt=None,
-                     encoded_cache=None):
+                     encoded_cache=None, gradient_accumulation=None):
     """Start a new stage from a completed adapter, using the current dataset.
 
     The original optimizer is not retained after completion. Only the trained
@@ -492,12 +495,14 @@ def continue_dataset(name, run_id, cache_dir=None, *, steps, learning_rate=None,
     return train_dataset(name, None, cache_dir, offline=offline, progress=progress,
                          cancelled=cancelled, parent_run=run_id, additional_steps=steps,
                          learning_rate=learning_rate, checkpoint_every=checkpoint_every,
-                         preview_every=preview_every, preview_prompt=preview_prompt, encoded_cache=encoded_cache)
+                         preview_every=preview_every, preview_prompt=preview_prompt, encoded_cache=encoded_cache,
+                         gradient_accumulation=gradient_accumulation)
 
 
 def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None, cancelled=None,
                   resume_run=None, parent_run=None, additional_steps=None, learning_rate=None,
-                  checkpoint_every=None, preview_every=0, preview_prompt=None, encoded_cache=None):
+                  checkpoint_every=None, preview_every=0, preview_prompt=None, encoded_cache=None,
+                  gradient_accumulation=None):
     """Create, resume or warm-start a run; publish only after successful checks."""
     from .training_backend import train_sd_lora
     from .flux_training import train_flux_lora
@@ -517,7 +522,7 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
         resumed = resume_run is not None
         continuing = parent_run is not None
         if (resumed and continuing) or (not continuing and any(v is not None for v in
-                (additional_steps, learning_rate, checkpoint_every))):
+                (additional_steps, learning_rate, checkpoint_every, gradient_accumulation))):
             raise UpscaleError("Choose either resume or continuation; continuation settings need a completed parent.")
         warm_start = lineage = parent_target = None
         if resumed:
@@ -533,7 +538,10 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
                 raise UpscaleError("Only incomplete runs belonging to this dataset can be resumed.")
             try:
                 options = TrainingOptions(**manifest["options"]).validate()
-                if options.checkpoint_every == 0 or manifest["options"] != asdict(options):
+                # Legacy manifests imply batch size one. Do not rewrite the
+                # original options: the recovery binding includes their exact JSON.
+                saved_options = {"gradient_accumulation": 1, **manifest["options"]}
+                if options.checkpoint_every == 0 or saved_options != asdict(options):
                     raise ValueError("checkpoint settings changed")
                 training_checkpoint.peek(run / training_checkpoint.STATE, training_checkpoint.binding(manifest))
             except (KeyError, TypeError, ValueError) as exc:
@@ -550,7 +558,9 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
                     raise ValueError("invalid cumulative step count")
                 options = replace(parent_options, steps=additional_steps,
                                   learning_rate=parent_options.learning_rate if learning_rate is None else learning_rate,
-                                  checkpoint_every=parent_options.checkpoint_every if checkpoint_every is None else checkpoint_every).validate()
+                                  checkpoint_every=parent_options.checkpoint_every if checkpoint_every is None else checkpoint_every,
+                                  gradient_accumulation=(parent_options.gradient_accumulation if gradient_accumulation is None
+                                                         else gradient_accumulation)).validate()
             except (KeyError, TypeError, ValueError) as exc:
                 raise UpscaleError("Invalid completed parent settings or continuation options.") from exc
             cancel()

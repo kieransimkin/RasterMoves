@@ -125,10 +125,11 @@ def optimize(torch, route, net, wrappers, options, data, gen, progress=noop, can
     ("pixart", "pixart-alpha-512-diffusers", False),
     ("sprint", "sana-sprint-0.6b", False), ("turbo", "z-image-turbo-diffusers", False),
 ])
-def test_warm_start_matches_manually_initialized_optimizer(tmp_path, route, model_id, peft):
+@pytest.mark.parametrize("batch_size", [1, 4])
+def test_warm_start_matches_manually_initialized_optimizer(tmp_path, route, model_id, peft, batch_size):
     torch = pytest.importorskip("torch")
     from rastermoves.training import TrainingOptions
-    options = TrainingOptions(model=model_id, steps=3, rank=1, checkpoint_every=0)
+    options = TrainingOptions(model=model_id, steps=3, rank=1, checkpoint_every=0, gradient_accumulation=batch_size)
     source = tensor_fixture(torch, model_id)
 
     def run(warm):
@@ -264,7 +265,7 @@ def test_continuation_lineage_and_resume_child(tmp_path, monkeypatch):
     interrupt[0] = True
     with pytest.raises(DownloadCancelled):
         t.continue_dataset("portraits", parent_id, cache, steps=4, learning_rate=0.00005,
-                           checkpoint_every=1, offline=True)
+                           checkpoint_every=1, gradient_accumulation=4, offline=True)
     rows = t.training_runs("portraits", cache)
     old, child = rows
     assert old["continuable"] and not old["resumable"]
@@ -294,6 +295,7 @@ def test_continuation_lineage_and_resume_child(tmp_path, monkeypatch):
     record = json.loads((child_path / "run.json").read_text())
     assert record["total_optimizer_steps"] == 6
     assert record["options"]["learning_rate"] == 0.00005
+    assert record["options"]["gradient_accumulation"] == 4
     assert record["continuation"]["parent_adapter_sha256"] == hashlib.sha256(parent_bytes["adapter.safetensors"]).hexdigest()
     assert {p.name: p.read_bytes() for p in parent.iterdir() if p.is_file()} == parent_bytes
     assert t.resolve_trained_adapter(parent_ref, cache, family=model_id, mode="generate", verify_target=True) == parent / "adapter.safetensors"
@@ -305,6 +307,7 @@ def test_continuation_lineage_and_resume_child(tmp_path, monkeypatch):
     assert grandchild["continuation"]["prior_optimizer_steps"] == 6
     assert grandchild["options"]["learning_rate"] == 0.00005
     assert grandchild["options"]["checkpoint_every"] == 0
+    assert grandchild["options"]["gradient_accumulation"] == 4
     assert t.ready_adapter("portraits", model_id, None, "generate", cache) == grandchild_ref
     assert {p.name: p.read_bytes() for p in child_path.iterdir() if p.is_file()} == child_bytes
     assert {p.name: p.read_bytes() for p in parent.iterdir() if p.is_file()} == parent_bytes
@@ -326,6 +329,7 @@ def test_legacy_completed_options_and_wrong_base(tmp_path, monkeypatch):
     model_id = "sana-0.6b-512"
     options = t.TrainingOptions(model=model_id, steps=7, rank=1).__dict__.copy()
     options.pop("checkpoint_every")  # completed before recovery support
+    options.pop("gradient_accumulation")
     identity = {"family": model_id, "mode": "generate", "repo_id": "fixture", "revision": "a" * 40}
     adapter = parent / "adapter.safetensors"
     sf.save_file(tensor_fixture(torch, model_id), str(adapter))
@@ -337,6 +341,7 @@ def test_legacy_completed_options_and_wrong_base(tmp_path, monkeypatch):
     monkeypatch.setattr(lora, "inspect_lora", lambda path: SimpleNamespace(supports=lambda *_: True))
     def trainer(opts, items, output, *, progress, cancel, **_kwargs):
         assert opts.checkpoint_every == 25 and opts.rank == 1 and opts.steps == 2
+        assert opts.gradient_accumulation == 1
         net, wrappers = tiny(torch, "sana")
         gen = torch.Generator().manual_seed(opts.seed)
         data = cp.prepare_data(lambda: dataset(torch, "sana"), torch, progress, cancel)

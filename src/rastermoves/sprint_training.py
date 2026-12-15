@@ -100,6 +100,8 @@ def optimize_sprint(transformer, wrappers, data, parameters, options, torch, dev
     """
     if not data or not parameters or not wrappers:
         raise UpscaleError("SANA Sprint requires cached images and trainable adapters.")
+    from . import training_batch
+    batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     order = list(range(len(data)))
     rng = random.Random(options.seed)
@@ -110,40 +112,48 @@ def optimize_sprint(transformer, wrappers, data, parameters, options, torch, dev
     resume = training_checkpoint.begin(transformer, optimizer, parameters, options, rng, order, generator,
         torch, device, dtype, "sprint-consistency-v1", progress)
     for step in range(resume.step, options.steps):
-        cancel()
-        if step % len(order) == 0:
-            rng.shuffle(order)
-        clean, embeds, mask = data[order[step % len(order)]]
-        clean = clean.to(device=device, dtype=torch.float32)
-        embeds = embeds.to(device=device, dtype=dtype)
-        mask = mask.to(device)
-        index = torch.randint(len(angles), (clean.shape[0],), generator=generator, device=device)
-        t = torch.tensor(angles, device=device, dtype=torch.float32)[index]
-        # A closer-to-clean point on the exact same supervised TrigFlow path.
-        lower = t * 0.5
-        noise = torch.randn(clean.shape, generator=generator, device=device, dtype=torch.float32)
-        high_sample = noisy_sample(clean, noise, t)
-        low_sample = noisy_sample(clean, noise, lower)
         optimizer.zero_grad(set_to_none=True)
-        with torch.no_grad(), torch.autocast(device_type="cuda", dtype=dtype,
-                enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
-            with suspend_adapters(wrappers):
-                base = predict_endpoint(transformer, high_sample, t, embeds, mask, dtype, torch)
+        batch_loss = 0.0
+        batch_fit = 0.0
+        batch_consistency = 0.0
+        batch_anchor = 0.0
+        for sample in training_batch.samples(data, order, rng, step, batch_size, cancel):
+            clean, embeds, mask = sample
+            clean = clean.to(device=device, dtype=torch.float32)
+            embeds = embeds.to(device=device, dtype=dtype)
+            mask = mask.to(device)
+            index = torch.randint(len(angles), (clean.shape[0],), generator=generator, device=device)
+            t = torch.tensor(angles, device=device, dtype=torch.float32)[index]
+            # A closer-to-clean point on the exact same supervised TrigFlow path.
+            lower = t * 0.5
+            noise = torch.randn(clean.shape, generator=generator, device=device, dtype=torch.float32)
+            high_sample = noisy_sample(clean, noise, t)
+            low_sample = noisy_sample(clean, noise, lower)
+
+            with torch.no_grad(), torch.autocast(device_type="cuda", dtype=dtype,
+                    enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
+                with suspend_adapters(wrappers):
+                    base = predict_endpoint(transformer, high_sample, t, embeds, mask, dtype, torch)
+                cancel()
+                low = predict_endpoint(transformer, low_sample, lower, embeds, mask, dtype, torch)
             cancel()
-            low = predict_endpoint(transformer, low_sample, lower, embeds, mask, dtype, torch)
-        cancel()
-        # Do not change wrapper state or adapter weights from here until after
-        # backward: gradient checkpointing recomputes the active forward.
-        with torch.autocast(device_type="cuda", dtype=dtype,
-                enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
-            high = predict_endpoint(transformer, high_sample, t, embeds, mask, dtype, torch)
-            fit = torch.nn.functional.mse_loss(high, clean)
-            consistency = torch.nn.functional.mse_loss(high, low)
-            anchor = torch.nn.functional.mse_loss(high, base)
-            loss = fit + CONSISTENCY_WEIGHT * consistency + BASE_ANCHOR_WEIGHT * anchor
-        if not torch.isfinite(loss).item():
-            raise UpscaleError("Non-finite SANA Sprint consistency loss; reduce learning rate or resolution.")
-        loss.backward()
+            # Do not change wrapper state or adapter weights from here until after
+            # backward: gradient checkpointing recomputes the active forward.
+            with torch.autocast(device_type="cuda", dtype=dtype,
+                    enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
+                high = predict_endpoint(transformer, high_sample, t, embeds, mask, dtype, torch)
+                fit = torch.nn.functional.mse_loss(high, clean)
+                consistency = torch.nn.functional.mse_loss(high, low)
+                anchor = torch.nn.functional.mse_loss(high, base)
+                loss = fit + CONSISTENCY_WEIGHT * consistency + BASE_ANCHOR_WEIGHT * anchor
+            if not torch.isfinite(loss).item():
+                raise UpscaleError("Non-finite SANA Sprint consistency loss; reduce learning rate or resolution.")
+            training_batch.mean_contribution(loss, batch_size).backward()
+            batch_loss += loss.item()
+            batch_fit += fit.item()
+            batch_consistency += consistency.item()
+            batch_anchor += anchor.item()
+            del loss, fit, consistency, anchor, high, low, base
         grad = torch.nn.utils.clip_grad_norm_(parameters, 1.0)
         if not torch.isfinite(grad).item():
             raise UpscaleError("Non-finite SANA Sprint adapter gradients.")
@@ -151,8 +161,8 @@ def optimize_sprint(transformer, wrappers, data, parameters, options, torch, dev
         optimizer.step()
         resume.commit(step + 1, cancel=cancel)
         progress(100 * (step + 1) / options.steps,
-                 f"Training Sprint LoRA · {step + 1}/{options.steps} · loss {loss.item():.5f} "
-                 f"(endpoint {fit.item():.5f}, consistency {consistency.item():.5f}, anchor {anchor.item():.5f})")
+                 f"Training Sprint LoRA · {step + 1}/{options.steps} · batch {batch_size} · loss {batch_loss / batch_size:.5f} "
+                 f"(endpoint {batch_fit / batch_size:.5f}, consistency {batch_consistency / batch_size:.5f}, anchor {batch_anchor / batch_size:.5f})")
     return options.steps
 
 

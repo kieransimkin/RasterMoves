@@ -28,11 +28,12 @@ from test_training_continuation import tiny, params, dataset, optimize, noop
     ("pixart", "pixart-alpha-512-diffusers", False),
     ("sprint", "sana-sprint-0.6b", False), ("turbo", "z-image-turbo-diffusers", False),
 ])
-def test_preview_boundaries_preserve_exact_optimizer_state(tmp_path, route, model_id, peft):
+@pytest.mark.parametrize("batch_size", [1, 4])
+def test_preview_boundaries_preserve_exact_optimizer_state(tmp_path, route, model_id, peft, batch_size):
     torch = pytest.importorskip("torch")
     pytest.importorskip("safetensors")
     from rastermoves.training import TrainingOptions
-    options = TrainingOptions(model=model_id, steps=5, rank=1, checkpoint_every=4)
+    options = TrainingOptions(model=model_id, steps=5, rank=1, checkpoint_every=4, gradient_accumulation=batch_size)
 
     def train(run, config):
         run.mkdir()

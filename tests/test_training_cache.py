@@ -73,7 +73,7 @@ def test_shared_hit_preserves_optimizer_noise_and_global_rng(tmp_path, torch):
         a = run(m)
         other = deepcopy(m)
         other["run_id"] = "two"
-        other["options"].update(rank=4, steps=100, learning_rate=0.005)
+        other["options"].update(rank=4, steps=100, learning_rate=0.005, gradient_accumulation=8)
         other["continuation"] = {"parent": "one"}
         b = run(other)
     finally:

@@ -422,6 +422,42 @@ No network upload, automatic eviction or model download is performed by cache-in
 or cache-clear. A hit skips encoder/VAE compute, not base-model loading or adapter
 initialization. Keep the cache under the owning ignored training dataset directory.
 
+## Gradient accumulation and effective batch size
+
+All existing image and video training recipes accept `--gradient-accumulation N`
+(or `--effective-batch-size N`), with N from 1 to 64, default 1. The desktop
+Training dialog exposes **Effective batch size (1–64)**. The physical batch
+remains one cached image or clip; the trainer backpropagates each sample's mean
+loss divided by N before clipping gradients and making a single AdamW update.
+Different-length video clips contribute equally per sample, not per frame or
+latent element. The sample stream reshuffles at dataset epoch boundaries, even
+inside an accumulation group; no trailing samples are dropped.
+
+```sh
+rastermoves training run portraits -m flux2-klein-base-4b-q5-k-s --steps 100 --gradient-accumulation 4 --rank 8 --resolution 256 --training-offload linear
+rastermoves training continue portraits RUN_ID --steps 100 --effective-batch-size 8
+```
+
+The first command performs 100 optimizer updates using 400 sample evaluations.
+Larger groups take proportionally more forward/backward work per update. They
+do not concatenate images or clips or retain all their autograd graphs. Peak
+activation memory still depends on the individual sample, and gradients,
+optimizer state and frozen weights must fit; this is not an 8 GB fit guarantee.
+The learning rate is unchanged unless explicitly set. Loss reporting averages
+all microbatch losses (including Sprint/Turbo component losses).
+
+Checkpoints, previews, continuation lineage and progress count successful
+optimizer updates. SD FP16 overflow discards the entire group's gradients and
+retries using the reduced scale; skipped attempts do not advance the successful
+step counter. Recovery stores the attempt cursor, sample permutation and RNG
+state at complete boundaries. If interrupted midway through an accumulation
+group, uncommitted gradients are discarded and that group is replayed from the
+last saved boundary. Old recovery manifests without a batch setting are treated
+as batch one without rewriting their checksum-bound options. New runs persist
+the batch size in `run.json`; a completed adapter's new continuation stage may
+change it, but resuming an interrupted run may not. Batch changes do not change
+the shared encoded-cache key. No model weights are merged or overwritten.
+
 ## Dataset storage
 
 ```

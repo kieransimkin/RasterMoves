@@ -93,6 +93,8 @@ def _encode_samples(pipe, items, options, torch, device, dtype, generator, progr
 
 def optimize_lora(unet, scheduler, data, parameters, options, torch, device, dtype, generator, progress, cancel):
     """Train on precomputed latents. Kept separate for tiny real-Torch tests."""
+    from . import training_batch
+    batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     # Base parameters are frozen at compute dtype; LoRA parameters/Adam moments
     # are FP32. FP16 uses dynamic loss scaling, BF16 does not need it.
@@ -105,34 +107,35 @@ def optimize_lora(unet, scheduler, data, parameters, options, torch, device, dty
         torch, device, dtype, "sd-noise-v1", progress, scaler=scaler)
     step, attempts = resume.step, resume.attempts
     while step < options.steps:
-        cancel()
-        if attempts and attempts % len(data) == 0:
-            rng.shuffle(order)
-        sample = data[order[attempts % len(data)]]
-        attempts += 1
-        clean, embed, pooled, times, mask, masked = sample
-        clean, embed = clean.to(device, dtype), embed.to(device, dtype)
-        noise = torch.randn(clean.shape, generator=generator, device=device, dtype=dtype)
-        timestep = torch.randint(0, scheduler.config.num_train_timesteps, (clean.shape[0],), generator=generator, device=device, dtype=torch.long)
-        noisy = scheduler.add_noise(clean, noise, timestep)
-        if mask is not None:
-            noisy = torch.cat((noisy, mask.to(device, dtype), masked.to(device, dtype)), dim=1)
-        if scheduler.config.prediction_type == "epsilon":
-            target = noise
-        elif scheduler.config.prediction_type == "v_prediction":
-            target = scheduler.get_velocity(clean, noise, timestep)
-        else:
-            raise UpscaleError("Unsupported training scheduler prediction type.")
-        extra = {} if pooled is None else {"added_cond_kwargs": {"text_embeds": pooled.to(device, dtype), "time_ids": times.to(device, dtype)}}
         optimizer.zero_grad(set_to_none=True)
-        autocast = (torch.autocast(device_type="cuda", dtype=dtype) if str(device).startswith("cuda") and dtype != torch.float32
-                    else nullcontext())
-        with autocast:
-            prediction = unet(noisy, timestep, encoder_hidden_states=embed, **extra).sample
-            loss = torch.nn.functional.mse_loss(prediction.float(), target.float())
-        if not torch.isfinite(loss).item():
-            raise UpscaleError("Non-finite training loss. Try BF16/FP32 or a lower learning rate.")
-        scaler.scale(loss).backward()
+        batch_loss = 0.0
+        for sample in training_batch.samples(data, order, rng, attempts, batch_size, cancel, first_shuffled=True):
+            clean, embed, pooled, times, mask, masked = sample
+            clean, embed = clean.to(device, dtype), embed.to(device, dtype)
+            noise = torch.randn(clean.shape, generator=generator, device=device, dtype=dtype)
+            timestep = torch.randint(0, scheduler.config.num_train_timesteps, (clean.shape[0],), generator=generator, device=device, dtype=torch.long)
+            noisy = scheduler.add_noise(clean, noise, timestep)
+            if mask is not None:
+                noisy = torch.cat((noisy, mask.to(device, dtype), masked.to(device, dtype)), dim=1)
+            if scheduler.config.prediction_type == "epsilon":
+                target = noise
+            elif scheduler.config.prediction_type == "v_prediction":
+                target = scheduler.get_velocity(clean, noise, timestep)
+            else:
+                raise UpscaleError("Unsupported training scheduler prediction type.")
+            extra = {} if pooled is None else {"added_cond_kwargs": {"text_embeds": pooled.to(device, dtype), "time_ids": times.to(device, dtype)}}
+            autocast = (torch.autocast(device_type="cuda", dtype=dtype) if str(device).startswith("cuda") and dtype != torch.float32
+                        else nullcontext())
+            with autocast:
+                prediction = unet(noisy, timestep, encoder_hidden_states=embed, **extra).sample
+                loss = torch.nn.functional.mse_loss(prediction.float(), target.float())
+            if not torch.isfinite(loss).item():
+                raise UpscaleError("Non-finite training loss. Try BF16/FP32 or a lower learning rate.")
+            scaler.scale(training_batch.mean_contribution(loss, batch_size)).backward()
+            batch_loss += loss.item()
+            del loss, prediction
+        cancel()
+        attempts += 1
         scaler.unscale_(optimizer)
         grad = torch.nn.utils.clip_grad_norm_(parameters, 1.0)
         if not scaled and not torch.isfinite(grad).item():
@@ -143,11 +146,11 @@ def optimize_lora(unet, scheduler, data, parameters, options, torch, device, dty
         if scaled and scaler.get_scale() < before:
             if attempts > options.steps * 2 + 32:
                 raise UpscaleError("Too many FP16 overflow retries; try BF16.")
-            progress(100 * step / options.steps, "FP16 gradient overflow; retrying with reduced loss scale")
+            progress(100 * step / options.steps, "FP16 gradient overflow; discarded accumulated batch; retrying with reduced loss scale")
             continue
         step += 1
         resume.commit(step, attempts=attempts, cancel=cancel)
-        progress(100 * step / options.steps, f"Training LoRA · {step}/{options.steps} optimizer steps · loss {loss.item():.5f}")
+        progress(100 * step / options.steps, f"Training LoRA · {step}/{options.steps} optimizer steps · batch {batch_size} · loss {batch_loss / batch_size:.5f}")
     return step
 
 

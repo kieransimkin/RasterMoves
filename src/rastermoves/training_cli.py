@@ -37,6 +37,8 @@ def add_arguments(commands):
     train.add_argument("--checkpoint", help="Relative local SD checkpoint in models/checkpoints.")
     train.add_argument("--mode", choices=["generate", "edit", "repaint"], default="generate")
     train.add_argument("--steps", type=int, default=600)
+    train.add_argument("--gradient-accumulation", "--effective-batch-size", type=int, default=1,
+                       help="Samples accumulated per optimizer update (1–64); physical batch is one.")
     train.add_argument("--rank", type=int, default=8)
     train.add_argument("--resolution", type=int)
     train.add_argument("--video-frames", type=int, help="Frames sampled from real clips (default 9); still images use one frame.")
@@ -64,6 +66,8 @@ def add_arguments(commands):
     cont.add_argument("name")
     cont.add_argument("run_id")
     cont.add_argument("--steps", type=int, required=True, help="Additional optimizer steps in the new run.")
+    cont.add_argument("--gradient-accumulation", "--effective-batch-size", type=int,
+                      help="Override the inherited effective batch size for the new stage (1–64).")
     cont.add_argument("--learning-rate", type=float, help="Override the parent learning rate for this stage.")
     cont.add_argument("--checkpoint-every", type=int, help="Override the parent recovery interval (0 disables recovery).")
     cont.add_argument("--preview-every", type=int, default=0, help="Validation preview interval for the new stage.")
@@ -123,6 +127,7 @@ def run_command(args):
     elif command == "continue":
         print(continue_dataset(args.name, args.run_id, cache, steps=args.steps,
                                learning_rate=args.learning_rate, checkpoint_every=args.checkpoint_every,
+                               gradient_accumulation=getattr(args, "gradient_accumulation", None),
                                preview_every=getattr(args, "preview_every", 0),
                                preview_prompt=getattr(args, "preview_prompt", None),
                                encoded_cache=getattr(args, "encoded_cache", "reuse"),
@@ -139,7 +144,8 @@ def run_command(args):
             ("checkpoint", "mode", "steps", "rank", "resolution", "learning_rate", "seed", "device", "precision")},
             video_frames=getattr(args, "video_frames", None),
             training_offload=getattr(args, "training_offload", "auto"),
-            checkpoint_every=getattr(args, "checkpoint_every", 25))
+            checkpoint_every=getattr(args, "checkpoint_every", 25),
+            gradient_accumulation=getattr(args, "gradient_accumulation", 1))
         print(train_dataset(args.name, options, cache, offline=args.offline, progress=_progress,
                             preview_every=getattr(args, "preview_every", 0),
                             preview_prompt=getattr(args, "preview_prompt", None),

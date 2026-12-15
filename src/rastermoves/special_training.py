@@ -257,41 +257,46 @@ def predict_flow(transformer, model, noisy, sigma, embeds, mask, torch):
 
 def optimize_special(transformer, data, parameters, options, torch, device, dtype, generator, progress, cancel):
     """Real rectified flow optimization on cached latents; rank=alpha PEFT weights."""
+    from . import training_batch
+    batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     order = list(range(len(data)))
     rng = random.Random(options.seed)
     resume = training_checkpoint.begin(transformer, optimizer, parameters, options, rng, order, generator,
         torch, device, dtype, "special-flow-v1", progress)
     for step in range(resume.step, options.steps):
-        cancel()
-        if step % len(order) == 0:
-            rng.shuffle(order)
-        clean, embeds, mask = data[order[step % len(order)]]
-        clean = clean.to(device=device, dtype=dtype)
-        embeds = [e.to(device=device, dtype=dtype) for e in embeds] if isinstance(embeds, list) else embeds.to(device=device, dtype=dtype)
-        mask = mask.to(device) if mask is not None else None
-        # Use FP32 times and interpolation; endpoints excluded. Uniform sigma
-        # is a valid flow objective and does not depend on an inference solver.
-        sigma = torch.rand((clean.shape[0],), generator=generator, device=device, dtype=torch.float32).clamp(0.001, 0.999)
-        noise = torch.randn(clean.shape, generator=generator, device=device, dtype=torch.float32)
-        scale = sigma.view(-1, 1, 1, 1)
-        noisy = ((1 - scale) * clean.float() + scale * noise).to(dtype)
-        target = noise - clean.float()
         optimizer.zero_grad(set_to_none=True)
-        with torch.autocast(device_type="cuda", dtype=dtype, enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
-            prediction = predict_flow(transformer, options.model, noisy, sigma, embeds, mask, torch)
-            if prediction.shape != target.shape:
-                raise UpscaleError("Unexpected special image training prediction shape.")
-            loss = torch.nn.functional.mse_loss(prediction.float(), target)
-        if not torch.isfinite(loss).item():
-            raise UpscaleError("Non-finite special image training loss; lower rank/resolution or learning rate.")
-        loss.backward()
+        batch_loss = 0.0
+        for sample in training_batch.samples(data, order, rng, step, batch_size, cancel):
+            clean, embeds, mask = sample
+            clean = clean.to(device=device, dtype=dtype)
+            embeds = [e.to(device=device, dtype=dtype) for e in embeds] if isinstance(embeds, list) else embeds.to(device=device, dtype=dtype)
+            mask = mask.to(device) if mask is not None else None
+            # Use FP32 times and interpolation; endpoints excluded. Uniform sigma
+            # is a valid flow objective and does not depend on an inference solver.
+            sigma = torch.rand((clean.shape[0],), generator=generator, device=device, dtype=torch.float32).clamp(0.001, 0.999)
+            noise = torch.randn(clean.shape, generator=generator, device=device, dtype=torch.float32)
+            scale = sigma.view(-1, 1, 1, 1)
+            noisy = ((1 - scale) * clean.float() + scale * noise).to(dtype)
+            target = noise - clean.float()
+
+            with torch.autocast(device_type="cuda", dtype=dtype, enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
+                prediction = predict_flow(transformer, options.model, noisy, sigma, embeds, mask, torch)
+                if prediction.shape != target.shape:
+                    raise UpscaleError("Unexpected special image training prediction shape.")
+                loss = torch.nn.functional.mse_loss(prediction.float(), target)
+            if not torch.isfinite(loss).item():
+                raise UpscaleError("Non-finite special image training loss; lower rank/resolution or learning rate.")
+            training_batch.mean_contribution(loss, batch_size).backward()
+            batch_loss += loss.item()
+            del loss, prediction
         grad = torch.nn.utils.clip_grad_norm_(parameters, 1.0)
         if not torch.isfinite(grad).item():
             raise UpscaleError("Non-finite special image training gradients.")
+        cancel()
         optimizer.step()
         resume.commit(step + 1, cancel=cancel)
-        progress(100 * (step + 1) / options.steps, f"Training LoRA · {step + 1}/{options.steps} · loss {loss.item():.5f}")
+        progress(100 * (step + 1) / options.steps, f"Training LoRA · {step + 1}/{options.steps} · batch {batch_size} · loss {batch_loss / batch_size:.5f}")
     return options.steps
 
 
@@ -315,37 +320,42 @@ def optimize_pixart(transformer, scheduler, data, parameters, options, torch, de
                     generator, progress, cancel):
     if scheduler.config.prediction_type != "epsilon":
         raise UpscaleError("PixArt requires an epsilon-prediction training scheduler.")
+    from . import training_batch
+    batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     order = list(range(len(data)))
     rng = random.Random(options.seed)
     resume = training_checkpoint.begin(transformer, optimizer, parameters, options, rng, order, generator,
         torch, device, dtype, "pixart-epsilon-v1", progress)
     for step in range(resume.step, options.steps):
-        cancel()
-        if step % len(order) == 0:
-            rng.shuffle(order)
-        clean, embeds, mask = data[order[step % len(order)]]
-        clean = clean.to(device=device, dtype=torch.float32)
-        embeds = embeds.to(device=device, dtype=dtype)
-        mask = mask.to(device)
-        timesteps = torch.randint(0, scheduler.config.num_train_timesteps, (clean.shape[0],),
-            generator=generator, device=device, dtype=torch.long)
-        noise = torch.randn(clean.shape, generator=generator, device=device, dtype=torch.float32)
-        noisy = scheduler.add_noise(clean, noise, timesteps).to(dtype)
         optimizer.zero_grad(set_to_none=True)
-        with torch.autocast(device_type="cuda", dtype=dtype,
-                            enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
-            prediction = predict_pixart(transformer, noisy, timesteps, embeds, mask)
-            loss = torch.nn.functional.mse_loss(prediction.float(), noise)
-        if not torch.isfinite(loss).item():
-            raise UpscaleError("Non-finite PixArt epsilon loss.")
-        loss.backward()
+        batch_loss = 0.0
+        for sample in training_batch.samples(data, order, rng, step, batch_size, cancel):
+            clean, embeds, mask = sample
+            clean = clean.to(device=device, dtype=torch.float32)
+            embeds = embeds.to(device=device, dtype=dtype)
+            mask = mask.to(device)
+            timesteps = torch.randint(0, scheduler.config.num_train_timesteps, (clean.shape[0],),
+                generator=generator, device=device, dtype=torch.long)
+            noise = torch.randn(clean.shape, generator=generator, device=device, dtype=torch.float32)
+            noisy = scheduler.add_noise(clean, noise, timesteps).to(dtype)
+
+            with torch.autocast(device_type="cuda", dtype=dtype,
+                                enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
+                prediction = predict_pixart(transformer, noisy, timesteps, embeds, mask)
+                loss = torch.nn.functional.mse_loss(prediction.float(), noise)
+            if not torch.isfinite(loss).item():
+                raise UpscaleError("Non-finite PixArt epsilon loss.")
+            training_batch.mean_contribution(loss, batch_size).backward()
+            batch_loss += loss.item()
+            del loss, prediction
         grad = torch.nn.utils.clip_grad_norm_(parameters, 1.0)
         if not torch.isfinite(grad).item():
             raise UpscaleError("Non-finite PixArt LoRA gradients.")
+        cancel()
         optimizer.step()
         resume.commit(step + 1, cancel=cancel)
-        progress(100 * (step + 1) / options.steps, f"Training PixArt LoRA · {step + 1}/{options.steps} · loss {loss.item():.5f}")
+        progress(100 * (step + 1) / options.steps, f"Training PixArt LoRA · {step + 1}/{options.steps} · batch {batch_size} · loss {batch_loss / batch_size:.5f}")
     return options.steps
 
 

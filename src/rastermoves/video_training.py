@@ -250,53 +250,58 @@ def flow_pair(clean, noise, sigma):
 
 def optimize_video(denoiser, data, parameters, options, torch, device, dtype, generator, progress, cancel,
                    *, scheduler=None, rope=None):
+    from . import training_batch
+    batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     rng = random.Random(options.seed)
     order = list(range(len(data)))
     resume = training_checkpoint.begin(denoiser, optimizer, parameters, options, rng, order, generator,
         torch, device, dtype, "video-v1", progress)
     for step in range(resume.step, options.steps):
-        cancel()
-        if step % len(data) == 0:
-            rng.shuffle(order)
-        clean, embed, mask, shape = data[order[step % len(data)]]
-        clean, embed = clean.to(device, dtype), embed.to(device, dtype)
-        noise = torch.randn(clean.shape, device=device, dtype=dtype, generator=generator)
-        if options.model == LIGHTNING:
-            t = torch.randint(0, scheduler.config.num_train_timesteps, (clean.shape[0],), device=device, generator=generator)
-            noisy = scheduler.add_noise(clean, noise, t)
-            prediction_type = scheduler.config.prediction_type
-            if prediction_type == "epsilon":
-                target = noise
-            elif prediction_type == "v_prediction":
-                target = scheduler.get_velocity(clean, noise, t)
+        optimizer.zero_grad(set_to_none=True)
+        batch_loss = 0.0
+        for sample in training_batch.samples(data, order, rng, step, batch_size, cancel):
+            clean, embed, mask, shape = sample
+            clean, embed = clean.to(device, dtype), embed.to(device, dtype)
+            noise = torch.randn(clean.shape, device=device, dtype=dtype, generator=generator)
+            if options.model == LIGHTNING:
+                t = torch.randint(0, scheduler.config.num_train_timesteps, (clean.shape[0],), device=device, generator=generator)
+                noisy = scheduler.add_noise(clean, noise, t)
+                prediction_type = scheduler.config.prediction_type
+                if prediction_type == "epsilon":
+                    target = noise
+                elif prediction_type == "v_prediction":
+                    target = scheduler.get_velocity(clean, noise, t)
+                else:
+                    raise UpscaleError("Unsupported AnimateDiff training prediction type.")
+
+                prediction = denoiser(noisy, t, encoder_hidden_states=embed.repeat_interleave(shape[0], dim=0),
+                                      return_dict=False)[0]
             else:
-                raise UpscaleError("Unsupported AnimateDiff training prediction type.")
-            optimizer.zero_grad(set_to_none=True)
-            prediction = denoiser(noisy, t, encoder_hidden_states=embed.repeat_interleave(shape[0], dim=0),
-                                  return_dict=False)[0]
-        else:
-            # Continuous uniform time in the model's 0..1000 time convention.
-            sigma = torch.rand((clean.shape[0],), device=device, generator=generator, dtype=torch.float32)
-            noisy, target = flow_pair(clean, noise, sigma.to(dtype))
-            t = sigma * 1000
-            extra = {} if options.model == WAN else {"encoder_attention_mask": mask.to(device),
-                "num_frames": shape[0], "height": shape[1], "width": shape[2], "rope_interpolation_scale": rope}
-            optimizer.zero_grad(set_to_none=True)
-            prediction = denoiser(hidden_states=noisy, timestep=t, encoder_hidden_states=embed,
-                                  return_dict=False, **extra)[0]
-        if prediction.shape != target.shape:
-            raise UpscaleError("Video denoiser output shape does not match the training target.")
-        loss = torch.nn.functional.mse_loss(prediction.float(), target.float())
-        if not torch.isfinite(loss).item():
-            raise UpscaleError("Non-finite video training loss; reduce learning rate.")
-        loss.backward()
+                # Continuous uniform time in the model's 0..1000 time convention.
+                sigma = torch.rand((clean.shape[0],), device=device, generator=generator, dtype=torch.float32)
+                noisy, target = flow_pair(clean, noise, sigma.to(dtype))
+                t = sigma * 1000
+                extra = {} if options.model == WAN else {"encoder_attention_mask": mask.to(device),
+                    "num_frames": shape[0], "height": shape[1], "width": shape[2], "rope_interpolation_scale": rope}
+
+                prediction = denoiser(hidden_states=noisy, timestep=t, encoder_hidden_states=embed,
+                                      return_dict=False, **extra)[0]
+            if prediction.shape != target.shape:
+                raise UpscaleError("Video denoiser output shape does not match the training target.")
+            loss = torch.nn.functional.mse_loss(prediction.float(), target.float())
+            if not torch.isfinite(loss).item():
+                raise UpscaleError("Non-finite video training loss; reduce learning rate.")
+            training_batch.mean_contribution(loss, batch_size).backward()
+            batch_loss += loss.item()
+            del loss, prediction
         grad = torch.nn.utils.clip_grad_norm_(parameters, 1.0)
         if not torch.isfinite(grad).item():
             raise UpscaleError("Non-finite video LoRA gradients.")
+        cancel()
         optimizer.step()
         resume.commit(step + 1, cancel=cancel)
-        progress(100 * (step + 1) / options.steps, f"Video LoRA · {step + 1}/{options.steps} optimizer steps · loss {loss.item():.5f}")
+        progress(100 * (step + 1) / options.steps, f"Video LoRA · {step + 1}/{options.steps} optimizer steps · batch {batch_size} · loss {batch_loss / batch_size:.5f}")
     return options.steps
 
 

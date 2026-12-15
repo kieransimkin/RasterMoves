@@ -107,6 +107,8 @@ def optimize_turbo(transformer, wrappers, data, parameters, options, transitions
                    device, dtype, generator, progress, cancel):
     if not data or not parameters or not wrappers or not transitions:
         raise UpscaleError("Z-Image Turbo needs cached images, trainable adapters and an inference schedule.")
+    from . import training_batch
+    batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     rng = random.Random(options.seed)
     order = list(range(len(data)))
@@ -118,35 +120,41 @@ def optimize_turbo(transformer, wrappers, data, parameters, options, transitions
     resume = training_checkpoint.begin(transformer, optimizer, parameters, options, rng, order, generator,
         torch, device, dtype, "turbo-anchor-v1", progress)
     for step in range(resume.step, options.steps):
-        cancel()
-        if step % len(order) == 0:
-            rng.shuffle(order)
-        clean, embeds, mask = data[order[step % len(order)]]
-        if mask is not None or not isinstance(embeds, list) or len(embeds) != clean.shape[0]:
-            raise UpscaleError("Z-Image Turbo requires its list-shaped caption embeddings.")
-        clean = clean.to(device=device, dtype=torch.float32)
-        embeds = [e.to(device=device, dtype=dtype) for e in embeds]
-        selected = pairs[torch.randint(len(pairs), (clean.shape[0],), generator=generator, device=device)]
-        sigma = selected[:, 0]
-        delta = sigma - selected[:, 1]
-        scale = sigma.reshape(-1, 1, 1, 1)
-        noise = torch.randn(clean.shape, generator=generator, device=device, dtype=torch.float32)
-        noisy = ((1 - scale) * clean + scale * noise).to(dtype)
         optimizer.zero_grad(set_to_none=True)
-        with torch.no_grad(), torch.autocast(device_type="cuda", dtype=dtype,
-                enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
-            with suspend_adapters(wrappers):
-                base = predict_velocity(transformer, noisy, sigma, embeds, torch).float()
-        cancel()
-        # Never suspend or alter residuals during backward/checkpoint replay.
-        with torch.autocast(device_type="cuda", dtype=dtype,
-                enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
-            prediction = predict_velocity(transformer, noisy, sigma, embeds, torch)
-            fit, anchor = update_losses(prediction, base, clean, noise, delta, mean_delta_squared, torch)
-            loss = fit + BASE_ANCHOR_WEIGHT * anchor
-        if not torch.isfinite(loss).item():
-            raise UpscaleError("Non-finite Z-Image Turbo loss; reduce learning rate or resolution.")
-        loss.backward()
+        batch_loss = 0.0
+        batch_fit = 0.0
+        batch_anchor = 0.0
+        for sample in training_batch.samples(data, order, rng, step, batch_size, cancel):
+            clean, embeds, mask = sample
+            if mask is not None or not isinstance(embeds, list) or len(embeds) != clean.shape[0]:
+                raise UpscaleError("Z-Image Turbo requires its list-shaped caption embeddings.")
+            clean = clean.to(device=device, dtype=torch.float32)
+            embeds = [e.to(device=device, dtype=dtype) for e in embeds]
+            selected = pairs[torch.randint(len(pairs), (clean.shape[0],), generator=generator, device=device)]
+            sigma = selected[:, 0]
+            delta = sigma - selected[:, 1]
+            scale = sigma.reshape(-1, 1, 1, 1)
+            noise = torch.randn(clean.shape, generator=generator, device=device, dtype=torch.float32)
+            noisy = ((1 - scale) * clean + scale * noise).to(dtype)
+
+            with torch.no_grad(), torch.autocast(device_type="cuda", dtype=dtype,
+                    enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
+                with suspend_adapters(wrappers):
+                    base = predict_velocity(transformer, noisy, sigma, embeds, torch).float()
+            cancel()
+            # Never suspend or alter residuals during backward/checkpoint replay.
+            with torch.autocast(device_type="cuda", dtype=dtype,
+                    enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
+                prediction = predict_velocity(transformer, noisy, sigma, embeds, torch)
+                fit, anchor = update_losses(prediction, base, clean, noise, delta, mean_delta_squared, torch)
+                loss = fit + BASE_ANCHOR_WEIGHT * anchor
+            if not torch.isfinite(loss).item():
+                raise UpscaleError("Non-finite Z-Image Turbo loss; reduce learning rate or resolution.")
+            training_batch.mean_contribution(loss, batch_size).backward()
+            batch_loss += loss.item()
+            batch_fit += fit.item()
+            batch_anchor += anchor.item()
+            del loss, fit, anchor, prediction, base
         grad = torch.nn.utils.clip_grad_norm_(parameters, 1.0)
         if not torch.isfinite(grad).item():
             raise UpscaleError("Non-finite Z-Image Turbo adapter gradients.")
@@ -154,8 +162,8 @@ def optimize_turbo(transformer, wrappers, data, parameters, options, transitions
         optimizer.step()
         resume.commit(step + 1, cancel=cancel)
         progress(100 * (step + 1) / options.steps,
-                 f"Training Z-Image Turbo LoRA · {step + 1}/{options.steps} · loss {loss.item():.5f} "
-                 f"(velocity {fit.item():.5f}, Euler anchor {anchor.item():.5f})")
+                 f"Training Z-Image Turbo LoRA · {step + 1}/{options.steps} · batch {batch_size} · loss {batch_loss / batch_size:.5f} "
+                 f"(velocity {batch_fit / batch_size:.5f}, Euler anchor {batch_anchor / batch_size:.5f})")
     return options.steps
 
 
