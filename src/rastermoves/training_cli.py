@@ -48,6 +48,9 @@ def add_arguments(commands):
                        help="Frozen-weight training placement for SANA/Z-Image/PixArt/FLUX GGUF and video models (default: auto).")
     train.add_argument("--checkpoint-every", type=int, default=25,
                        help="Save recovery state every N successful optimizer steps (0 disables recovery).")
+    train.add_argument("--preview-every", type=int, default=0,
+                       help="Generate fixed-seed validation samples every N steps and at completion (0 disables).")
+    train.add_argument("--preview-prompt", help="Fixed validation prompt; defaults to the first caption with trigger.")
     train.add_argument("--offline", action="store_true")
     runs = sub.add_parser("runs", help="List training runs and recoverable optimizer checkpoints.")
     runs.add_argument("name")
@@ -61,6 +64,8 @@ def add_arguments(commands):
     cont.add_argument("--steps", type=int, required=True, help="Additional optimizer steps in the new run.")
     cont.add_argument("--learning-rate", type=float, help="Override the parent learning rate for this stage.")
     cont.add_argument("--checkpoint-every", type=int, help="Override the parent recovery interval (0 disables recovery).")
+    cont.add_argument("--preview-every", type=int, default=0, help="Validation preview interval for the new stage.")
+    cont.add_argument("--preview-prompt", help="Fixed validation prompt for the new stage.")
     cont.add_argument("--offline", action="store_true")
 
 
@@ -101,6 +106,8 @@ def run_command(args):
     elif command == "continue":
         print(continue_dataset(args.name, args.run_id, cache, steps=args.steps,
                                learning_rate=args.learning_rate, checkpoint_every=args.checkpoint_every,
+                               preview_every=getattr(args, "preview_every", 0),
+                               preview_prompt=getattr(args, "preview_prompt", None),
                                offline=args.offline, progress=_progress))
     elif command == "run":
         model = args.model
@@ -115,7 +122,9 @@ def run_command(args):
             video_frames=getattr(args, "video_frames", None),
             training_offload=getattr(args, "training_offload", "auto"),
             checkpoint_every=getattr(args, "checkpoint_every", 25))
-        print(train_dataset(args.name, options, cache, offline=args.offline, progress=_progress))
+        print(train_dataset(args.name, options, cache, offline=args.offline, progress=_progress,
+                            preview_every=getattr(args, "preview_every", 0),
+                            preview_prompt=getattr(args, "preview_prompt", None)))
     return 0
 
 

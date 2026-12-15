@@ -265,6 +265,12 @@ completed adapter…** to refine an already published LoRA in a new run, includi
 new or recaptioned dataset material. This inherits the learned matrices, not
 its discarded optimizer state; the parent remains immutable and the exact base,
 model and rank must match. New runs record their parent and cumulative steps.
+Opt in to fixed-seed training previews with `--preview-every 100` and an optional
+`--preview-prompt "my subject in a garden"`, or set the Training dialog fields.
+PNG/short MP4 samples and receipts are saved under each run’s `previews/` and
+labelled thumbnails are published through VibeFlow. The trainer pauses at a
+saved optimizer boundary, releases its GPU memory and restores after preview
+inference; this costs model reload time but never publishes unfinished LoRAs.
 See [training workflows](docs/TRAINING.md) for commands, hardware guidance and
 supported model families. Training files are ignored by Git.
 

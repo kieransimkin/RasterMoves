@@ -315,6 +315,12 @@ def _adapter_record(name, cache_dir=None):
     parts = name[len(TRAINING_PREFIX):].split("/")
     if len(parts) != 2 or not _RUN.fullmatch(parts[1]):
         raise UpscaleError("Invalid training adapter reference.")
+    # Private previews use an unlisted, context-local reference. Normal
+    # inference and dataset discovery still require a completed run on disk.
+    from .training_preview import private_record
+    private = private_record(name, cache_dir)
+    if private is not None:
+        return private
     folder = dataset_dir(parts[0], cache_dir)
     run = _plain(folder / "runs" / parts[1])
     manifest = _read_json(run / "run.json")
@@ -475,7 +481,7 @@ def resume_dataset(name, run_id, cache_dir=None, *, offline=False, progress=None
 
 
 def continue_dataset(name, run_id, cache_dir=None, *, steps, learning_rate=None, checkpoint_every=None,
-                     offline=False, progress=None, cancelled=None):
+                     offline=False, progress=None, cancelled=None, preview_every=0, preview_prompt=None):
     """Start a new stage from a completed adapter, using the current dataset.
 
     The original optimizer is not retained after completion. Only the trained
@@ -484,19 +490,20 @@ def continue_dataset(name, run_id, cache_dir=None, *, steps, learning_rate=None,
     """
     return train_dataset(name, None, cache_dir, offline=offline, progress=progress,
                          cancelled=cancelled, parent_run=run_id, additional_steps=steps,
-                         learning_rate=learning_rate, checkpoint_every=checkpoint_every)
+                         learning_rate=learning_rate, checkpoint_every=checkpoint_every,
+                         preview_every=preview_every, preview_prompt=preview_prompt)
 
 
 def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None, cancelled=None,
                   resume_run=None, parent_run=None, additional_steps=None, learning_rate=None,
-                  checkpoint_every=None):
+                  checkpoint_every=None, preview_every=0, preview_prompt=None):
     """Create, resume or warm-start a run; publish only after successful checks."""
     from .training_backend import train_sd_lora
     from .flux_training import train_flux_lora
     from .video_training import train_video_lora
     from .special_training import train_special_lora
     from .lora import inspect_lora
-    from . import training_checkpoint, training_continuation
+    from . import training_checkpoint, training_continuation, training_preview
     folder = dataset_dir(name, cache_dir)
 
     def cancel():
@@ -511,7 +518,7 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             raise UpscaleError("Choose either resume or continuation; continuation settings need a completed parent.")
         warm_start = lineage = parent_target = None
         if resumed:
-            if options is not None:
+            if options is not None or preview_every != 0 or preview_prompt is not None:
                 raise UpscaleError("Resume uses the original run settings; overrides are not allowed.")
             if not isinstance(resume_run, str) or not _RUN.fullmatch(resume_run):
                 raise UpscaleError("Choose an exact training run ID (32 lowercase hexadecimal characters).")
@@ -557,6 +564,12 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             options.validate()
         is_video = options.model in VIDEO_MODELS
         items = require_captioned(folder, include_video=is_video)
+        route = training_route(options.model, options.mode)
+        if resumed:
+            preview = training_preview.validate(manifest.get("preview"), options, items, route)
+        else:
+            trigger = _read_json(folder / "dataset.json")["trigger"]
+            preview = training_preview.configure(options, items, trigger, route, preview_every, preview_prompt)
         if not resumed:
             run_id = uuid.uuid4().hex
             run = folder / "runs" / run_id
@@ -565,6 +578,8 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
                         "started_at": _now(), "options": asdict(options)}
             if continuing:
                 manifest["continuation"] = lineage
+            if preview is not None:
+                manifest["preview"] = preview
             atomic_json(run / "run.json", manifest)
         started = not resumed
         partial = _plain(run / "adapter.partial.safetensors")
@@ -601,11 +616,39 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             atomic_json(run / "captions.json", [{"image": s.path.name, "caption": s.caption} for s in items])
             trainer = (train_special_lora if options.model in SPECIAL_TRAINABLE else
                        train_video_lora if is_video else train_flux_lora if options.model in FLUX_MODELS else train_sd_lora)
-            with training_checkpoint.scope(run, training_checkpoint.binding(manifest),
-                                           options.checkpoint_every, resumed=resumed, warm_start=warm_start):
-                warm_start = None  # Scope owns the source tensors until initialization.
-                inventory = trainer(options, items, partial, trigger=trigger, cache_dir=cache_dir,
-                                    offline=offline, progress=report, cancel=cancel)
+            # A preview is an opt-in checkpoint boundary. Unwind the trainer,
+            # generate using the private snapshot, then restore the exact same
+            # run. On a crash during a preview, retry it before resuming.
+            restoring = resumed
+            if restoring and preview is not None:
+                step = training_checkpoint.peek(run / training_checkpoint.STATE,
+                                                training_checkpoint.binding(manifest))["step"]
+                training_preview.render_if_due(folder, run, manifest, options, items, step,
+                                               cache_dir, report, cancel)
+            while True:
+                pause_at = None
+                try:
+                    with training_preview.scope(preview), training_checkpoint.scope(
+                            run, training_checkpoint.binding(manifest), options.checkpoint_every,
+                            resumed=restoring, warm_start=warm_start):
+                        warm_start = None  # Scope owns the source tensors until initialization.
+                        inventory = trainer(options, items, partial, trigger=trigger, cache_dir=cache_dir,
+                                            offline=offline, progress=report, cancel=cancel)
+                except training_preview.PreviewBoundary as boundary:
+                    if preview is None or not training_preview.due(preview, boundary.step, options.steps):
+                        raise
+                    pause_at = boundary.step
+                # Do not keep the exception/traceback alive while rendering:
+                # it holds the denoiser, optimizer and all their CUDA tensors.
+                if pause_at is None:
+                    break
+                training_preview.render_if_due(folder, run, manifest, options, items, pause_at,
+                                               cache_dir, report, cancel)
+                restoring = True
+            cancel()
+            if preview is not None:
+                training_preview.render_if_due(folder, run, manifest, options, items, options.steps,
+                                               cache_dir, report, cancel)
             cancel()
             report(None, "Validating trained adapter and dataset identity")
             if (dataset_stamp(folder, include_video=is_video) != stamp or dataset_stamp(folder, full=True, cancel=cancel, include_video=is_video) != fingerprint

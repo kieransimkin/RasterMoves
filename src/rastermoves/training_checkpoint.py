@@ -35,6 +35,8 @@ def binding(manifest):
     identity = {key: manifest[key] for key in ("dataset", "run_id", "dataset_sha256", "target", "options")}
     if "continuation" in manifest:
         identity["continuation"] = manifest["continuation"]
+    if "preview" in manifest:
+        identity["preview"] = manifest["preview"]
     return hashlib.sha256(_json(identity).encode()).hexdigest()
 
 
@@ -345,8 +347,13 @@ class _Recovery:
         except (DownloadCancelled, KeyboardInterrupt):
             self.save(step, attempts)
             raise
-        if step == 1 or step == self.options.steps or step % self.active.every == 0:
+        from . import training_preview
+        pause = training_preview.pause_due(step, self.options.steps)
+        if pause or step == 1 or step == self.options.steps or step % self.active.every == 0:
             self.save(step, attempts)
+        if pause:
+            # Unwind the trainer before allocating an inference pipeline.
+            raise training_preview.PreviewBoundary(step)
 
 
 def begin(model, optimizer, parameters, options, rng, order, generator, torch, device, dtype,

@@ -46,6 +46,8 @@ class TrainingDialog:
         self.precision = tk.StringVar(self.window, "auto")
         self.training_offload = tk.StringVar(self.window, "auto")
         self.checkpoint_every = tk.StringVar(self.window, "25")
+        self.preview_every = tk.StringVar(self.window, "0")
+        self.preview_prompt = tk.StringVar(self.window, "")
         self.events = queue.Queue()
         self.stop = threading.Event()
         self.worker = None
@@ -176,7 +178,16 @@ class TrainingDialog:
         steps = simpledialog.askinteger("Additional training", "Number of additional optimizer steps (original settings otherwise inherited):",
                                         parent=self.window, initialvalue=200, minvalue=1, maxvalue=100000)
         if steps is not None:
-            self.start(parent_run=run_id, additional_steps=steps)
+            every = simpledialog.askinteger("Training previews", "Generate a fixed-seed validation sample every N steps (0 = off):",
+                                            parent=self.window, initialvalue=0, minvalue=0, maxvalue=100000)
+            if every is None:
+                return
+            prompt = None
+            if every:
+                prompt = simpledialog.askstring("Preview prompt", "Fixed validation prompt (blank = first caption):", parent=self.window)
+                if prompt is None:
+                    return
+            self.start(parent_run=run_id, additional_steps=steps, preview_every=every, preview_prompt=prompt)
 
     def new_dataset(self):
         self.save_current()
@@ -291,7 +302,9 @@ class TrainingDialog:
                                     ("Seed", self.seed, None), ("CUDA device", self.device, None),
                                     ("Precision", self.precision, ("auto", "bf16", "fp16", "fp32")),
                                     ("Training weight offload", self.training_offload, ("auto", "none", "linear")),
-                                    ("Recovery interval (0 = off)", self.checkpoint_every, None)]:
+                                    ("Recovery interval (0 = off)", self.checkpoint_every, None),
+                                    ("Preview interval (0 = off)", self.preview_every, None),
+                                    ("Fixed preview prompt (optional)", self.preview_prompt, None)]:
             widget = (ttk.Entry(fields, textvariable=var) if choices is None else
                       ttk.Combobox(fields, textvariable=var, values=choices, state="readonly"))
             if label == "Precision":
@@ -369,9 +382,12 @@ class TrainingDialog:
         if not self.busy:
             self.show_dataset()
 
-    def start(self, resume_run=None, parent_run=None, additional_steps=None):
+    def start(self, resume_run=None, parent_run=None, additional_steps=None, preview_every=0, preview_prompt=None):
         options = self.options() if resume_run is None and parent_run is None else None
         name, offline = self.dataset.get(), self.offline.get()
+        if options is not None:
+            preview_every = int(self.preview_every.get())
+            preview_prompt = self.preview_prompt.get().strip() or None
         if options is not None:
             require_captioned(dataset_dir(name, self.cache), include_video=options.model in VIDEO_MODELS)
         self.replace_body("Training — learned weights will stay in the dataset", "running")
@@ -391,11 +407,13 @@ class TrainingDialog:
                 kwargs = dict(offline=offline, progress=lambda pct, text: self.events.put(("progress", pct, text)),
                               cancelled=self.stop.is_set)
                 if parent_run is not None:
-                    ref = continue_dataset(name, parent_run, self.cache, steps=additional_steps, **kwargs)
+                    ref = continue_dataset(name, parent_run, self.cache, steps=additional_steps,
+                                           preview_every=preview_every, preview_prompt=preview_prompt, **kwargs)
                 elif resume_run is not None:
                     ref = resume_dataset(name, resume_run, self.cache, **kwargs)
                 else:
-                    ref = train_dataset(name, options, self.cache, **kwargs)
+                    ref = train_dataset(name, options, self.cache, preview_every=preview_every,
+                                        preview_prompt=preview_prompt, **kwargs)
                 self.events.put(("success", ref))
             except DownloadCancelled as exc:
                 self.events.put(("cancelled", str(exc)))

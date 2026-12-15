@@ -278,6 +278,59 @@ checkpoint. Large datasets can consume significant host RAM and disk space
 for the encoded cache and atomic replacement. A corrupt checkpoint fails
 closed; it is not automatically interpreted as an inference adapter.
 
+## Periodic training previews
+
+Previews are opt-in on new and continued runs for every supported trainer.
+Choose an interval and a fixed prompt (prefer a held-out scene that uses the
+activation phrase). With a blank prompt the first dataset caption and trigger
+are used, which is a training-example preview, not an independent validation set.
+
+```sh
+rastermoves training run portraits -m flux2-klein-base-4b-q5-k-s --steps 600 --resolution 256 --rank 4 --training-offload linear --preview-every 100 --preview-prompt "myportrait walking through a garden"
+rastermoves training continue portraits RUN_ID --steps 200 --preview-every 50 --preview-prompt "myportrait walking through a garden"
+```
+
+The desktop Training dialog has **Preview interval (0 = off)** and **Fixed
+preview prompt (optional)**. The continued-training dialog also offers previews.
+A resumed run retains its saved preview settings. Recovery must be enabled
+(`--checkpoint-every` greater than zero). Previews run at positive multiples of
+the requested interval and at the final optimizer step, including a final step
+that is not a multiple. The fixed seed is the run seed; the size is 256x256;
+video previews are nine frames. The catalogued inference step/guidance defaults
+are retained, including distilled models. Generate-compatible models use text
+conditioning; Kontext uses the first fixed dataset image as reference, and SD
+inpainting uses that image with a fixed central mask. Images and masks used for
+these conditional previews are retained next to the sample.
+
+There is never a second denoiser intentionally resident on CUDA alongside the
+trainer. A preview forces an atomic private optimizer checkpoint, unwinds the
+training stack and uses the normal verified inference loaders in a context-local
+scope with a temporary adapter containing only the checkpoint's learned A/B
+weights. The private reference is not in the dataset's completed-run inventory
+and cannot be resolved by ordinary callers. The snapshot is deleted after the
+preview. The next segment restores the same optimizer, sample order, encoded
+cache and random-number states. Inference uses local cached models only; FLUX
+uses group offload and other image recipes use sequential offload. This incurs
+model reload/transfer overhead, and actual peak VRAM and latency still require
+qualification on the target GPU. Prefer a large preview interval on 8 GB and
+explicit training placement if auto selection changes as memory availability
+changes. No extra training step or optimizer update is made for a preview.
+
+Each `training/NAME/runs/RUN_ID/previews/step-000100/` contains a committed
+`preview.json`, a `sample.png` or `sample.mp4` and its inference report (video
+also has `poster.png`). Receipts record step, cumulative step, model identity,
+fixed prompt/seed, adapter digest and sample digest. The temporary preview
+adapter reference in an inference report is intentionally not a published
+adapter. Historical outputs remain available, but the discarded intermediate
+weights are not recoverable after completion. A `training-preview` bitmap
+notification includes run ID, model and optimizer step through the `moves`
+service (VibeFlow); normal video frame notifications are also emitted. No
+external upload is performed. Inference failure records a failed preview and
+continues training; cancellation preserves the recovery checkpoint. On resume,
+a missing preview at the saved boundary is attempted again, but an already
+committed receipt is not overwritten or generated twice. No numerical quality
+score or automated overfitting decision is implied by these visual samples.
+
 ## Continue training a completed adapter
 
 Use this workflow to refine a finished LoRA, including after adding or
