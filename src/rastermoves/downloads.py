@@ -22,11 +22,18 @@ from .tracing import current_trace, traced
 log = logging.getLogger(__name__)
 
 
-def sha256_file(path: Path) -> str:
+def sha256_file(path: Path, *, progress=None) -> str:
     h = hashlib.sha256()
+    total = path.stat().st_size if progress is not None else None
+    done = 0
+    if progress is not None:
+        progress(done, total)
     with path.open("rb") as f:
         for block in iter(lambda: f.read(1024 * 1024), b""):
             h.update(block)
+            if progress is not None:
+                done += len(block)
+                progress(done, total)
     return h.hexdigest()
 
 

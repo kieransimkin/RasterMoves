@@ -156,3 +156,115 @@ def test_all_six_workflow_classes_and_base_reuse():
         options = d.DiffusionOptions(mode="repaint", model=family, prompt="test")
         assert d.model_component(options) != d.BUILTINS[family + "-tile"].base
         assert len(d.model_component(options).revision) == 40
+
+
+def test_cached_and_transferred_files_report_real_progress(tmp_path, monkeypatch):
+    import huggingface_hub as hub
+    import hashlib
+    options = d.DiffusionOptions(prompt="test")
+    names = ["model_index.json", "unet/config.json", "unet/model.safetensors"]
+    root = tmp_path / "snapshot"
+    for name in names:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture")
+    monkeypatch.setattr(d, "_files", lambda *args: names)
+    monkeypatch.setattr(d, "_validate_config", lambda *args: None)
+    monkeypatch.setattr(hub, "try_to_load_from_cache", lambda repo, name, **kw:
+                        str(root / name) if name == names[0] else None)
+    fetched = []
+
+    def download(repo, name, *, tqdm_class=None, **kw):
+        fetched.append(name)
+        assert kw["revision"] == d.model_component(options).revision
+        assert not kw["local_files_only"]
+        assert tqdm_class is not None
+        # Test real tqdm counting, including resumed bytes and provider-disabled bars.
+        with tqdm_class(total=4 * 1024**2, initial=1024**2, disable=True) as bar:
+            bar.update(3 * 1024**2)
+        return str(root / name)
+
+    monkeypatch.setattr(hub, "hf_hub_download", download)
+    events = []
+    found, inventory = d.download_pipeline(options, cache_dir=tmp_path / "cache",
+                                           progress=lambda pct, text: events.append((pct, text)))
+    assert found == root
+    assert fetched == names[1:]
+    assert inventory["files"][0]["sha256"] == hashlib.sha256(b"fixture").hexdigest()
+    assert any(pct is None and "Cached file" in text for pct, text in events)
+    assert any(pct == 25 and "Downloading" in text for pct, text in events)
+    assert any(pct == 100 and "4.0 / 4.0 MiB" in text for pct, text in events)
+    assert any(pct == 100 and "Verifying SHA-256" in text for pct, text in events)
+    assert events[-1][0] == 100 and "3/3" in events[-1][1]
+
+
+def test_older_hub_and_offline_progress_do_not_invent_transfer_percent(tmp_path, monkeypatch):
+    import huggingface_hub as hub
+    options = d.DiffusionOptions(prompt="test")
+    names = ["model_index.json", "unet/config.json"]
+    for name in names:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture")
+    monkeypatch.setattr(d, "_files", lambda *args: names)
+    monkeypatch.setattr(d, "_validate_config", lambda *args: None)
+    monkeypatch.setattr(hub, "try_to_load_from_cache", lambda *args, **kw: None)
+    offline_flags = []
+
+    def old_download(repo, name, *, local_files_only, revision, cache_dir):
+        offline_flags.append(local_files_only)
+        return str(tmp_path / name)
+
+    monkeypatch.setattr(hub, "hf_hub_download", old_download)
+    events = []
+    progress = lambda pct, text: events.append((pct, text))
+    d.download_pipeline(options, cache_dir=tmp_path / "cache", progress=progress)
+    assert any(pct is None and "byte progress unavailable" in text for pct, text in events)
+    assert not any("Downloading" in text for _, text in events)
+    events.clear()
+    d.download_pipeline(options, cache_dir=tmp_path / "cache", progress=progress, offline=True)
+    assert offline_flags == [False, False, True, True]
+    assert any("offline file" in text for _, text in events)
+    assert not any("contacting Hub" in text for _, text in events)
+
+
+def test_checksum_callback_is_accurate_and_cancellable(tmp_path):
+    import hashlib
+    path = tmp_path / "big.bin"
+    payload = b"x" * (2 * 1024**2 + 11)
+    path.write_bytes(payload)
+    values = []
+    assert d.sha256_file(path, progress=lambda done, total: values.append((done, total))) == hashlib.sha256(payload).hexdigest()
+    assert values[0] == (0, len(payload))
+    assert values[-1] == (len(payload), len(payload))
+    assert len(values) == 4
+
+    def stop(done, total):
+        if done:
+            raise DownloadCancelled("stopped")
+
+    with pytest.raises(DownloadCancelled):
+        d.sha256_file(path, progress=stop)
+
+
+def test_denoising_progress_uses_actual_loop_length(tmp_path, pipeline, monkeypatch):
+    source = tmp_path / "source.png"
+    Image.new("RGB", (64, 64)).save(source)
+
+    def call(self, **kw):
+        self.num_timesteps = 3  # actual schedule length, not the requested 30
+        for i in range(self.num_timesteps):
+            kw["callback_on_step_end"](self, i, i, {})
+        return SimpleNamespace(images=[Image.new("RGB", kw["image"].size, "blue")])
+
+    monkeypatch.setattr(FakePipeline, "__call__", call)
+    events = []
+    options = d.DiffusionOptions(mode="edit", prompt="blue", steps=30, strength=0.1)
+    d.run_diffusion(options, tmp_path / "out.png", source=source,
+                    progress=lambda pct, text: events.append((pct, text)))
+    steps = [(pct, text) for pct, text in events if text.startswith("Denoising")]
+    assert [pct for pct, _ in steps] == pytest.approx([100 / 3, 200 / 3, 100])
+    assert all(f"{i}/3" in text for i, (_, text) in enumerate(steps, 1))
+    assert any(pct is None and "Decoding latents" in text for pct, text in events)
+    assert any(pct is None and "Encoding lossless PNG" in text for pct, text in events)
+    assert events[-1][0] == 100 and "Finished" in events[-1][1]

@@ -7,11 +7,13 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import gc
+import inspect
 import json
 import math
 from pathlib import Path, PurePosixPath
 import os
 import tempfile
+import time
 
 from PIL import Image, ImageOps
 from filelock import FileLock
@@ -155,36 +157,137 @@ def _cancel(cancelled):
         raise DownloadCancelled("Diffusion cancelled; no new output was published.")
 
 
+def _status(progress, message, percent=None):
+    if progress is not None:
+        progress(percent, message)
+
+
+def _bytes_text(done, total):
+    # Explicit units, and no invented total or transfer percentage.
+    done_mib = done / 1024**2
+    if total and total > 0:
+        return f"{done_mib:,.1f} / {total / 1024**2:,.1f} MiB"
+    return f"{done_mib:,.1f} MiB (total unknown)"
+
+
+def _byte_progress(progress, label, *, rate=False):
+    """Throttle real byte counts; progress is local to the named operation."""
+    last_time = None
+    started = None
+    initial = None
+
+    def update(done, total):
+        nonlocal last_time, initial, started
+        now = time.monotonic()
+        if initial is None:
+            initial = done
+            started = now
+        complete = bool(total and done >= total)
+        if last_time is not None and now - last_time < 0.25 and not complete:
+            return
+        last_time = now
+        percent = min(100.0, 100.0 * done / total) if total and total > 0 else None
+        detail = _bytes_text(done, total)
+        elapsed = now - started
+        if rate and elapsed > 0.5 and done > initial:
+            speed = (done - initial) / elapsed
+            detail += f" · {speed / 1024**2:.1f} MiB/s"
+            if total and total > done:
+                detail += f" · ETA {math.ceil((total - done) / speed)}s"
+        _status(progress, f"{label}: {detail}", percent)
+
+    return update
+
+
+def _hub_progress_class(update):
+    """Per-call Hub tqdm adapter, including HTTP and Xet callbacks.
+
+    Never monkeypatch global tqdm, and don't disable counting to suppress output.
+    The CLI and GUI already own presentation of the same progress events.
+    """
+    from io import StringIO
+    from tqdm.auto import tqdm
+
+    class ReportingTqdm(tqdm):
+        def __init__(self, *args, **kwargs):
+            kwargs.pop("name", None)
+            kwargs["disable"] = False
+            kwargs["file"] = StringIO()
+            super().__init__(*args, **kwargs)
+            update(self.n, self.total)
+
+        def display(self, *args, **kwargs):
+            pass
+
+        def update(self, n=1):
+            result = super().update(n)
+            update(self.n, self.total)
+            return result
+
+    return ReportingTqdm
+
+
 def download_pipeline(options, *, cache_dir=None, offline=False, strict_checksums=False,
                       progress=None, cancelled=None):
     """Download only the pinned base/inpaint weights, not ControlNet or repo Python."""
-    from huggingface_hub import hf_hub_download
+    from huggingface_hub import hf_hub_download, try_to_load_from_cache
     component = model_component(options)
     dl = Downloader(cache_dir, offline=offline)
     names = _files(options, component)
     names = ["model_index.json", "unet/config.json"] + [
         n for n in names if n not in {"model_index.json", "unet/config.json"}]
+    hub_cache = str(dl.root / "diffusion-hub")
+    # Older supported Hub versions do not expose the per-download tqdm hook.
+    # Keep their file-count progress and explicitly say byte progress is unavailable.
+    supports_bytes = "tqdm_class" in inspect.signature(hf_hub_download).parameters
     root = None
     inventory = []
+    _status(progress, f"Checking {component.repo_id} · {len(names)} required files")
     for index, name in enumerate(names):
         _cancel(cancelled)
-        if progress:
-            progress(None, f"Model files {index + 1}/{len(names)}: {name}")
-        try:
-            path = Path(hf_hub_download(component.repo_id, name, revision=component.revision,
-                                       cache_dir=str(dl.root / "diffusion-hub"), local_files_only=dl.offline))
-        except Exception as exc:
-            raise UpscaleError(f"Cannot obtain {component.repo_id}/{name}. Check cache, network and model access.") from exc
+        context = f"{index + 1}/{len(names)} · {name} ({index} files verified)"
+        _status(progress, f"Checking local cache · {context}")
+        cached = try_to_load_from_cache(component.repo_id, name, revision=component.revision,
+                                        cache_dir=hub_cache)
+        if isinstance(cached, (str, Path)) and Path(cached).is_file():
+            path = Path(cached)
+            source = "Cached file"
+        else:
+            source = "Retrieved file"
+            if dl.offline:
+                _status(progress, f"Looking up offline file · {context}")
+            else:
+                detail = "" if supports_bytes else " · byte progress unavailable in this Hub version"
+                _status(progress, f"Requesting model file · {context} · contacting Hub / waiting for cache lock{detail}")
+            kwargs = dict(revision=component.revision, cache_dir=hub_cache, local_files_only=dl.offline)
+            if progress is not None and supports_bytes and not dl.offline:
+                kwargs["tqdm_class"] = _hub_progress_class(
+                    _byte_progress(progress, f"Downloading · {context}", rate=True))
+            try:
+                path = Path(hf_hub_download(component.repo_id, name, **kwargs))
+            except Exception as exc:
+                raise UpscaleError(f"Cannot obtain {component.repo_id}/{name}. Check cache, network and model access.") from exc
+        _cancel(cancelled)
         found = path.parents[len(PurePosixPath(name).parts) - 1]
         if root is not None and root != found:
             raise UpscaleError("Model files resolved to different snapshots.")
         root = found
-        record = _verify_hub_file(path, component, name)
+        _status(progress, f"{source} · verifying SHA-256 · {context}")
+        report_bytes = _byte_progress(progress, f"Verifying SHA-256 · {context}")
+
+        def verify_progress(done, total):
+            _cancel(cancelled)
+            report_bytes(done, total)
+
+        record = _verify_hub_file(path, component, name, progress=verify_progress)
         if strict_checksums and not record["content_address_verified"]:
             raise UpscaleError(f"No verifiable content address for {name}.")
-        inventory.append(record)
         if index == 1:
+            _status(progress, "Validating model configuration and architecture")
             _validate_config(options, root)
+        inventory.append(record)
+        _status(progress, f"Verified model files: {index + 1}/{len(names)} · {name}",
+                100.0 * (index + 1) / len(names))
     _cancel(cancelled)
     return root, {**component.to_dict(), "files": inventory, "variant": _variant(options)}
 
@@ -229,33 +332,43 @@ def prepare_inputs(options, source=None, mask=None):
 
 
 def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, cancelled):
+    _status(progress, "Importing PyTorch and Diffusers (first startup may take a while)")
     try:
         import torch
         import diffusers
         cls = getattr(diffusers, CLASSES[options.model, options.mode])
     except (ImportError, AttributeError, RuntimeError) as exc:
         raise UpscaleError("Install a working rastermoves[refine] runtime (PyTorch and Diffusers).") from exc
+    _status(progress, "Detecting available devices and selecting inference precision")
     device, precision = select_device(torch, options.device, options.precision)
+    _status(progress, f"Selected {device} · {precision} · {CLASSES[options.model, options.mode]}")
+    _cancel(cancelled)
     if options.offload != "none" and not device.startswith("cuda"):
         raise UpscaleError("CPU offload requires CUDA; select offload=none otherwise.")
     root, inventory = download_pipeline(options, cache_dir=cache_dir, offline=offline,
                                         strict_checksums=strict_checksums, progress=progress, cancelled=cancelled)
-    if progress:
-        progress(None, "Loading local diffusion pipeline…")
+    _status(progress, f"Loading {cls.__name__} from verified local weights into memory · {precision}")
     kwargs = {"torch_dtype": torch.float16 if precision == "fp16" else torch.float32,
               "use_safetensors": True, "local_files_only": True}
     if _variant(options):
         kwargs["variant"] = _variant(options)
     pipe = cls.from_pretrained(str(root), **kwargs)
     try:
+        _cancel(cancelled)
+        _status(progress, "Configuring VAE tiling and inference memory settings")
         pipe.enable_vae_tiling()
         if options.offload == "model":
+            _status(progress, f"Installing model CPU-offload hooks for {device}")
             pipe.enable_model_cpu_offload(gpu_id=int(device.split(":")[1]))
         elif options.offload == "sequential":
+            _status(progress, f"Installing sequential CPU-offload hooks for {device}")
             pipe.enable_sequential_cpu_offload(gpu_id=int(device.split(":")[1]))
         else:
+            _status(progress, f"Moving loaded model to {device} · {precision}")
             pipe.to(device)
         pipe.set_progress_bar_config(disable=True)
+        _cancel(cancelled)
+        _status(progress, f"Model ready · {device} · {precision}")
     except BaseException:
         del pipe
         raise
@@ -265,6 +378,7 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
 def render(options, *, source=None, mask=None, cache_dir=None, offline=False, strict_checksums=False,
            progress=None, cancelled=None):
     """Return an image and provenance. No spatial tiles: edit/repaint see the full frame."""
+    _status(progress, "Validating request and preparing image / mask")
     color, alpha, binary, size, padded = prepare_inputs(options, source, mask)
     _cancel(cancelled)
     torch = pipe = None
@@ -278,8 +392,15 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
             nonlocal steps
             _cancel(cancelled)
             steps += 1
-            if progress:
-                progress(min(99, 100 * steps / options.steps), f"Denoising step {steps}")
+            # Diffusers exposes the actual loop length after strength/scheduler
+            # truncation. The requested steps are not necessarily that length.
+            total = getattr(_pipe, "num_timesteps", None)
+            if isinstance(total, int) and total >= steps > 0:
+                _status(progress, f"Denoising · {steps}/{total} steps · {device}", 100.0 * steps / total)
+                if steps == total:
+                    _status(progress, "Decoding latents with the VAE and finishing inference")
+            else:
+                _status(progress, f"Denoising · {steps} steps completed · {device}")
             return values
         kwargs = dict(prompt=options.prompt, negative_prompt=options.negative_prompt,
                       num_inference_steps=options.steps, guidance_scale=options.guidance,
@@ -291,9 +412,11 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
             kwargs.update(image=_pad(color, padded), strength=options.strength)
             if binary is not None:
                 kwargs.update(mask_image=_pad(binary, padded), width=padded[0], height=padded[1])
+        _status(progress, f"Encoding prompt and preparing {'initial latents' if options.mode == 'generate' else 'source image / latents'} · {device}")
         with torch.inference_mode():
             result = pipe(**kwargs)
         _cancel(cancelled)
+        _status(progress, "Checking result, restoring original dimensions and compositing pixels")
         if any(getattr(result, "nsfw_content_detected", None) or []):
             raise UpscaleError("The base model safety checker flagged the image; output was not saved.")
         if not steps:
@@ -320,6 +443,7 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
                            "For memory errors, reduce the image size or use CUDA CPU offload.") from exc
     finally:
         if pipe is not None:
+            _status(progress, "Releasing model and device memory")
             del pipe
         gc.collect()
         if torch is not None:
@@ -344,6 +468,8 @@ def run_diffusion(options, output, *, source=None, mask=None, overwrite=False, *
             raise UpscaleError("Output/report must not be an input, mask, symlink or directory.")
         if dest.exists() and not overwrite:
             raise UpscaleError(f"Output already exists: {dest}. Use --overwrite explicitly.")
+    progress = runtime.get("progress")
+    _status(progress, "Checking output paths and input fingerprints")
     fingerprints = [sha256_file(p) for p in inputs]
     image, report = render(options, source=source, mask=mask, **runtime)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -351,10 +477,12 @@ def run_diffusion(options, output, *, source=None, mask=None, overwrite=False, *
     os.close(fd)
     temp = Path(temp_name)
     try:
+        _status(progress, "Encoding lossless PNG and calculating output checksum")
         image.save(temp, format="PNG")
         report.update(source_sha256=fingerprints[0] if source is not None else None,
                       mask_sha256=fingerprints[-1] if mask is not None else None,
                       output_sha256=sha256_file(temp))
+        _status(progress, "Waiting for output lock, then saving image and provenance")
         with FileLock(str(output) + ".lock", timeout=600):
             _cancel(runtime.get("cancelled"))
             if fingerprints != [sha256_file(p) for p in inputs]:
@@ -370,6 +498,7 @@ def run_diffusion(options, output, *, source=None, mask=None, overwrite=False, *
     finally:
         temp.unlink(missing_ok=True)
         image.close()
+    _status(progress, f"Finished · saved {output}", 100.0)
     return output
 
 
@@ -409,7 +538,8 @@ def run_command(args):
         width=getattr(args, "width", None), height=getattr(args, "height", None),
         strength=getattr(args, "strength", 0.65))
     def progress(percent, message):
-        print(message, file=sys.stderr)
+        prefix = f"[{percent:5.1f}%] " if percent is not None else ""
+        print(prefix + message, file=sys.stderr, flush=True)
     print(run_diffusion(options, args.output, source=getattr(args, "input", None), mask=getattr(args, "mask", None),
                         cache_dir=args.cache_dir, offline=args.offline, strict_checksums=args.strict_checksums,
                         overwrite=args.overwrite, progress=progress))

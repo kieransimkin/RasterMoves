@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import queue
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -345,12 +346,15 @@ class DiffusionWizard:
                                 height=int(self.height.get()) if self.mode == "generate" else None).validate()
 
     def page_result(self):
-        self.result_label = ttk.Label(self.body, text="Preparing model…", anchor="center")
+        self.result_label = ttk.Label(self.body, text="Ready to start inference", anchor="center",
+                                      justify="center", wraplength=850)
         self.result_label.pack(fill="both", expand=True)
         self.result_path = ttk.Label(self.body, wraplength=960)
         self.result_path.pack(anchor="w")
         self.progress = ttk.Progressbar(self.body, maximum=100)
         self.progress.pack(fill="x", pady=8)
+        self.progress_detail = ttk.Label(self.body, text="", anchor="w")
+        self.progress_detail.pack(fill="x")
         if self.output is not None and self.output.is_file():
             self.display_result(self.output)
 
@@ -411,8 +415,10 @@ class DiffusionWizard:
         for button in (self.home_button, self.back_button, self.next_button):
             button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
-        self.progress.configure(mode="indeterminate")
-        self.progress.start(16)
+        self.started_at = self.last_progress_at = time.monotonic()
+        self.current_percent = None
+        self.current_stage = "Starting diffusion worker"
+        self.show_progress(None, self.current_stage)
         def progress(percent, text):
             self.events.put(("progress", percent, text))
         def work():
@@ -429,6 +435,33 @@ class DiffusionWizard:
         self.worker.start()
         self.timer = self.root.after(40, self.poll)
 
+    def show_progress(self, percent, text):
+        """Tk-thread only. Each percentage applies to the named stage, not the entire run."""
+        self.current_percent = percent
+        self.current_stage = text
+        self.last_progress_at = time.monotonic()
+        if percent is None:
+            if str(self.progress["mode"]) != "indeterminate":
+                self.progress.stop()
+                self.progress.configure(mode="indeterminate", value=0)
+                self.progress.start(16)
+        else:
+            self.progress.stop()
+            self.progress.configure(mode="determinate", value=percent)
+        self.update_progress_detail()
+
+    def update_progress_detail(self):
+        now = time.monotonic()
+        elapsed = int(now - self.started_at)
+        since = int(now - self.last_progress_at)
+        measure = (f"{self.current_percent:.1f}% of current operation"
+                   if self.current_percent is not None else "No measurable percentage for this stage")
+        clock = f"Elapsed {elapsed // 60:02d}:{elapsed % 60:02d} · Last update {since}s ago"
+        stopping = " · Cancellation requested" if self.stop.is_set() else ""
+        self.result_label.configure(text=self.current_stage + stopping)
+        self.status.set(self.current_stage + stopping)
+        self.progress_detail.configure(text=f"{measure} · {clock}{stopping}")
+
     def poll(self):
         self.timer = None
         terminal = None
@@ -437,10 +470,7 @@ class DiffusionWizard:
                 event = self.events.get_nowait()
                 if event[0] == "progress":
                     _, percent, text = event
-                    self.status.set(text)
-                    if percent is not None:
-                        self.progress.stop()
-                        self.progress.configure(mode="determinate", value=percent)
+                    self.show_progress(percent, text)
                 else:
                     terminal = event
         except queue.Empty:
@@ -448,6 +478,7 @@ class DiffusionWizard:
         if terminal is not None:
             self.pending = terminal
         if self.worker.is_alive():
+            self.update_progress_detail()
             self.timer = self.root.after(40, self.poll)
             return
         # A final event may have arrived after the drain and before thread exit.
@@ -465,6 +496,8 @@ class DiffusionWizard:
             button.configure(state="normal")
         self.cancel_button.configure(state="disabled")
         self.progress.configure(mode="determinate", value=100 if kind == "success" else 0)
+        elapsed = int(time.monotonic() - self.started_at)
+        self.progress_detail.configure(text=f"{'Complete' if kind == 'success' else kind.title()} · Total elapsed {elapsed // 60:02d}:{elapsed % 60:02d}")
         if kind == "success":
             self.output = value
             try:
@@ -481,7 +514,8 @@ class DiffusionWizard:
     def cancel(self):
         self.stop.set()
         self.cancel_button.configure(state="disabled")
-        self.status.set("Stopping safely after the current download or denoising step…")
+        self.update_progress_detail()
+        self.status.set("Cancellation requested. Waiting for the current blocking operation to return safely…")
 
     def go_home(self):
         if self.busy:

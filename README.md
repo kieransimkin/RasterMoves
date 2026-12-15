@@ -163,7 +163,10 @@ Edit processes the full image in one diffusion pipeline; repaint takes an opaque
 mask at source size (white = regenerate, black = keep exactly). Neither silently
 upscales or uses the tiled ControlNet refiner. Outputs are lossless PNG plus a JSON
 provenance sidecar; see [diffusion workflows](docs/DIFFUSION.md) for model pins,
-settings, memory requirements, and examples.
+settings, memory requirements, and examples. The CLI and diffusion wizard report
+cache checks, per-file downloads and checksum verification, model loading, device
+placement, actual denoising steps, and output saving. The wizard shows the current
+stage and elapsed time; percentages describe the named operation, not total runtime.
 
 ## Desktop GUI
 

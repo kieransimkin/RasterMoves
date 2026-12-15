@@ -93,8 +93,8 @@ def component_files(component: Component, family: str) -> list[str]:
     return sorted(files)
 
 
-def _verify_hub_file(path: Path, component: Component, filename: str) -> dict:
-    digest = sha256_file(path)
+def _verify_hub_file(path: Path, component: Component, filename: str, *, progress=None) -> dict:
+    digest = sha256_file(path, progress=progress) if progress is not None else sha256_file(path)
     remote_name = path.resolve().name
     verified = False
     if re.fullmatch(r"[a-f0-9]{64}", remote_name):

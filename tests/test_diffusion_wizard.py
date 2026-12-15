@@ -93,3 +93,25 @@ def test_upscale_wizard_reuses_controls(root, tmp_path):
     active._wizard_back()
     active._wizard_back()
     assert app.active is None
+
+
+def test_result_progress_switches_modes_and_shows_elapsed(root, tmp_path):
+    app = wizard.WorkflowWizard(root, project_dir=tmp_path)
+    app.open_mode("generate")
+    active = app.active
+    active.index = len(active.pages) - 1
+    active.show_page()
+    active.started_at = time.monotonic() - 65
+    active.show_progress(45.5, "Downloading unet/model.safetensors")
+    assert str(active.progress["mode"]) == "determinate"
+    assert float(active.progress["value"]) == 45.5
+    assert "45.5%" in active.progress_detail.cget("text")
+    assert "Downloading" in active.result_label.cget("text")
+    active.show_progress(None, "Moving loaded model to cuda:0")
+    assert str(active.progress["mode"]) == "indeterminate"
+    assert "cuda:0" in active.result_label.cget("text")
+    assert "No measurable percentage" in active.progress_detail.cget("text")
+    assert "Elapsed 01:05" in active.progress_detail.cget("text")
+    active.stop.set()
+    active.update_progress_detail()
+    assert "Cancellation requested" in active.result_label.cget("text")

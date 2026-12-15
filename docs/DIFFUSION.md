@@ -85,6 +85,25 @@ starts directly with model selection. After running, the saved image is shown
 in the result view. Use Back to change settings, Run again for another saved
 attempt, or New workflow to return to the initial chooser.
 
+## Progress and cancellation
+
+The result page and CLI report the active operation, not a guessed overall
+percentage. During first-use model preparation you can see the exact file
+being requested, whether it was cached, how many files have been verified,
+and SHA-256 verification bytes. Hugging Face Hub versions with the per-file
+`tqdm_class` hook report transferred bytes, file percentage when the total is
+known, transfer rate and estimated remaining time. Older supported Hub
+versions explicitly report that byte-level transfer progress is unavailable;
+file-count and verification progress still work. The Hub's metadata requests,
+cache locks, pipeline deserialization, device transfers and VAE decoding do
+not expose a reliable percentage and therefore use an indeterminate bar.
+The GUI displays elapsed time and time since the last progress update even
+during these blocking operations. Denoising uses the pipeline's actual
+timestep count, including strength/scheduler adjustments, when available.
+Cancellation is cooperative: SHA-256 checks and sampling check for cancellation
+as they advance, while a blocking Hub transfer or runtime load may need to
+finish before returning.
+
 ## Validation
 
 The offline regression tests use a fake inference pipeline to verify argument
