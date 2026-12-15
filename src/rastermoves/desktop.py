@@ -141,6 +141,13 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
         result["packages"] = {name: version(name) for name in (
             "rastermoves", "torch", "torchvision", "spandrel", "safetensors", "Pillow",
             "numpy", "huggingface-hub", "diffusers", "transformers", "accelerate", "peft", "gguf", "sentencepiece", "gdown", "tkinterdnd2", "av")}
+        from danceflow_vibeflow import __version__ as vibeflow_version
+        from danceflow_vibeflow.tray_icon import SIZES, load_frames
+        assert version("danceflow-vibeflow") == vibeflow_version == "0.3.0"
+        for size in SIZES:
+            assert next(load_frames(size)).size == (size, size)
+        result["packages"]["danceflow-vibeflow"] = vibeflow_version
+        result["vibeflow_tray_assets"] = True
         result["torch_cuda"] = torch.version.cuda
         result["cuda_hardware_available"] = torch.cuda.is_available()
         result["mps_hardware_available"] = torch.backends.mps.is_available()

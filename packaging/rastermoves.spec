@@ -12,6 +12,8 @@ datas = [(str(generated / "_desktop_build.json"), "rastermoves"),
          (str(root / "THIRD_PARTY_NOTICES.md"), "licenses/rastermoves")]
 datas += [(str(generated / "licenses"), "licenses")]
 datas += collect_data_files("rastermoves", includes=["models/*.json", "py.typed"])
+# The released VibeFlow tray loads its APNG frames via importlib.resources.
+datas += collect_data_files("danceflow_vibeflow", includes=["tray_assets/*.png"])
 datas += collect_data_files("tkinterdnd2")
 datas += collect_data_files("diffusers")
 datas += collect_data_files("transformers")
@@ -24,6 +26,7 @@ hidden = collect_submodules("rastermoves") + collect_submodules("spandrel") + co
 hidden += collect_submodules("peft") + collect_submodules("gguf")
 # Freeze the installed released dependency, not a vendored tray implementation.
 hidden += collect_submodules("danceflow_vibeflow")
+hidden += collect_submodules("socketio") + collect_submodules("engineio")
 hidden += ["engineio.async_drivers.aiohttp"]
 hidden += ["diffusers.pipelines.wan.pipeline_wan", "diffusers.pipelines.ltx.pipeline_ltx",
            "diffusers.pipelines.ltx.pipeline_ltx_image2video", "diffusers.pipelines.animatediff.pipeline_animatediff",

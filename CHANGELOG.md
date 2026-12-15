@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Use the separately released VibeFlow 0.1.0 package for live bitmap IPC, workflow reconstruction and desktop monitoring; retain legacy imports and startup behavior.
+- Use the separately released VibeFlow 0.3.0 package for live bitmap IPC, workflow reconstruction and desktop monitoring; retain the RasterMoves producer identity, legacy imports and shared tray startup. Bundle the animated tray assets in native installers.
 - Add frozen-GGUF FLUX.1/FLUX.2 Klein dataset LoRA training and independently weighted CUDA Diffusers inference adapters.
 - Bound Generate/Edit/Repaint inference resolution independently of final dimensions for both engines; crop large repaint masks with context, preserve unselected pixels, and avoid oversized training crop intermediates.
 - Add private captioned training datasets, CUDA SD1.5/SDXL LoRA training, CLI and modal wizard with train-if-missing inference selection; keep all learned weights and provenance within each dataset.

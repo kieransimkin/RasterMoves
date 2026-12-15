@@ -39,7 +39,10 @@ python examples/watch_moves.py live-bitmaps
 
 The desktop monitor is now [VibeFlow](https://github.com/kieransimkin/VibeFlow), an independent
 [DanceFlow](https://kieransimkin.co.uk/danceflow/) application. RasterMoves imports the exact
-released `danceflow-vibeflow==0.1.0` package and starts the account-wide tray automatically.
+released `danceflow-vibeflow==0.3.0` package and starts the account-wide tray automatically.
+RasterMoves retains its own producer identity and PID-specific endpoint; VibeFlow 0.3.0
+adds the animated tray and a separate Pondle history for Potbot reasoning results.
+RasterMoves continues to publish bitmap `moves`, not Pondles.
 Install the verified release before migrating RasterMoves. To start it manually:
 
 ```sh

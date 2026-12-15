@@ -16,6 +16,11 @@ def main():
     args = parser.parse_args()
     import rastermoves
     assert metadata.version("rastermoves") == rastermoves.__version__ == args.version
+    from danceflow_vibeflow import __version__ as vibeflow_version
+    from danceflow_vibeflow.tray_icon import SIZES, load_frames
+    assert metadata.version("danceflow-vibeflow") == vibeflow_version == "0.3.0"
+    for size in SIZES:
+        assert next(load_frames(size)).size == (size, size)
     assert resources.files("rastermoves").joinpath("sweep.py").is_file()
     assert resources.files("rastermoves").joinpath("tracing.py").is_file()
     assert resources.files("rastermoves").joinpath("py.typed").is_file()
