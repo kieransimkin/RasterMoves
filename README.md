@@ -228,7 +228,7 @@ variants support captioned-image concept/style LoRAs on frozen GGUF bases;
 training requires more VRAM than inference. SANA 600M (512px), SANA 1.5 1.6B/4.8B
 and Z-Image Base also support captioned concept/style LoRAs using their official
 Diffusers checkpoints. The new 600M model is the smallest SANA training option;
-4.8B and Z-Image Base require more VRAM for training than an 8 GB card normally provides.
+4.8B and Z-Image Base exceed an 8 GB card in resident BF16 training mode.
 PixArt Alpha 512 and PixArt Sigma 1024 also offer captioned dataset LoRAs on
 separate Diffusers recipes with compact denoisers and CPU caption encoding.
 Start with Alpha at 512px/rank 8; actual training VRAM remains unqualified.
@@ -239,8 +239,13 @@ The original one-to-four-step inference schedule is retained; trained image
 quality and VRAM use must be qualified on the target GPU.
 Z-Image Turbo also offers experimental schedule-aware LoRA adaptation on its
 existing nine-step Diffusers recipe. An Euler-update anchor limits departure
-from the frozen distilled base; a training memory check rejects GPUs too small
-for the resident BF16 denoiser and optimizer state. Few-step quality is unqualified.
+from the frozen distilled base. Few-step quality is unqualified.
+SANA (including Sprint), Z-Image and PixArt trainers can now stream eligible
+frozen dense weights from system RAM during forward and backward passes.
+`--training-offload auto` (the default) selects streaming based on a static
+CUDA memory estimate; `linear` forces it and `none` keeps the base resident.
+GPU activation memory and transfer overhead still matter; actual 8 GB fit is
+not qualified. See [training memory](docs/TRAINING.md#low-vram-training).
 Select a dataset on the inference LoRA page
 (or `--dataset NAME WEIGHT`): a missing or stale adapter opens the training flow;
 completed weights are reused from their dataset, never copied into `models/lora/`.

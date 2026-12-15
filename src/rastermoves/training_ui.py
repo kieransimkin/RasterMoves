@@ -43,6 +43,7 @@ class TrainingDialog:
         self.seed = tk.StringVar(self.window, "42")
         self.device = tk.StringVar(self.window, "cuda")
         self.precision = tk.StringVar(self.window, "auto")
+        self.training_offload = tk.StringVar(self.window, "auto")
         self.events = queue.Queue()
         self.stop = threading.Event()
         self.worker = None
@@ -233,7 +234,7 @@ class TrainingDialog:
         self.back_button.configure(state="normal")
         self.next_button.configure(text="Train!", state="normal")
         ttk.Label(self.body, text=f"Dataset: {self.dataset.get()} · outputs remain inside its runs/ folder", wraplength=740).pack(anchor="w", pady=4)
-        ttk.Label(self.body, text="Train SD, FLUX, SANA, Z-Image, PixArt or video attention LoRAs on CUDA. Start with SANA 600M, SANA Sprint 600M or PixArt Alpha at 512px/rank 8. Sprint and Z-Image Turbo few-step LoRAs are experimental; verify the original inference schedules after training; video at 256px/9 frames. Real clips teach motion; AnimateDiff adapts appearance only. Full frozen denoisers must fit in VRAM; Z-Image and SANA 4.8B need larger cards.", wraplength=740).pack(anchor="w", pady=(0, 8))
+        ttk.Label(self.body, text="Train SD, FLUX, SANA, Z-Image, PixArt or video attention LoRAs on CUDA. Start with SANA 600M, SANA Sprint 600M or PixArt Alpha at 512px/rank 8. Sprint and Z-Image Turbo few-step LoRAs are experimental; verify the original inference schedules after training; video at 256px/9 frames. Real clips teach motion; AnimateDiff adapts appearance only. Auto streams eligible frozen SANA/Z-Image/PixArt weights from RAM when GPU memory is tight. Actual fit and speed are unqualified.", wraplength=740).pack(anchor="w", pady=(0, 8))
         fields = ttk.Frame(self.body)
         fields.pack(fill="x")
         fields.columnconfigure(1, weight=1)
@@ -246,13 +247,16 @@ class TrainingDialog:
                                     ("Square training resolution", self.resolution, None), ("Video clip frames", self.video_frames, None),
                                     ("Learning rate", self.rate, None),
                                     ("Seed", self.seed, None), ("CUDA device", self.device, None),
-                                    ("Precision", self.precision, ("auto", "bf16", "fp16", "fp32"))]:
+                                    ("Precision", self.precision, ("auto", "bf16", "fp16", "fp32")),
+                                    ("Training weight offload", self.training_offload, ("auto", "none", "linear"))]:
             widget = (ttk.Entry(fields, textvariable=var) if choices is None else
                       ttk.Combobox(fields, textvariable=var, values=choices, state="readonly"))
             if label == "Precision":
                 self.precision_picker = widget
             elif label == "Video clip frames":
                 self.video_frames_entry = widget
+            elif label == "Training weight offload":
+                self.training_offload_picker = widget
             rows.append((label, widget))
         for i, (label, widget) in enumerate(rows):
             ttk.Label(fields, text=label).grid(row=i, column=0, sticky="w", padx=(0, 8), pady=4)
@@ -276,6 +280,10 @@ class TrainingDialog:
         is_video = self.model.get() in VIDEO_MODELS
         choices = ("auto", "bf16") if is_video or self.model.get() in SPECIAL_TRAINABLE else ("auto", "bf16", "fp32") if self.model.get() in FLUX_MODELS else ("auto", "bf16", "fp16", "fp32")
         self.video_frames_entry.configure(state="normal" if is_video else "disabled")
+        can_stream = self.model.get() in SPECIAL_TRAINABLE
+        self.training_offload_picker.configure(state="readonly" if can_stream else "disabled")
+        if not can_stream:
+            self.training_offload.set("auto")
         self.precision_picker.configure(values=choices)
         if self.precision.get() not in choices:
             self.precision.set("auto")
@@ -295,7 +303,8 @@ class TrainingDialog:
         return TrainingOptions(model=family, checkpoint=checkpoint, mode=mode, steps=int(self.steps.get()), rank=int(self.rank.get()),
                                resolution=int(self.resolution.get()), learning_rate=float(self.rate.get()), seed=int(self.seed.get()),
                                device=self.device.get(), precision=self.precision.get(),
-                               video_frames=int(self.video_frames.get()) if family in VIDEO_MODELS else None).validate()
+                               video_frames=int(self.video_frames.get()) if family in VIDEO_MODELS else None,
+                               training_offload=self.training_offload.get()).validate()
 
     def next(self):
         if self.busy:

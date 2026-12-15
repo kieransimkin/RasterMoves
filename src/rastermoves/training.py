@@ -384,6 +384,7 @@ class TrainingOptions:
     device: str = "cuda"
     precision: str = "auto"
     video_frames: int | None = None
+    training_offload: str = "auto"
 
     def __post_init__(self):
         if self.model in VIDEO_MODELS and self.video_frames is None:
@@ -394,6 +395,10 @@ class TrainingOptions:
     def validate(self):
         if not training_supported(self.model, self.mode):
             raise UpscaleError("No supported LoRA training recipe for this model/workflow.")
+        if self.training_offload not in {"auto", "none", "linear"}:
+            raise UpscaleError("Choose training offload auto, none or linear.")
+        if self.training_offload == "linear" and self.model not in SPECIAL_TRAINABLE:
+            raise UpscaleError("Frozen-linear training streaming is currently supported only for SANA, Z-Image and PixArt.")
         if self.model in SPECIAL_TRAINABLE:
             if self.checkpoint or self.precision not in {"auto", "bf16"}:
                 raise UpscaleError("SANA/Z-Image/PixArt training requires the pinned base and BF16-capable CUDA.")

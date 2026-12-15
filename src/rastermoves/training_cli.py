@@ -30,7 +30,7 @@ def add_arguments(commands):
     trigger = sub.add_parser("trigger", help="Set the dataset activation phrase (invalidates old automatic selections).")
     trigger.add_argument("name")
     trigger.add_argument("phrase")
-    train = sub.add_parser("run", help="Train an SD, FLUX or video LoRA; retain output inside the dataset.")
+    train = sub.add_parser("run", help="Train an SD, FLUX, SANA, Z-Image, PixArt or video LoRA; retain output inside the dataset.")
     train.add_argument("name")
     train.add_argument("-m", "--model", choices=TRAINABLE)
     train.add_argument("--checkpoint", help="Relative local SD checkpoint in models/checkpoints.")
@@ -43,6 +43,8 @@ def add_arguments(commands):
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--device", default="cuda")
     train.add_argument("--precision", choices=["auto", "bf16", "fp16", "fp32"], default="auto")
+    train.add_argument("--training-offload", choices=("auto", "none", "linear"), default="auto",
+                       help="SANA/Z-Image/PixArt frozen-weight training placement (default: auto).")
     train.add_argument("--offline", action="store_true")
 
 
@@ -86,7 +88,8 @@ def run_command(args):
             model = family
         options = TrainingOptions(model=model or "sd15", **{key: getattr(args, key) for key in
             ("checkpoint", "mode", "steps", "rank", "resolution", "learning_rate", "seed", "device", "precision")},
-            video_frames=getattr(args, "video_frames", None))
+            video_frames=getattr(args, "video_frames", None),
+            training_offload=getattr(args, "training_offload", "auto"))
         print(train_dataset(args.name, options, cache, offline=args.offline, progress=_progress))
     return 0
 

@@ -3,8 +3,8 @@
 The project-local snapshot manifest is the source of model identity. SANA
 predicts noise-minus-clean at scheduler time; Z-Image uses reverse time and
 opposite velocity. PixArt uses DDPM epsilon prediction and a separate residual
-loader because its pipeline lacks a PEFT loader. No inference offload hooks are
-used on a trainable model.
+loader because its pipeline lacks a PEFT loader. Training can stream frozen
+dense weights from host RAM without inference offload hooks.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import re
 from PIL import Image, ImageOps
 
 from .errors import UpscaleError
-from . import linear_lora, sprint_training, turbo_training
+from . import linear_lora, sprint_training, turbo_training, training_memory
 
 SANA_MODELS = ("sana-0.6b-512", "sana-1-5-1.6b", "sana-1-5-4.8b")
 Z_IMAGE = "z-image-base-diffusers"
@@ -402,24 +402,39 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
                        if isinstance(layer, torch.nn.Linear) and is_target(options.model, name)]
             if not targets:
                 raise UpscaleError("No compatible special-image attention projections found.")
-            if turbo:
-                memory = turbo_training.check_training_memory(denoiser, targets, options.rank, torch, device, dtype)
-                progress(None, f"Static training memory lower bound: {memory['minimum_static_bytes'] / 2**30:.2f} GiB plus activations")
+            stream_names, memory = training_memory.plan(denoiser, options.model, targets, options.rank,
+                torch, device, dtype, options.training_offload)
+            progress(None, f"Training memory: {memory['training_offload']} · static lower bound "
+                     f"{memory['minimum_static_bytes'] / 2**30:.2f} GiB plus activations; "
+                     f"{memory['streamed_projections']} frozen projections streamed from host")
             data = encode_samples(pipe, items, options, torch, device, dtype, progress, cancel, trigger)
             cancel()
-            progress(None, "Moving frozen denoiser to CUDA; encoder and VAE remain on host")
-            denoiser.to(device, dtype=dtype)
-            if options.model in RESIDUAL_MODELS:
+            use_residuals = bool(stream_names) or options.model in RESIDUAL_MODELS
+            if stream_names:
+                # Build the trainable FP32 leaves before moving anything to CUDA.
+                # The non-streamed PEFT recipes use the same rank=alpha A/B keys,
+                # so their exported adapters still load via the existing loader.
+                denoiser.to(dtype=dtype)
                 wrappers = linear_lora.install_trainable(denoiser, options.rank, torch,
                     is_target=lambda name: is_target(options.model, name))
+                training_memory.install(denoiser, stream_names, wrappers, torch)
+                progress(None, "Moving resident weights and FP32 adapters to CUDA; frozen dense masters stay on host")
+                denoiser.to(device=device)
             else:
-                denoiser.add_adapter(LoraConfig(r=options.rank, lora_alpha=options.rank,
-                    init_lora_weights="gaussian", target_modules=targets))
+                progress(None, "Moving frozen denoiser to CUDA; encoder and VAE remain on host")
+                denoiser.to(device, dtype=dtype)
+                if use_residuals:
+                    wrappers = linear_lora.install_trainable(denoiser, options.rank, torch,
+                        is_target=lambda name: is_target(options.model, name))
+                else:
+                    denoiser.add_adapter(LoraConfig(r=options.rank, lora_alpha=options.rank,
+                        init_lora_weights="gaussian", target_modules=targets))
             parameters = [p for p in denoiser.parameters() if p.requires_grad]
             if not parameters:
                 raise UpscaleError("No trainable LoRA parameters were installed.")
             for p in parameters:
                 p.data = p.data.float()
+            torch.cuda.reset_peak_memory_stats(device)
             denoiser.enable_gradient_checkpointing()
             denoiser.train()
             if sprint:
@@ -436,8 +451,9 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
                 state = linear_lora.export_adapters(wrappers, "transformer")
             else:
                 steps = optimize_special(denoiser, data, parameters, options, torch, device, dtype, generator, progress, cancel)
-                state = {f"transformer.{key}": value.detach().float().cpu().contiguous()
-                         for key, value in get_peft_model_state_dict(denoiser).items()}
+                state = (linear_lora.export_adapters(wrappers, "transformer") if use_residuals else
+                         {f"transformer.{key}": value.detach().float().cpu().contiguous()
+                          for key, value in get_peft_model_state_dict(denoiser).items()})
             cancel()
             if not state or not all(torch.isfinite(tensor).all().item() for tensor in state.values()):
                 raise UpscaleError("Training did not produce finite LoRA tensors.")
@@ -449,15 +465,15 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
                 metadata["rastermoves.objective"] = turbo_training.OBJECTIVE
             save_file(state, str(output), metadata=metadata)
             report = {"base": inventory, "optimizer_steps": steps, "precision": "bf16", "device": device,
-                      "runtime_versions": runtime_versions(), "trainable_parameters": sum(p.numel() for p in parameters)}
+                      "runtime_versions": runtime_versions(), "trainable_parameters": sum(p.numel() for p in parameters),
+                      "memory_preflight": memory, "peak_cuda_allocated_bytes": torch.cuda.max_memory_allocated(device)}
             if sprint:
                 report["objective"] = sprint_training.objective_record()
             elif turbo:
                 report["objective"] = turbo_training.objective_record(transitions)
-                report["memory_preflight"] = memory
             return report
     except torch.cuda.OutOfMemoryError as exc:
-        raise UpscaleError("Inference offload does not apply to training. Use SANA 0.6B or PixArt Alpha at 256–512px or a larger GPU; lower rank/resolution may help.") from exc
+        raise UpscaleError("Training exceeded CUDA memory. Try --training-offload linear, lower rank/resolution, a smaller model, or a larger GPU. Inference offload does not apply to training.") from exc
     finally:
         del pipe
         gc.collect()

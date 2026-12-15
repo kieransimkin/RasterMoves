@@ -59,17 +59,58 @@ and without the adapter at 1, 2 and 4 steps, including a fixed seed.
 The model continues to use the SCM sampler: two steps use the published
 intermediate angle 1.3; one, three and four steps disable that special argument.
 Inference accepts independent weights for multiple exact-model datasets.
-Start with Sprint 600M at 256–512px and rank 8 on 8 GB CUDA; training holds the
-frozen BF16 denoiser in VRAM and takes three forward passes per optimizer step.
+Start with Sprint 600M at 256–512px and rank 8 on 8 GB CUDA; training takes
+three forward passes per optimizer step and supports frozen-linear streaming.
 No pretrained CUDA memory, speed or image-quality qualification has been run.
 See [SANA-Sprint](https://hanlab.mit.edu/projects/sana-sprint) and the pinned
 [Diffusers implementation](https://github.com/huggingface/diffusers/blob/v0.38.0/src/diffusers/pipelines/sana/pipeline_sana_sprint.py).
 
+## Low-VRAM training
+
+SANA, SANA Sprint, Z-Image Base/Turbo and PixArt support an experimental
+training-specific frozen-linear streaming path. `--training-offload auto`
+is the default. It chooses the resident path when the static estimate fits
+with heuristic activation headroom, otherwise it streams eligible frozen
+linear projections from host RAM. Use `--training-offload none` for resident
+training or `--training-offload linear` to force streaming. The desktop
+Training wizard exposes the same setting. Other model families retain their
+existing training paths; explicitly requesting `linear` for them is rejected.
+
+```sh
+rastermoves training run portraits -m z-image-turbo-diffusers --steps 10 --rank 4 --resolution 256 --learning-rate 0.00005 --training-offload linear
+```
+
+This is not inference offload. A training-only autograd linear function keeps
+its frozen master on the CPU and materializes the current weight on the input
+GPU for forward and for the input-gradient calculation during backward. No
+full GPU weight is saved for backward. The FP32 trainable A/B LoRA matrices,
+gradients and AdamW state remain on CUDA; non-streamed convolutions, embeddings,
+normalization and other parameters also stay resident. Only eligible ordinary
+linear projections in the supported transformer blocks are streamed; tied
+weights and hooked layers are excluded. Gradient checkpointing remains enabled.
+Adapters retain the existing rank=alpha tensor keys, pinned base identity and
+weighted inference loaders; frozen base weights are never modified or exported.
+
+Before caption encoding, the memory planner counts frozen parameters, buffers,
+FP32 adapter weights/gradients/AdamW moments and the largest staged projection.
+Auto compares the resident estimate plus up to 2 GiB heuristic headroom with
+free CUDA memory. The completed run inventory records requested and selected
+placement, the static lower bound, streamed bytes/projection count and peak
+CUDA allocation from after denoiser placement through training. These figures
+exclude some activation/workspace/allocator costs and are not a fit guarantee.
+Host RAM, PCIe transfers and checkpoint recomputation can substantially slow
+training. Start with 256px and a low rank; test actual memory and output quality
+before long runs. No pretrained 8 GB fit or speed has been measured. CPU tests
+compare outputs and gradients with resident training; CUDA and actual-model
+checks require the target runtime. Quantized FLUX/GGUF, SD UNets and video
+training do not use this streaming path yet.
+
 ## Z-Image Turbo: experimental schedule-aware LoRAs
 
 The existing `z-image-turbo-diffusers` recipe supports captioned subject/style
-LoRAs. Use a GPU with sufficient VRAM; the frozen 6B BF16 denoiser alone exceeds
-8 GB. The native `z-image-turbo` recipe does not load these adapters.
+LoRAs. The frozen 6B BF16 denoiser alone exceeds 8 GB in resident mode.
+Auto training offload can stream eligible frozen projections, but actual
+8 GB fit remains unqualified. The native recipe does not load these adapters.
 
 ```sh
 rastermoves training run portraits -m z-image-turbo-diffusers --steps 10 --rank 8 --resolution 512 --learning-rate 0.00005
@@ -89,13 +130,11 @@ objective version are recorded in the completed run. This is schedule-aware
 regularization, not a reproduction of distribution-matching distillation or a
 quality guarantee. Test held-out prompts at the original nine-step setting.
 
-Before preparing the caption/latent cache and moving the denoiser to CUDA, a
-memory preflight counts resident frozen weights and buffers, FP32 LoRA
-parameters and gradients, and both AdamW moments. It excludes activations,
-workspace, allocator overhead and temporary casts; passing the preflight is
-not proof of fit. It runs after the pinned model is loaded in host RAM.
-Inference CPU offload is not backpropagation offload. Use smaller SANA Sprint
-or PixArt models on an 8 GB card. The trained adapter is checksum-bound to its
+Before preparing the caption/latent cache and moving the denoiser to CUDA, the
+[training memory planner](#low-vram-training) estimates resident or streamed
+static memory. Inference CPU offload is not backpropagation offload. Start with
+smaller SANA Sprint or PixArt models if memory is limited. The trained adapter
+is checksum-bound to its
 exact Turbo checkpoint and existing dataset run; Generate/Edit/Repaint share
 subject/style weights, not paired-edit or masked-repaint training. The native
 Turbo recipe and existing Base adapters remain independent.
@@ -129,8 +168,10 @@ adapters are not accepted. Multiple selected datasets retain independent weights
 
 On an 8 GB RTX 4060 Ti, start with SANA 600M or 1.6B at 256–512px/rank 8.
 These are starting targets, not measured VRAM guarantees. The 4.8B SANA and
-6B Z-Image denoisers alone exceed 8 GB in BF16; their training requires a larger
-GPU in this implementation. Inference CPU offload is not training offload.
+6B Z-Image denoisers alone exceed 8 GB in resident BF16 mode. Experimental
+[frozen-linear streaming](#low-vram-training) lowers static GPU requirements,
+but actual fit and throughput remain unqualified. Inference CPU offload is
+not training offload.
 The 600M recipe downloads default checkpoint files only (no duplicate FP16
 variants); model files remain in `models/`. All training outputs remain in
 `training/<dataset>/runs/`. See the upstream
