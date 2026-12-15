@@ -374,10 +374,11 @@ class TrainingDialog:
     def update_precision_choices(self):
         from .flux import FLUX_MODELS
         from .special_training import SPECIAL_TRAINABLE
+        from .lightning import LIGHTNING_MODELS
         is_video = self.model.get() in VIDEO_MODELS
-        choices = ("auto", "bf16") if is_video or self.model.get() in SPECIAL_TRAINABLE else ("auto", "bf16", "fp32") if self.model.get() in FLUX_MODELS else ("auto", "bf16", "fp16", "fp32")
+        choices = ("auto", "bf16") if is_video or self.model.get() in (*SPECIAL_TRAINABLE, *LIGHTNING_MODELS) else ("auto", "bf16", "fp32") if self.model.get() in FLUX_MODELS else ("auto", "bf16", "fp16", "fp32")
         self.video_frames_entry.configure(state="normal" if is_video else "disabled")
-        can_stream = self.model.get() in (*SPECIAL_TRAINABLE, *FLUX_MODELS, *VIDEO_MODELS)
+        can_stream = self.model.get() in (*SPECIAL_TRAINABLE, *FLUX_MODELS, *VIDEO_MODELS, *LIGHTNING_MODELS)
         self.training_offload_picker.configure(state="readonly" if can_stream else "disabled")
         if not can_stream:
             self.training_offload.set("auto")

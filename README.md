@@ -290,6 +290,13 @@ All trainers also support constant, linear and cosine learning-rate schedules
 (`--min-lr-ratio`, default 0.1). Constant without warmup is the default. Rates
 advance only on successful optimizer updates and recover from the saved step;
 continuation starts a fresh schedule. The desktop wizard exposes the same controls.
+SDXL Lightning 2/4/8-step Diffusers recipes now support experimental captioned
+LoRA training on the publisher's pinned distilled UNets, with trailing Euler
+schedule-aware epsilon loss and a frozen-base anchor. Use
+`sdxl-lightning-4step-diffusers` (or the corresponding 2/8-step ID) for training
+and generation. Fixed inference steps, guidance 0, BF16 CUDA training and
+training-aware frozen-linear streaming are supported. The original native
+Lightning recipes remain separate; few-step quality and 8 GB fit are unqualified.
 See [training workflows](docs/TRAINING.md) for commands, hardware guidance and
 supported model families. Training files are ignored by Git.
 

@@ -8,6 +8,7 @@ from .checkpoints import resolve_checkpoint
 from .errors import UpscaleError
 from .flux import FLUX_MODELS
 from .native_catalog import NATIVE_ONLY
+from .lightning import LIGHTNING_MODELS
 from .special_diffusion import SPECIAL
 from .lora import LoraSelection, describe_selected_loras, discover_loras
 from .training import TRAINING_PREFIX, datasets, dataset_dir, samples, training_supported, ready_adapter
@@ -168,7 +169,7 @@ class LoraPages:
         self.save_lora_selection()
         try:
             family = self.lora_family()
-            if family in (*FLUX_MODELS, *NATIVE_ONLY, *SPECIAL):
+            if family in (*FLUX_MODELS, *NATIVE_ONLY, *SPECIAL, *LIGHTNING_MODELS):
                 self.lora_entries = []
                 self.lora_selected = ()
                 self.dataset_adapters = ()

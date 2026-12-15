@@ -11,6 +11,7 @@ import inspect
 import json
 import math
 from pathlib import Path, PurePosixPath
+import re
 import os
 import shutil
 from rastermoves.temporary import TemporaryDirectory, allocate_file
@@ -32,6 +33,7 @@ from .network import atomic_json
 from .native_catalog import NATIVE, NATIVE_ONLY
 from .native_backend import ENGINES, choose_engine, render_native
 from .special_diffusion import SPECIAL, pipeline_name, load_special
+from . import lightning
 from .pipeline import _prepare
 from .moves import bitmap_job, publish_bitmap
 from .resolution import (check_source_size, plan_resolution, restore_resolution,
@@ -40,7 +42,7 @@ from .refinement.diffusers_backend import component_files, _verify_hub_file, sel
 from .refinement.specs import BUILTINS, Component
 
 MODES = ("generate", "edit", "repaint")
-MODELS = ("sd15", "sdxl", *FLUX_MODELS, *NATIVE_ONLY, *SPECIAL)
+MODELS = ("sd15", "sdxl", *FLUX_MODELS, *NATIVE_ONLY, *SPECIAL, *lightning.LIGHTNING_MODELS)
 INPAINT = {
     "sd15": Component("base", "stable-diffusion-v1-5/stable-diffusion-inpainting",
                       "8a4288a76071f7280aedbdb3253bdb9e9d5d84bb", "CreativeML-OpenRAIL-M"),
@@ -63,6 +65,7 @@ CLASSES = {
        for model in KLEIN_MODELS for mode in ("generate", "edit")},
 }
 CLASSES.update({(mid, mode): pipeline_name(mid, mode) for mid, spec in SPECIAL.items() for mode in spec.modes})
+CLASSES.update({(mid, "generate"): "StableDiffusionXLPipeline" for mid in lightning.LIGHTNING_MODELS})
 WORKFLOWS = {**CLASSES, **{(mid, mode): "stable-diffusion.cpp"
                              for mid in NATIVE_ONLY for mode in NATIVE[mid].modes}}
 # Whole-frame workflows deliberately have a stricter bound than tiled upscaling.
@@ -91,6 +94,11 @@ class DiffusionOptions:
     working_edge: int = 0  # model default; output dimensions are independent
 
     def __post_init__(self):
+        if self.model in lightning.LIGHTNING_MODELS:
+            if self.guidance is None:
+                object.__setattr__(self, "guidance", 0.0)
+            if self.steps is None:
+                object.__setattr__(self, "steps", lightning.LIGHTNING_MODELS[self.model])
         if self.guidance is None:
             object.__setattr__(self, "guidance", flux_spec(self.model).guidance if self.model in FLUX_MODELS else NATIVE[self.model].guidance if self.model in NATIVE_ONLY else SPECIAL[self.model].guidance if self.model in SPECIAL else 7.5)
         if self.steps is None:
@@ -122,6 +130,18 @@ class DiffusionOptions:
                 raise UpscaleError(f"Select the {recipe.steps}-step checkpoint with exactly {recipe.steps} steps.")
             if not recipe.negative and self.negative_prompt.strip():
                 raise UpscaleError("Negative prompt text is not supported by this model recipe.")
+        elif self.model in lightning.LIGHTNING_MODELS:
+            from .training import TRAINING_PREFIX
+            if self.backend == "sd.cpp" or self.checkpoint or any(
+                    not selection.name.startswith(TRAINING_PREFIX) for selection in self.loras):
+                raise UpscaleError("Lightning Diffusers uses its pinned UNet and matching trained dataset adapters only.")
+            if (self.steps != lightning.LIGHTNING_MODELS[self.model] or self.guidance != 0
+                    or not isinstance(self.negative_prompt, str) or self.negative_prompt.strip()):
+                raise UpscaleError("Lightning Diffusers requires its exact step count, guidance 0 and no negative prompt.")
+            if self.device != "auto" and not re.fullmatch(r"cuda(?::[0-9]+)?", self.device):
+                raise UpscaleError("Lightning Diffusers requires CUDA.")
+            if self.precision not in {"auto", "fp16", "fp32"} or self.offload not in {"auto", "none", "model", "sequential"}:
+                raise UpscaleError("Use FP16/FP32 and model or sequential CPU offload for Lightning Diffusers.")
         elif self.model in SPECIAL:
             spec = SPECIAL[self.model]
             if self.backend == "sd.cpp" or self.checkpoint:
@@ -206,7 +226,7 @@ class DiffusionOptions:
         return self.guidance if self.guidance is not None else (flux_spec(self.model).guidance if self.model in FLUX_MODELS else NATIVE[self.model].guidance if self.model in NATIVE_ONLY else SPECIAL[self.model].guidance if self.model in SPECIAL else 7.5)
 
     def effective_offload(self):
-        return self.offload if self.offload != "auto" else ("group" if self.model in FLUX_MODELS else "none")
+        return self.offload if self.offload != "auto" else ("group" if self.model in FLUX_MODELS else "sequential" if self.model in lightning.LIGHTNING_MODELS else "none")
 
     def size_multiple(self):
         return SPECIAL[self.model].multiple if self.model in SPECIAL else NATIVE[self.model].multiple if self.model in NATIVE_ONLY else 16 if self.model in FLUX_MODELS else 8
@@ -362,14 +382,18 @@ def _hub_progress_class(update):
 
 
 def download_pipeline(options, *, cache_dir=None, offline=False, strict_checksums=False,
-                      progress=None, cancelled=None, config_only=False):
-    """Download pinned files, or only config/tokenizers and SD1.5 safety checker."""
+                      progress=None, cancelled=None, config_only=False, without_unet_weights=False):
+    """Download pinned files, optionally omitting weights replaced by a distilled UNet."""
+    if without_unet_weights and (options.model, options.mode) != ("sdxl", "generate"):
+        raise UpscaleError("UNet replacement requires the pinned SDXL Generate configuration.")
     from huggingface_hub import hf_hub_download, try_to_load_from_cache
     dl = Downloader(cache_dir, offline=offline)
     _cancel(cancelled)
     component = model_component(options, cache_dir=dl.root, offline=dl.offline,
                                 status=lambda message: _status(progress, message))
     names = _files(options, component)
+    if without_unet_weights:
+        names = [n for n in names if not (n.startswith("unet/") and n.endswith(".safetensors"))]
     if config_only:
         names = [n for n in names if not n.endswith(".safetensors") or n.startswith("safety_checker/")]
     first = ["model_index.json", "transformer/config.json" if options.model in FLUX_MODELS else "unet/config.json"]
@@ -540,6 +564,7 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
         raise UpscaleError("Install a working rastermoves[refine] runtime (PyTorch and Diffusers).") from exc
     _status(progress, "Detecting available devices and selecting inference precision")
     is_flux = options.model in FLUX_MODELS
+    is_lightning = options.model in lightning.LIGHTNING_MODELS
     if is_flux:
         device, _ = select_device(torch, "cuda" if options.device == "auto" else options.device, "fp32")
         precision = "bf16" if options.precision == "auto" else options.precision
@@ -553,7 +578,7 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
         except ImportError as exc:
             raise UpscaleError("Install the updated rastermoves[refine] extra for FLUX GGUF and T5 tokenizers.") from exc
     else:
-        device, precision = select_device(torch, options.device, options.precision)
+        device, precision = select_device(torch, "cuda" if is_lightning and options.device == "auto" else options.device, options.precision)
     offload = options.effective_offload()
     _status(progress, f"Selected {device} · {precision} · {CLASSES[options.model, options.mode]} · offload={offload}")
     _cancel(cancelled)
@@ -573,6 +598,10 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
                              status=lambda text: _status(progress, text), cancel=lambda: _cancel(cancelled),
                              model=options.model)
         inventory["transformer"] = gguf_record
+    elif is_lightning:
+        pipe, inventory = lightning.load_pipeline(options.model, cache_dir=cache_dir, offline=offline,
+            strict_checksums=strict_checksums, progress=progress, cancelled=cancelled,
+            torch=torch, diffusers=diffusers, dtype=dtype)
     elif options.checkpoint is not None:
         pipe, inventory = _load_local_checkpoint(cls, options, kwargs, cache_dir=cache_dir,
                                                  offline=offline, strict_checksums=strict_checksums,
@@ -604,6 +633,10 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
                 inventory["loras"] = load_flux_loras(pipe, options.model, loras, dtype=dtype, cache_dir=cache_dir,
                     status=lambda message: _status(progress, message), hash_file=hash_lora,
                     cancel=lambda: _cancel(cancelled))
+            elif is_lightning:
+                inventory["loras"] = lightning.load_adapters(pipe, options.model, loras, cache_dir=cache_dir,
+                    status=lambda message: _status(progress, message), hash_file=hash_lora,
+                    cancel=lambda: _cancel(cancelled), torch=torch, dtype=dtype)
             else:
                 inventory["loras"] = load_loras(pipe, loras, status=lambda message: _status(progress, message),
                                                hash_file=hash_lora, cancel=lambda: _cancel(cancelled))

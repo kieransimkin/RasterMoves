@@ -26,13 +26,14 @@ _MOTION_BLOCK = re.compile(r"(?:down_blocks\.\d+|mid_block|up_blocks\.\d+)\."
 
 
 def candidates(root, model, torch):
+    from .lightning import LIGHTNING_MODELS
     if model.startswith("z-image-"):
         pattern = _Z_BLOCK
     elif model.startswith(("sana-", "pixart-")) or model == "ltx-2b-095":
         pattern = _DIT_BLOCK
     elif model == "wan21-1.3b":
         pattern = _WAN_BLOCK
-    elif model == "animatediff-lightning-4step":
+    elif model == "animatediff-lightning-4step" or model in LIGHTNING_MODELS:
         pattern = _MOTION_BLOCK
     else:
         raise UpscaleError("Frozen-linear training streaming is not qualified for this model.")

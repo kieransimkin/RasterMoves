@@ -180,6 +180,10 @@ def inspect_lora(path, name=None):
             metadata = reader.metadata() or {}
             keys = set(reader.keys())
             trigger_words, trigger_source = _extract_trigger_words(metadata)
+            if metadata.get("rastermoves.format") == "rastermoves-sdxl-lightning-lora-v1":
+                from .lightning import inspect_header
+                family, _targets = inspect_header(reader, metadata)
+                return LocalLora(name or path.name, path, family, 4, ("unet",), trigger_words, trigger_source)
             if metadata.get("rastermoves.format") == "rastermoves-special-lora-v1":
                 from .special_training import inspect_special_header
                 family, _targets = inspect_special_header(reader, metadata)
@@ -448,7 +452,8 @@ def prepare_loras(options, cache_dir, *, strict_checksums=False):
     if len({info.path.resolve() for _, info in items}) != len(items):
         raise UpscaleError("The same LoRA file was selected more than once.")
     from .flux import FLUX_MODELS
-    if options.model not in FLUX_MODELS:
+    from .lightning import LIGHTNING_MODELS
+    if options.model not in (*FLUX_MODELS, *LIGHTNING_MODELS):
         try:
             import peft  # noqa: F401 - required by SD Diffusers adapter loading
         except Exception as exc:

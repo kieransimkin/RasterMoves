@@ -95,8 +95,9 @@ def initialize(model, parameters, tensors, options, torch):
     those implementations when the exact projection inventory still matches.
     Validate the entire mapping before copying any values.
     """
+    from .lightning import LIGHTNING_MODELS
     sd = options.model in {"sd15", "sdxl"}
-    component = "unet" if sd or options.model == "animatediff-lightning-4step" else "transformer"
+    component = "unet" if sd or options.model in LIGHTNING_MODELS or options.model == "animatediff-lightning-4step" else "transformer"
     live = {id(p): name for name, p in model.named_parameters() if p.requires_grad}
     params = list(parameters)
     if (not params or len(live) != len(params) or len({id(p) for p in params}) != len(params)

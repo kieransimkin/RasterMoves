@@ -29,8 +29,9 @@ from .paths import cache_dir as resolve_cache
 from .flux import FLUX_MODELS, KONTEXT_MODEL, flux_spec, resolve_flux_component
 from .video_generation import VIDEO_MODELS, LIGHTNING
 from .special_training import SPECIAL_TRAINABLE, supports_training as special_supports_training
+from .lightning import LIGHTNING_MODELS
 
-TRAINABLE = ("sd15", "sdxl", *FLUX_MODELS, *VIDEO_MODELS, *SPECIAL_TRAINABLE)
+TRAINABLE = ("sd15", "sdxl", *FLUX_MODELS, *VIDEO_MODELS, *SPECIAL_TRAINABLE, *LIGHTNING_MODELS)
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_SUFFIXES = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
 TRAINING_PREFIX = "training:"
@@ -242,6 +243,8 @@ def require_captioned(folder, *, include_video=False):
 
 def training_supported(model, mode="generate"):
     # Only recipes with both a trainer and a compatible inference loader.
+    if model in LIGHTNING_MODELS:
+        return mode == "generate"
     if model in SPECIAL_TRAINABLE:
         return special_supports_training(model, mode)
     if model in VIDEO_MODELS:
@@ -259,7 +262,7 @@ def training_route(model, mode):
 
 def training_resolution(model):
     # Keep training at a conservative starting size on consumer GPUs.
-    if model in SPECIAL_TRAINABLE:
+    if model in LIGHTNING_MODELS or model in SPECIAL_TRAINABLE:
         return 512
     if model in VIDEO_MODELS:
         return 256
@@ -270,6 +273,12 @@ def target_identity(model, checkpoint, mode, cache_dir=None, *, full=False, canc
     if not training_supported(model, mode):
         raise UpscaleError(f"No training provider and compatible adapter loader for {model} / {mode} yet.")
     route = training_route(model, mode)
+    if model in LIGHTNING_MODELS:
+        if checkpoint:
+            raise UpscaleError("Lightning training requires its pinned distilled UNet.")
+        from .lightning import identity
+        cancel()
+        return identity(model)
     if model in SPECIAL_TRAINABLE:
         if checkpoint:
             raise UpscaleError("SANA/Z-Image/PixArt training requires the pinned catalogued base.")
@@ -412,8 +421,10 @@ class TrainingOptions:
             raise UpscaleError("Checkpoint interval must be 0–100000 optimizer steps (0 disables recovery).")
         if self.training_offload not in {"auto", "none", "linear"}:
             raise UpscaleError("Choose training offload auto, none or linear.")
-        if self.training_offload == "linear" and self.model not in (*SPECIAL_TRAINABLE, *FLUX_MODELS, *VIDEO_MODELS):
-            raise UpscaleError("Frozen-linear training streaming is currently supported only for SANA, Z-Image, PixArt, FLUX GGUF and video recipes.")
+        if self.training_offload == "linear" and self.model not in (*SPECIAL_TRAINABLE, *FLUX_MODELS, *VIDEO_MODELS, *LIGHTNING_MODELS):
+            raise UpscaleError("Frozen-linear training streaming is supported for SANA, Z-Image, PixArt, FLUX GGUF, video and SDXL Lightning recipes.")
+        if self.model in LIGHTNING_MODELS and (self.checkpoint or self.precision not in {"auto", "bf16"}):
+            raise UpscaleError("Lightning training requires its pinned distilled base and BF16-capable CUDA.")
         if self.model in SPECIAL_TRAINABLE:
             if self.checkpoint or self.precision not in {"auto", "bf16"}:
                 raise UpscaleError("SANA/Z-Image/PixArt training requires the pinned base and BF16-capable CUDA.")
@@ -512,6 +523,7 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
                   gradient_accumulation=None, lr_schedule=None, warmup_steps=None, min_lr_ratio=None):
     """Create, resume or warm-start a run; publish only after successful checks."""
     from .training_backend import train_sd_lora
+    from .lightning_training import train_lightning_lora
     from .flux_training import train_flux_lora
     from .video_training import train_video_lora
     from .special_training import train_special_lora
@@ -640,7 +652,8 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             # Snapshot the exact caption set for audit/reproduction; originals
             # remain in images/ (no copies of trained weights outside this run).
             atomic_json(run / "captions.json", [{"image": s.path.name, "caption": s.caption} for s in items])
-            trainer = (train_special_lora if options.model in SPECIAL_TRAINABLE else
+            trainer = (train_lightning_lora if options.model in LIGHTNING_MODELS else
+                       train_special_lora if options.model in SPECIAL_TRAINABLE else
                        train_video_lora if is_video else train_flux_lora if options.model in FLUX_MODELS else train_sd_lora)
             def verify_encoded_sources():
                 if (dataset_stamp(folder, full=True, cancel=cancel, include_video=is_video) != fingerprint

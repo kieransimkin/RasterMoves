@@ -19,10 +19,42 @@ Generate, Edit and Repaint; this is not paired-edit or mask-specific training.
 SANA supports Generate. PixArt Alpha 512 and Sigma 1024 now also support Generate
 with captioned LoRAs on the explicit Diffusers recipes. SANA Sprint 600M and 1.6B
 now offer experimental consistency-aware captioned LoRAs. Z-Image Turbo also
-supports experimental schedule-aware concept/style LoRAs. FLUX.3, FLUX Fill,
+supports experimental schedule-aware concept/style LoRAs. SDXL Lightning 2/4/8-step
+Diffusers recipes support experimental schedule-aware attention LoRAs. FLUX.3, FLUX Fill,
 native-only recipes and restoration models still need appropriate trainers or
 compatible adapter routes.
 Full-weight fine-tuning and other methods are not implemented in this milestone.
+
+## SDXL Lightning: experimental few-step LoRAs
+
+Select `sdxl-lightning-2step-diffusers`, `sdxl-lightning-4step-diffusers` or
+`sdxl-lightning-8step-diffusers`. Each Generate-only recipe uses its exact
+publisher UNet safetensors SHA-256 at the pinned ByteDance snapshot and the
+existing pinned SDXL Base CLIP encoders, VAE and configuration. It does not
+download the replaced ordinary SDXL UNet. The original `sdxl-lightning-Nstep`
+native all-in-one checkpoint routes are unchanged and cannot load these adapters.
+
+```sh
+rastermoves training run portraits -m sdxl-lightning-4step-diffusers --steps 10 --rank 4 --resolution 256 --learning-rate 0.00005 --training-offload linear
+rastermoves generate -m sdxl-lightning-4step-diffusers --dataset portraits 0.7 --prompt "myportrait in a garden" --steps 4 --guidance 0 -o lightning.png
+```
+
+Training samples the exact trailing Euler inference grid, scaling noisy latent
+`x0 + sigma * noise` by `sqrt(1 + sigma^2)` as in the scheduler. The epsilon
+MSE is supplemented by 0.2 times a normalized squared Euler-update deviation
+from the same frozen UNet with all residuals suspended. No duplicate teacher
+UNet is retained. This is an experimental regularized subject/style adaptation,
+not the original progressive adversarial distillation. Few-step quality must be
+checked on held-out prompts at the exact 2/4/8-step inference setting (guidance 0).
+The 1-step x0-prediction checkpoint is not supported.
+
+BF16 CUDA training supports automatic or forced frozen-linear streaming of
+eligible UNet transformer attention/MLP projections. Convolutions and other
+non-streamed weights remain resident. FP16/FP32 CUDA inference uses the
+existing CPU offload controls. Start at 256px/rank 4; full pretrained CUDA fit,
+throughput and quality are not yet qualified. Per-sample caches, optimizer
+recovery, continuation, previews, gradient accumulation and LR schedules use
+the shared training infrastructure. See the [publisher's model card](https://huggingface.co/ByteDance/SDXL-Lightning).
 
 ## SANA Sprint: experimental consistency-aware LoRAs
 

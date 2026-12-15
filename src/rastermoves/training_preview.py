@@ -136,9 +136,10 @@ def _snapshot(run, manifest, options, step, path, torch):
     state, header = cp._read(run / cp.STATE, "state", cp.binding(manifest), torch)
     if header["step"] != step or state["step"] != step:
         raise UpscaleError("Preview checkpoint does not match the requested optimizer step.")
+    from . import lightning
     model = options.model
     sd = model in {"sd15", "sdxl"}
-    component = "unet" if sd or model == "animatediff-lightning-4step" else "transformer"
+    component = "unet" if sd or model in lightning.LIGHTNING_MODELS or model == "animatediff-lightning-4step" else "transformer"
     tensors = {}
     for name, tensor in state["weights"].items():
         key = _live_key(name, component)
@@ -159,6 +160,8 @@ def _snapshot(run, manifest, options, step, path, torch):
                     "rastermoves.video_identity": json.dumps(manifest["target"], sort_keys=True),
                     "rastermoves.trigger_words": json.dumps([trigger] if trigger else []),
                     "rastermoves.training_steps": str(step)}
+    elif model in lightning.LIGHTNING_MODELS:
+        metadata = lightning.metadata(model, manifest["target"], trigger, step)
     elif sd:
         metadata = {"modelspec.architecture": "stable-diffusion-v1/lora" if model == "sd15" else "stable-diffusion-xl-v1-base/lora",
                     "rastermoves.training_steps": str(step),

@@ -14,6 +14,7 @@ from PIL import Image, ImageOps, ImageTk
 from . import __version__
 from .diffusion import CLASSES, WORKFLOWS, DiffusionOptions, MODELS, run_diffusion, _check_size
 from .native_catalog import NATIVE, NATIVE_ONLY, model_description
+from .lightning import LIGHTNING_MODELS
 from .special_diffusion import SPECIAL
 from .native_backend import find_executable
 from .checkpoints import discover_checkpoints, resolve_checkpoint
@@ -325,7 +326,9 @@ class DiffusionWizard(LoraPages, MaskPages):
             return
         title = (flux_spec(family).label + " — native ~1 megapixel." if family in FLUX_MODELS else
                  "Stable Diffusion 1.5 — native 512 px." if family == "sd15" else "Stable Diffusion XL — native 1024 px.")
-        if family in NATIVE_ONLY:
+        if family in LIGHTNING_MODELS:
+            text = f"SDXL Lightning — {LIGHTNING_MODELS[family]} fixed Euler steps, guidance 0. Pinned Diffusers UNet; exact-model dataset LoRAs and training-aware weight streaming supported."
+        elif family in NATIVE_ONLY:
             text = model_description(family)
         elif family in SPECIAL:
             text = SPECIAL[family].describe() + "\nOfficial Diffusers pipeline; native route is not qualified."
@@ -424,8 +427,8 @@ class DiffusionWizard(LoraPages, MaskPages):
         special = family in SPECIAL
         native = family in NATIVE and self.mode in NATIVE[family].modes
         recipe = NATIVE[family] if native_only else SPECIAL.get(family)
-        no_negative = family in NO_NEGATIVE_PROMPT or (recipe is not None and not recipe.negative)
-        fixed_guidance = family in FIXED_GUIDANCE_MODELS or (recipe is not None and recipe.fixed_guidance)
+        no_negative = family in (*NO_NEGATIVE_PROMPT, *LIGHTNING_MODELS) or (recipe is not None and not recipe.negative)
+        fixed_guidance = family in (*FIXED_GUIDANCE_MODELS, *LIGHTNING_MODELS) or (recipe is not None and recipe.fixed_guidance)
         if self.mode == "edit":
             ttk.Label(content, text=self.source_description(), wraplength=740).pack(anchor="w", pady=(0, 5))
             guidance = ("Describe the change as an instruction, e.g. 'Change the sky to sunset; keep the subject "
@@ -462,7 +465,7 @@ class DiffusionWizard(LoraPages, MaskPages):
         fields.columnconfigure(3, weight=1)
         device_choices = (("auto", "cuda", "vulkan", "metal", "cpu") if native_only else
                           ("auto", "cuda", "vulkan", "metal", "cpu", "mps") if native else
-                          ("auto", "cuda") if is_flux else ("auto", "cuda", "mps", "cpu"))
+                          ("auto", "cuda") if is_flux or family in LIGHTNING_MODELS else ("auto", "cuda", "mps", "cpu"))
         backend_choices = ("auto", "sd.cpp") if native_only else ("auto", "sd.cpp", "diffusers") if native else ("auto", "diffusers")
         precision_choices = ("auto",) if native_only else ("auto", "bf16", "fp32") if is_flux or special else ("auto", "fp16", "fp32")
         offload_choices = ("auto", "none") if native_only else ("auto", "group", "model", "none") if is_flux else ("auto", "none", "model", "sequential")
@@ -482,6 +485,9 @@ class DiffusionWizard(LoraPages, MaskPages):
             options.append(("Native VRAM GiB (0=auto)", self.vram_gb, None))
         if fixed_guidance:
             options = [item for item in options if item[0] != "Guidance"]
+        if family in LIGHTNING_MODELS:
+            self.steps.set(str(LIGHTNING_MODELS[family]))
+            options = [item for item in options if item[0] != "Steps"]
         if self.mode == "generate":
             options = [("Output width", self.width, None), ("Output height", self.height, None)] + options
         elif not is_reference:
@@ -586,8 +592,8 @@ class DiffusionWizard(LoraPages, MaskPages):
                 guidance=float(self.restore_guidance.get()) if is_supir else 1.0,
                 accept_supir_terms=self.accept_supir_terms.get() if is_supir else False).validate()
         recipe = NATIVE[family] if family in NATIVE_ONLY else SPECIAL.get(family)
-        no_negative = family in NO_NEGATIVE_PROMPT or (recipe is not None and not recipe.negative)
-        fixed = flux_spec(family).guidance if family in FIXED_GUIDANCE_MODELS else recipe.guidance if recipe and recipe.fixed_guidance else None
+        no_negative = family in (*NO_NEGATIVE_PROMPT, *LIGHTNING_MODELS) or (recipe is not None and not recipe.negative)
+        fixed = 0.0 if family in LIGHTNING_MODELS else flux_spec(family).guidance if family in FIXED_GUIDANCE_MODELS else recipe.guidance if recipe and recipe.fixed_guidance else None
         reference = family in REFERENCE_MODELS or (family in NATIVE_ONLY and NATIVE[family].reference)
         return DiffusionOptions(mode=self.mode, model=family,
                                 checkpoint=checkpoint.name if checkpoint else None, prompt=self.prompt,
