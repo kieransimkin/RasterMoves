@@ -397,8 +397,8 @@ class TrainingOptions:
             raise UpscaleError("No supported LoRA training recipe for this model/workflow.")
         if self.training_offload not in {"auto", "none", "linear"}:
             raise UpscaleError("Choose training offload auto, none or linear.")
-        if self.training_offload == "linear" and self.model not in (*SPECIAL_TRAINABLE, *FLUX_MODELS):
-            raise UpscaleError("Frozen-linear training streaming is currently supported only for SANA, Z-Image, PixArt and FLUX GGUF.")
+        if self.training_offload == "linear" and self.model not in (*SPECIAL_TRAINABLE, *FLUX_MODELS, *VIDEO_MODELS):
+            raise UpscaleError("Frozen-linear training streaming is currently supported only for SANA, Z-Image, PixArt, FLUX GGUF and video recipes.")
         if self.model in SPECIAL_TRAINABLE:
             if self.checkpoint or self.precision not in {"auto", "bf16"}:
                 raise UpscaleError("SANA/Z-Image/PixArt training requires the pinned base and BF16-capable CUDA.")

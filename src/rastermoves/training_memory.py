@@ -16,11 +16,25 @@ MODES = ("auto", "none", "linear")
 # architecture-specific parameters resident. Never stream arbitrary subclasses.
 _Z_BLOCK = re.compile(r"(?:layers|noise_refiner|context_refiner)\.\d+\.(?:attention|feed_forward|adaLN_modulation)\..+")
 _DIT_BLOCK = re.compile(r"transformer_blocks\.\d+\.(?:attn1|attn2|ff)\..+")
+_WAN_BLOCK = re.compile(r"blocks\.\d+\.(?:attn1|attn2|ffn)\..+")
+# AnimateDiff's motion transformers are frozen, including their temporal
+# attention/MLP weights. Stream their ordinary linear projections, but do not
+# add temporal LoRAs. Convolutions and time embeddings remain resident.
+_MOTION_BLOCK = re.compile(r"(?:down_blocks\.\d+|mid_block|up_blocks\.\d+)\."
+                           r"(?:attentions|motion_modules)\.\d+\."
+                           r"(?:transformer_blocks\.\d+\.(?:attn1|attn2|ff)\..+|proj_in|proj_out)")
 
 
 def candidates(root, model, torch):
-    pattern = _Z_BLOCK if model.startswith("z-image-") else _DIT_BLOCK
-    if not model.startswith(("z-image-", "sana-", "pixart-")):
+    if model.startswith("z-image-"):
+        pattern = _Z_BLOCK
+    elif model.startswith(("sana-", "pixart-")) or model == "ltx-2b-095":
+        pattern = _DIT_BLOCK
+    elif model == "wan21-1.3b":
+        pattern = _WAN_BLOCK
+    elif model == "animatediff-lightning-4step":
+        pattern = _MOTION_BLOCK
+    else:
         raise UpscaleError("Frozen-linear training streaming is not qualified for this model.")
     result = {}
     # Do not stream shared weights/modules: the same parameter could be used
@@ -33,7 +47,9 @@ def candidates(root, model, torch):
                 and layer.weight.device.type == "cpu" and layer.weight.is_floating_point()
                 and all(not p.requires_grad and counts[id(p)] == 1 for p in layer.parameters())
                 and not layer._forward_hooks and not layer._forward_pre_hooks
-                and not layer._backward_hooks):
+                and not layer._backward_hooks
+                and not hasattr(layer, "_hf_hook")
+                and "forward" not in layer.__dict__):
             result[name] = layer
     return result
 
@@ -42,18 +58,28 @@ def _bytes(tensor, compute_bytes):
     return tensor.numel() * (compute_bytes if tensor.is_floating_point() else tensor.element_size())
 
 
-def plan(root, model, targets, rank, torch, device, dtype, mode):
-    """Estimate static GPU lower bounds, not activation/allocator fit guarantees."""
+def plan(root, model, targets, rank, torch, device, dtype, mode, *, preserve_dtype=False):
+    """Estimate static GPU lower bounds, not activation/allocator fit guarantees.
+
+    Video loaders can intentionally keep sensitive resident weights/buffers
+    in FP32. Count their actual storage rather than assuming a global cast.
+    Only projections already at the training dtype may be streamed on that path.
+    """
     if mode not in MODES:
         raise UpscaleError("Choose training offload auto, none or linear.")
     compute_bytes = torch.empty((), dtype=dtype).element_size()
     layers = candidates(root, model, torch)
-    by_layer = {name: sum(_bytes(p, compute_bytes) for p in layer.parameters())
+    if preserve_dtype:
+        layers = {name: layer for name, layer in layers.items()
+                  if all(p.dtype == dtype for p in layer.parameters())}
+    def storage_bytes(tensor):
+        return tensor.numel() * tensor.element_size() if preserve_dtype else _bytes(tensor, compute_bytes)
+    by_layer = {name: sum(storage_bytes(p) for p in layer.parameters())
                 for name, layer in layers.items()}
     streamed = sum(by_layer.values())
     largest = max(by_layer.values(), default=0)
-    base = sum(_bytes(p, compute_bytes) for p in root.parameters()) + sum(
-        _bytes(b, compute_bytes) for b in root.buffers())
+    base = sum(storage_bytes(p) for p in root.parameters()) + sum(
+        storage_bytes(b) for b in root.buffers())
     # FP32 A/B, gradients, and two AdamW moments. Optimizer workspaces and
     # checkpointed activations are extra; the largest live projection is extra.
     adapter = 16 * sum(rank * (root.get_submodule(n).in_features + root.get_submodule(n).out_features)

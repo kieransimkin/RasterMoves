@@ -110,8 +110,30 @@ only after validating memory and output on the target hardware. Start with rank
 4–8 and 256px. BF16-capable CUDA is required for all video training, including
 Lightning. The text encoder is frozen, caption embeddings and VAE latents are
 cached in host RAM, and only FP32 attention LoRA matrices are optimized. The
-frozen BF16 denoiser is resident on the GPU during backpropagation, with gradient
-checkpointing. The inference offload modes are not used for denoiser training.
+frozen BF16 denoiser uses training-aware memory placement and gradient
+checkpointing. `--training-offload auto` (default) chooses resident or streamed
+linear weights based on a static CUDA memory estimate. `linear` forces eligible
+frozen projections to remain in system RAM, with a temporary GPU copy for both
+forward and input-gradient calculation. `none` keeps the frozen base resident.
+Wan/LTX attention and feed-forward projections and AnimateDiff spatial and
+frozen temporal transformer linear projections are eligible; convolutions and
+other parameters remain resident. AnimateDiff still trains spatial adapters only.
+The inference offload modes are not used for denoiser backpropagation.
+The run inventory records the final static estimate and peak allocated/reserved
+CUDA memory from denoiser placement onward, not caption/latent encoding. Actual
+activation and workspace costs and throughput remain hardware-dependent.
+
+For a short smoke test on an 8 GB CUDA card (no measured fit guarantee):
+
+```sh
+rastermoves training run portraits -m wan21-1.3b --steps 10 --rank 4 --resolution 256 --video-frames 9 --training-offload linear
+rastermoves training run portraits -m ltx-2b-095 --steps 10 --rank 4 --resolution 256 --video-frames 9 --training-offload linear
+rastermoves training run portraits -m animatediff-lightning-4step --steps 10 --rank 4 --resolution 256 --video-frames 9 --training-offload linear
+```
+
+Stills still use one frame; the clip-frame option applies to actual video clips.
+Streaming trades system RAM and PCIe transfers for lower GPU weight residency.
+See [low-VRAM training](TRAINING.md#low-vram-training).
 Wan and LTX use rectified flow matching; Lightning uses the SD noise prediction
 objective with spatial attention projections only (the motion modules remain
 frozen). Lightning is not re-distilled, so even a learned appearance adapter may

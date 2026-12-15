@@ -44,7 +44,7 @@ def add_arguments(commands):
     train.add_argument("--device", default="cuda")
     train.add_argument("--precision", choices=["auto", "bf16", "fp16", "fp32"], default="auto")
     train.add_argument("--training-offload", choices=("auto", "none", "linear"), default="auto",
-                       help="SANA/Z-Image/PixArt/FLUX GGUF frozen-weight training placement (default: auto).")
+                       help="Frozen-weight training placement for SANA/Z-Image/PixArt/FLUX GGUF and video models (default: auto).")
     train.add_argument("--offline", action="store_true")
 
 

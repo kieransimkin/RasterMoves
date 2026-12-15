@@ -67,8 +67,9 @@ See [SANA-Sprint](https://hanlab.mit.edu/projects/sana-sprint) and the pinned
 
 ## Low-VRAM training
 
-SANA, SANA Sprint, Z-Image Base/Turbo, PixArt and the eight FLUX.1/2 GGUF
-recipes support an experimental training-specific frozen-linear streaming path. `--training-offload auto`
+SANA, SANA Sprint, Z-Image Base/Turbo, PixArt, the eight FLUX.1/2 GGUF
+recipes and Wan/LTX/AnimateDiff support an experimental training-specific
+frozen-linear streaming path. `--training-offload auto`
 is the default. It chooses the resident path when the static estimate fits
 with heuristic activation headroom, otherwise it streams eligible frozen
 linear projections from host RAM. Use `--training-offload none` for resident
@@ -79,6 +80,7 @@ existing training paths; explicitly requesting `linear` for them is rejected.
 ```sh
 rastermoves training run portraits -m z-image-turbo-diffusers --steps 10 --rank 4 --resolution 256 --learning-rate 0.00005 --training-offload linear
 rastermoves training run portraits -m flux2-klein-base-4b-q5-k-s --steps 10 --rank 4 --resolution 256 --training-offload linear
+rastermoves training run portraits -m wan21-1.3b --steps 10 --rank 4 --resolution 256 --video-frames 9 --training-offload linear
 ```
 
 This is not inference offload. A training-only autograd linear function keeps
@@ -96,6 +98,13 @@ master rather than the dense GPU matrix, and repeats dequantization for input
 gradients. Both FLUX attention and eligible feed-forward projections are
 included, including Klein's fused QKV/MLP. Remaining resident GGUF projections
 use the native differentiable path, not the optional inference-only fused kernel.
+Video recipes stream eligible attention/MLP projections in Wan and LTX and
+spatial/temporal transformers in AnimateDiff. The pretrained video weights
+keep their original compute/storage precision, including Wan's sensitive
+FP32 parameters. Temporal AnimateDiff weights remain frozen, and its saved
+LoRAs still target spatial attention only. Video memory placement is checked
+again after caption/latent preparation. The run records allocated and reserved
+CUDA peaks during denoiser placement and optimization.
 Adapters retain the existing rank=alpha tensor keys, pinned base identity and
 weighted inference loaders; frozen base weights are never modified or exported.
 
@@ -113,8 +122,9 @@ training. Start with 256px and a low rank; test actual memory and output quality
 before long runs. No pretrained 8 GB fit or speed has been measured. CPU tests
 compare outputs and gradients with resident training; FLUX also has synthetic
 packed-weight tests and optional real Q5_K/Q8_0 decoder and CUDA tests. These
-require the corresponding pinned runtime and hardware. SD UNets and video
-training do not use this streaming path yet.
+require the corresponding pinned runtime and hardware. Video tests cover
+resident/streamed optimizer equivalence and optional tiny Diffusers denoisers.
+SD1.5/SDXL image UNet training does not use this streaming path yet.
 
 ## Z-Image Turbo: experimental schedule-aware LoRAs
 

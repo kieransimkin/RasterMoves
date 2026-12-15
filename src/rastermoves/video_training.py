@@ -14,7 +14,7 @@ from rastermoves.temporary import TemporaryDirectory
 from PIL import Image, ImageOps
 
 from .errors import UpscaleError
-from . import linear_lora
+from . import linear_lora, training_memory
 from .video_generation import VIDEO_MODELS, LIGHTNING
 
 FORMAT = "rastermoves-video-lora-v1"
@@ -334,19 +334,48 @@ def train_video_lora(options, items, output, *, trigger, cache_dir, offline, pro
             torch.random.default_generator.manual_seed(options.seed)
             with torch.cuda.device(device):
                 torch.cuda.manual_seed(options.seed)
-            data = _encode_dataset(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger)
             denoiser = getattr(pipe, component_name(model)).requires_grad_(False)
+            # Plan on the CPU before the potentially expensive caption/latent
+            # preparation. Both training placements keep the exact same base
+            # weights, targets and objective; only the frozen leaf residency differs.
+            targets = [name for name, layer in denoiser.named_modules()
+                       if isinstance(layer, torch.nn.Linear) and is_target(model, name)]
+            if not targets:
+                raise UpscaleError("No compatible video attention projections found.")
+            stream_names, memory = training_memory.plan(denoiser, model, targets, options.rank,
+                torch, device, dtype, options.training_offload, preserve_dtype=True)
+            progress(None, f"Video training memory: {memory['training_offload']} · static lower bound "
+                     f"{memory['minimum_static_bytes'] / 2**30:.2f} GiB plus activations; "
+                     f"{memory['streamed_projections']} streamed projections")
+            data = _encode_dataset(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger)
             scheduler = DDPMScheduler.from_config(pipe.scheduler.config) if model == LIGHTNING else None
             rope = ((pipe.vae_temporal_compression_ratio / VIDEO_MODELS[model].fps,
                      pipe.vae_spatial_compression_ratio, pipe.vae_spatial_compression_ratio) if model == LTX else None)
-            # No inference offload hooks on the differentiable denoiser. Small
-            # clips and gradient checkpointing bound activations; only LoRA
-            # parameters allocate optimizer states. Full BF16 base is resident.
-            denoiser.to(device=device)
-            wrappers = install_trainable(denoiser, model, options.rank, torch)
+            # Text/latent staging is finished. In particular, do not enable
+            # inference group offload on a denoiser that will backpropagate.
+            cancel()
+            # Preserve publisher precision-sensitive weights, especially Wan's
+            # FP32 time embedding/normalization; do not globally cast the base.
+            # Recheck free memory after caching in case another GPU job started.
+            stream_names, memory = training_memory.plan(denoiser, model, targets, options.rank,
+                torch, device, dtype, options.training_offload, preserve_dtype=True)
+            progress(None, f"Final video training placement: {memory['training_offload']} · "
+                     f"{memory['streamed_frozen_bytes'] / 2**30:.2f} GiB frozen weights streamed")
+            torch.cuda.reset_peak_memory_stats(device)
+            if stream_names:
+                # Install FP32 LoRAs on CPU first. The streamer replaces only
+                # frozen bases, including .base underneath residual wrappers.
+                wrappers = install_trainable(denoiser, model, options.rank, torch)
+                training_memory.install(denoiser, stream_names, wrappers, torch)
+                progress(None, "Moving video adapters and resident weights to CUDA; frozen projections stay in RAM")
+                denoiser.to(device=device)
+            else:
+                progress(None, "Moving frozen video denoiser to CUDA (resident training)")
+                denoiser.to(device=device)
+                wrappers = install_trainable(denoiser, model, options.rank, torch)
             parameters = [p for p in denoiser.parameters() if p.requires_grad]
-            if not parameters:
-                raise UpscaleError("No trainable video LoRA parameters.")
+            if not parameters or any(p.device != torch.device(device) or p.dtype != torch.float32 for p in parameters):
+                raise UpscaleError("Video LoRA parameters must be FP32 on the selected CUDA device.")
             denoiser.enable_gradient_checkpointing()
             denoiser.train()
             progress(None, "Optimizing video LoRA; base weights remain frozen")
@@ -363,9 +392,12 @@ def train_video_lora(options, items, output, *, trigger, cache_dir, offline, pro
             save_file(state, str(output), metadata=metadata)
             return {"base": inventory, "optimizer_steps": steps, "device": device, "precision": "bf16",
                     "runtime_versions": runtime_versions(), "trainable_parameters": sum(p.numel() for p in parameters),
-                    "sample_latent_shapes": [list(sample[3]) for sample in data]}
+                    "sample_latent_shapes": [list(sample[3]) for sample in data],
+                    "memory_preflight": memory,
+                    "peak_cuda_allocated_bytes": torch.cuda.max_memory_allocated(device),
+                    "peak_cuda_reserved_bytes": torch.cuda.max_memory_reserved(device)}
     except torch.cuda.OutOfMemoryError as exc:
-        raise UpscaleError("Video training ran out of VRAM. Reduce resolution or video frames, close other GPU jobs, and retry.") from exc
+        raise UpscaleError("Video training ran out of VRAM. Try --training-offload linear, reduce resolution, rank or video frames, close other GPU jobs, and retry.") from exc
     finally:
         del pipe, denoiser
         gc.collect()

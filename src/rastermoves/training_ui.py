@@ -234,7 +234,7 @@ class TrainingDialog:
         self.back_button.configure(state="normal")
         self.next_button.configure(text="Train!", state="normal")
         ttk.Label(self.body, text=f"Dataset: {self.dataset.get()} · outputs remain inside its runs/ folder", wraplength=740).pack(anchor="w", pady=4)
-        ttk.Label(self.body, text="Train SD, FLUX, SANA, Z-Image, PixArt or video attention LoRAs on CUDA. Start with SANA 600M, SANA Sprint 600M or PixArt Alpha at 512px/rank 8. Sprint and Z-Image Turbo few-step LoRAs are experimental; verify the original inference schedules after training; video at 256px/9 frames. Real clips teach motion; AnimateDiff adapts appearance only. Auto streams eligible frozen SANA/Z-Image/PixArt and packed FLUX GGUF projections from RAM when GPU memory is tight. Actual fit and speed are unqualified.", wraplength=740).pack(anchor="w", pady=(0, 8))
+        ttk.Label(self.body, text="Train SD, FLUX, SANA, Z-Image, PixArt or video attention LoRAs on CUDA. Start with SANA 600M, SANA Sprint 600M or PixArt Alpha at 512px/rank 8. Sprint and Z-Image Turbo few-step LoRAs are experimental; verify the original inference schedules after training; video at 256px/9 frames. Real clips teach motion; AnimateDiff adapts appearance only. Auto streams eligible frozen SANA/Z-Image/PixArt, video and packed FLUX GGUF projections from RAM when GPU memory is tight. Actual fit and speed are unqualified.", wraplength=740).pack(anchor="w", pady=(0, 8))
         fields = ttk.Frame(self.body)
         fields.pack(fill="x")
         fields.columnconfigure(1, weight=1)
@@ -280,7 +280,7 @@ class TrainingDialog:
         is_video = self.model.get() in VIDEO_MODELS
         choices = ("auto", "bf16") if is_video or self.model.get() in SPECIAL_TRAINABLE else ("auto", "bf16", "fp32") if self.model.get() in FLUX_MODELS else ("auto", "bf16", "fp16", "fp32")
         self.video_frames_entry.configure(state="normal" if is_video else "disabled")
-        can_stream = self.model.get() in (*SPECIAL_TRAINABLE, *FLUX_MODELS)
+        can_stream = self.model.get() in (*SPECIAL_TRAINABLE, *FLUX_MODELS, *VIDEO_MODELS)
         self.training_offload_picker.configure(state="readonly" if can_stream else "disabled")
         if not can_stream:
             self.training_offload.set("auto")
