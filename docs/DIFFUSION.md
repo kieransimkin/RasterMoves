@@ -82,6 +82,8 @@ into the checkpoint or retain adapters between runs. Selected file hashes, sizes
 weights, components and PEFT version are recorded in provenance. Existing progress
 reports include validation, hashing, loading and activation. Local adapters require
 no network; base or ancillary downloads retain their existing offline semantics.
+The loader passes the selected file's explicit `weight_name` to Diffusers, which
+requires it in local-only mode even when given the full file path.
 Strict checksum mode rejects local LoRAs without publisher-pinned checksums, just
 as it rejects unmanifested local checkpoints. Review each model's own licence.
 All files under `models/lora/` remain ignored by Git.

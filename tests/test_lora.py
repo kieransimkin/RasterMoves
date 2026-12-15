@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 import hashlib
 import json
+from pathlib import Path
 import sys
 
 import numpy as np
@@ -60,9 +61,10 @@ def test_invalid_paths_weights_and_duplicates(tmp_path):
 
 def test_load_multiple_and_keep_independent_weights(tmp_path, monkeypatch):
     first = write_adapter(tmp_path, "first.safetensors", 2048)
-    second = write_adapter(tmp_path, "second.safetensors", 1280, text_only=True)
+    second = write_adapter(tmp_path, "nested/second adapter.safetensors", 1280, text_only=True)
     monkeypatch.setitem(sys.modules, "peft", SimpleNamespace())
-    options = SimpleNamespace(loras=(lora.LoraSelection(first.name, 0.7), lora.LoraSelection(second.name, 1.2)),
+    options = SimpleNamespace(loras=(lora.LoraSelection(first.name, 0.7),
+                                     lora.LoraSelection("nested/second adapter.safetensors", 1.2)),
                               model="sdxl", mode="generate")
     items = lora.prepare_loras(options, tmp_path)
     class Pipe:
@@ -70,6 +72,11 @@ def test_load_multiple_and_keep_independent_weights(tmp_path, monkeypatch):
             self.adapters = {}
             self.calls = []
         def load_lora_weights(self, path, **kw):
+            # Match the pinned Diffusers offline filename requirement. Previously
+            # this fake accepted calls that the real loader would reject.
+            if kw.get("local_files_only") and not kw.get("weight_name"):
+                raise ValueError("When using the offline mode, you must specify a `weight_name`.")
+            assert kw["weight_name"] == Path(path).name
             self.calls.append((path, kw))
             component = "unet" if path == str(first) else "text_encoder_2"
             self.adapters.setdefault(component, []).append(kw["adapter_name"])
@@ -83,6 +90,9 @@ def test_load_multiple_and_keep_independent_weights(tmp_path, monkeypatch):
                               hash_file=lambda p, _: hashlib.sha256(p.read_bytes()).hexdigest(), cancel=lambda: None)
     assert pipe.active == (["rastermoves_lora_1", "rastermoves_lora_2"], [0.7, 1.2])
     assert all(kw["local_files_only"] and kw["use_safetensors"] for _, kw in pipe.calls)
+    assert [(path, kw["weight_name"]) for path, kw in pipe.calls] == [
+        (str(first), first.name), (str(second), second.name),
+    ]
     assert records[0]["sha256"] == hashlib.sha256(first.read_bytes()).hexdigest()
     assert [r["weight"] for r in records] == [0.7, 1.2]
     assert "Activating 2" in statuses[-1]

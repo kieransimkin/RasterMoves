@@ -191,7 +191,8 @@ rastermoves generate -m sdxl --lora style.safetensors 0.8 --lora lighting.safete
 Adapters remain local; every file in `models/lora/` is Git-ignored. The `refine`
 extra now includes PEFT. Family detection is based on tensor structure and recognized
 metadata, not filenames; loading still checks actual compatibility. Unrecognized or
-nonstandard formats are not offered. See [diffusion workflows](docs/DIFFUSION.md#local-lora-adapters).
+nonstandard formats are not offered. Local LoRA loading passes the explicit weight
+filename to Diffusers, including in offline mode. See [diffusion workflows](docs/DIFFUSION.md#local-lora-adapters).
 
 ## Desktop GUI
 

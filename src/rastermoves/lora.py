@@ -385,8 +385,10 @@ def load_loras(pipe, items, *, status, hash_file, cancel):
         adapter = f"rastermoves_lora_{i}"
         status(f"Loading {label} · weight {selection.weight:g}")
         try:
-            pipe.load_lora_weights(str(info.path), adapter_name=adapter,
-                                   local_files_only=True, use_safetensors=True)
+            # Diffusers 0.35.2 guesses the weight name before checking the local
+            # file, and rejects that guess in offline mode. Specify it explicitly.
+            pipe.load_lora_weights(str(info.path), weight_name=info.path.name,
+                                   adapter_name=adapter, local_files_only=True, use_safetensors=True)
             loaded = pipe.get_list_adapters()
             if any(adapter not in loaded.get(component, ()) for component in info.components):
                 raise UpscaleError("Adapter was not loaded into every declared model component.")
