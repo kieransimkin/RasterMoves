@@ -24,6 +24,9 @@ hidden = collect_submodules("rastermoves") + collect_submodules("spandrel") + co
 hidden += collect_submodules("peft") + collect_submodules("gguf")
 hidden += ["diffusers.pipelines.flux.pipeline_flux", "diffusers.pipelines.flux.pipeline_flux_img2img",
            "diffusers.pipelines.flux.pipeline_flux_kontext",
+           "diffusers.pipelines.flux2.pipeline_flux2_klein", "diffusers.pipelines.flux2.pipeline_flux2_klein_kv",
+           "diffusers.models.transformers.transformer_flux2", "diffusers.models.autoencoders.autoencoder_kl_flux2",
+           "transformers.models.qwen3.modeling_qwen3", "transformers.models.qwen2.tokenization_qwen2_fast",
            "diffusers.models.transformers.transformer_flux", "diffusers.quantizers.gguf.gguf_quantizer",
            "diffusers.quantizers.gguf.utils", "diffusers.hooks.group_offloading",
            "diffusers.schedulers.scheduling_flow_match_euler_discrete", "transformers.models.t5.modeling_t5",

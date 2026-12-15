@@ -166,6 +166,19 @@ configuration and auxiliary weights, and the same CUDA BF16/group-offload runtim
 Kontext does not use denoise strength; output dimensions and source alpha are retained.
 See the [Kontext guide](docs/DIFFUSION.md#flux1-kontext-dev-gguf-q5_k_s-edit-only).
 
+Generate and Edit also support **FLUX.1 Schnell and FLUX.2 Klein 4B, 9B, Base 4B,
+Base 9B and 9B KV**, each with a verified Q5_K_S GGUF transformer. Schnell and
+step-distilled Klein default to four steps; Klein Base defaults to 50. Klein
+edits use reference-image instructions rather than denoise strength. These are
+image-output workflows only; the Qwen3 encoder is an internal component, not a
+text-generation option. The updated `refine` extra requires Diffusers 0.38.0 and
+Transformers 4.57.1 or newer (below 5). See the [Schnell and Klein guide](docs/DIFFUSION.md#schnell-and-klein-gguf-q5_k_s)
+for model IDs, download sizes, licences and CUDA memory guidance.
+
+```sh
+rastermoves generate -m flux2-klein-4b-q5-k-s --device cuda --prompt "A moonlit glass garden" -o klein.png
+```
+
 ```sh
 rastermoves edit input.png -m flux1-kontext-dev-q5-k-s --device cuda --prompt "Make the sky golden; keep the subject unchanged" -o kontext.png
 ```

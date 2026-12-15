@@ -15,7 +15,7 @@ from . import __version__
 from .diffusion import CLASSES, DiffusionOptions, MODELS, run_diffusion, _check_size
 from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import UpscaleError, DownloadCancelled
-from .flux import FLUX_MODELS, KONTEXT_MODEL, flux_spec
+from .flux import FLUX_MODELS, KLEIN_MODELS, REFERENCE_MODELS, FIXED_GUIDANCE_MODELS, NO_NEGATIVE_PROMPT, flux_spec
 from .lora_ui import LoraPages
 from .mask_editor import MaskPages
 from .paths import cache_dir, project_root
@@ -297,12 +297,14 @@ class DiffusionWizard(LoraPages, MaskPages):
                  "Stable Diffusion 1.5 — native 512 px." if family == "sd15" else "Stable Diffusion XL — native 1024 px.")
         if family in FLUX_MODELS:
             spec = flux_spec(family)
+            size = f"{spec.gguf_size / 1e9:.2f} GB " if spec.gguf_size else ""
+            auxiliary = "Qwen3/VAE" if family in KLEIN_MODELS else "CLIP/T5/VAE"
             text = (title + " NVIDIA CUDA required. Auto uses BF16 and layer-group CPU offload. "
-                    f"The {spec.gguf_size / 1e9:.2f} GB quantized transformer is reused from disk or downloaded, along with "
-                    "separate official CLIP/T5/VAE components. Hugging Face model access is required on first use. "
-                    "FLUX LoRAs and Repaint are not yet supported.")
-            if family == KONTEXT_MODEL:
-                text += " Kontext follows editing instructions using the source as a reference; no denoise strength."
+                    f"The {size}quantized transformer is reused from disk or downloaded, along with "
+                    f"separate official {auxiliary} components. Default: {spec.steps} steps. "
+                    "Hugging Face model access may be required on first use. FLUX LoRAs and Repaint are not yet supported.")
+            if family in REFERENCE_MODELS and self.mode == "edit":
+                text += " This model follows editing instructions using the source as a reference; no denoise strength."
         elif info:
             text = f"Local checkpoint: {info.name}\n{title} Weights load from disk; only required pinned configuration/tokenizers and SD1.5 safety checker may need downloading."
         else:
@@ -337,11 +339,13 @@ class DiffusionWizard(LoraPages, MaskPages):
         if family != self._model_family:
             if family in FLUX_MODELS:
                 self.guidance.set(str(flux_spec(family).guidance))
+                self.steps.set(str(flux_spec(family).steps))
                 self.device.set("cuda")
                 self.precision.set("auto")
                 self.offload.set("auto")
             elif self._model_family in FLUX_MODELS:
                 self.guidance.set("7.5")
+                self.steps.set("30")
                 self.device.set("auto")
                 self.precision.set("auto")
                 self.offload.set("auto")
@@ -363,13 +367,13 @@ class DiffusionWizard(LoraPages, MaskPages):
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
         self.prompt_canvas = canvas
         family = self.selected_model()[0]
-        is_kontext = family == KONTEXT_MODEL
+        is_reference = family in REFERENCE_MODELS
         is_flux = family in FLUX_MODELS
         if self.mode == "edit":
             ttk.Label(content, text=self.source_description(), wraplength=740).pack(anchor="w", pady=(0, 5))
             guidance = ("Describe the change as an instruction, e.g. 'Change the sky to sunset; keep the subject "
-                        "and composition unchanged.' Kontext conditions on the reference image and runs all steps; "
-                        "there is no denoise strength. Around 1 megapixel is recommended." if is_kontext else
+                        "and composition unchanged.' This model conditions on the reference image and runs all steps; "
+                        "there is no denoise strength. Around 1 megapixel is recommended." if is_reference else
                         "Describe the desired edited image. Lower denoise strength retains more "
                         "of the source; higher strength allows larger changes.")
             ttk.Label(content, text=guidance, wraplength=740).pack(anchor="w", pady=(0, 8))
@@ -379,16 +383,21 @@ class DiffusionWizard(LoraPages, MaskPages):
             ttk.Label(content, text="Describe what should replace the selected region. Lower denoise strength "
                                     "retains more of its original content; higher strength allows a larger change. "
                                     "Unselected pixels stay unchanged.", wraplength=740).pack(anchor="w", pady=(0, 8))
-        ttk.Label(content, text="Editing instruction" if is_kontext else "Prompt").pack(anchor="w")
+        ttk.Label(content, text="Editing instruction" if is_reference and self.mode == "edit" else "Prompt").pack(anchor="w")
         self.prompt_box = tk.Text(content, height=4, wrap="word")
         self.prompt_box.insert("1.0", self.prompt)
         self.prompt_box.pack(fill="x", pady=(3, 8))
         if is_flux:
-            ttk.Label(content, text=f"This FLUX model uses guidance {flux_spec(family).guidance:g} by default. A nonempty negative prompt enables true CFG "
-                                    "at scale 2.0, which adds a second denoising pass. Auto offload uses CUDA layer groups.",
-                      wraplength=740).pack(anchor="w", pady=(0, 6))
-        ttk.Label(content, text="Negative prompt (optional)").pack(anchor="w")
-        ttk.Entry(content, textvariable=self.negative).pack(fill="x", pady=(3, 8))
+            spec = flux_spec(family)
+            hint = f"Default: {spec.steps} steps, guidance {spec.guidance:g}. Auto offload uses CUDA layer groups."
+            if family not in NO_NEGATIVE_PROMPT:
+                hint += " A nonempty negative prompt enables true CFG at scale 2.0, adding a second pass."
+            else:
+                hint += " This model does not accept negative prompt text in RasterMoves."
+            ttk.Label(content, text=hint, wraplength=740).pack(anchor="w", pady=(0, 6))
+        if family not in NO_NEGATIVE_PROMPT:
+            ttk.Label(content, text="Negative prompt (optional)").pack(anchor="w")
+            ttk.Entry(content, textvariable=self.negative).pack(fill="x", pady=(3, 8))
         self.page_prompt_loras(parent=content)
         fields = ttk.Frame(content)
         fields.pack(fill="x")
@@ -399,9 +408,11 @@ class DiffusionWizard(LoraPages, MaskPages):
                    ("Precision", self.precision, ("auto", "bf16", "fp32") if is_flux else ("auto", "fp16", "fp32")),
                    ("CPU offload (CUDA)", self.offload, ("auto", "group", "model", "none") if is_flux
                     else ("auto", "none", "model", "sequential"))]
+        if family in FIXED_GUIDANCE_MODELS:
+            options = [item for item in options if item[0] != "Guidance"]
         if self.mode == "generate":
             options = [("Width", self.width, None), ("Height", self.height, None)] + options
-        elif not is_kontext:
+        elif not is_reference:
             options.insert(0, ("Denoise strength", self.strength, None))
         for i, (label, var, choices) in enumerate(options):
             row, col = divmod(i, 2)
@@ -431,9 +442,11 @@ class DiffusionWizard(LoraPages, MaskPages):
         return DiffusionOptions(mode=self.mode, model=family,
                                 checkpoint=checkpoint.name if checkpoint else None, prompt=self.prompt,
                                 loras=self.selected_loras(),
-                                negative_prompt=self.negative.get(), steps=int(self.steps.get()),
-                                guidance=float(self.guidance.get()), seed=int(self.seed.get()),
-                                strength=None if family == KONTEXT_MODEL else float(self.strength.get()),
+                                negative_prompt="" if family in NO_NEGATIVE_PROMPT else self.negative.get(),
+                                steps=int(self.steps.get()),
+                                guidance=flux_spec(family).guidance if family in FIXED_GUIDANCE_MODELS else float(self.guidance.get()),
+                                seed=int(self.seed.get()),
+                                strength=None if family in REFERENCE_MODELS else float(self.strength.get()),
                                 device=self.device.get(),
                                 precision=self.precision.get(), offload=self.offload.get(),
                                 width=int(self.width.get()) if self.mode == "generate" else None,

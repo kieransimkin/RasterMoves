@@ -35,9 +35,11 @@ extra is not included in `all`, `dev`, base dependencies or the default CPU cont
 A published wheel supports the equivalent `rastermoves[refine,trace]` extra once the
 maintainer publishes this version; this patch does not publish it.
 
-Diffusers is pinned to 0.35.2 for a known API contract. Transformers is constrained
-below 5, and Accelerate below 2. Updating those boundaries requires running the real
-runtime tests and a full checkpoint smoke test, not merely editing the dependency text.
+Diffusers is now pinned to 0.38.0 for the Schnell/Klein image workflows.
+Transformers is constrained to >=4.57.1,<5 and Accelerate below 2. The original
+refinement validation used 0.35.2. The updated dependency set requires rerunning
+the real runtime tests and a full checkpoint smoke test before claiming validation
+of pretrained execution.
 The tested entry-point semantics were checked against upstream 0.35.2 source; local
 pretrained execution is not represented as verified when the runtime was unavailable.
 

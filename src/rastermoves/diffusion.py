@@ -23,8 +23,10 @@ from . import __version__
 from .checkpoints import resolve_checkpoint
 from .downloads import Downloader, sha256_file
 from .errors import UpscaleError, DownloadCancelled
-from .flux import (FLUX_MODEL, FLUX_MODELS, KONTEXT_MODEL, FLUX_FILES, flux_spec,
-                   validate_flux_config, acquire_gguf, assemble_flux, configure_flux_memory)
+from .flux import (FLUX_MODEL, FLUX_MODELS, KONTEXT_MODEL, SCHNELL_MODEL, KLEIN_MODELS,
+                   KLEIN_KV, FIXED_GUIDANCE_MODELS, NO_NEGATIVE_PROMPT, REFERENCE_MODELS,
+                   flux_spec, flux_files, resolve_flux_component, validate_flux_config,
+                   acquire_gguf, assemble_flux, configure_flux_memory)
 from .lora import LoraSelection, validate_selections, prepare_loras, load_loras
 from .network import atomic_json
 from .pipeline import _prepare
@@ -49,6 +51,10 @@ CLASSES = {
     (FLUX_MODEL, "generate"): "FluxPipeline",
     (FLUX_MODEL, "edit"): "FluxImg2ImgPipeline",
     (KONTEXT_MODEL, "edit"): "FluxKontextPipeline",
+    (SCHNELL_MODEL, "generate"): "FluxPipeline",
+    (SCHNELL_MODEL, "edit"): "FluxImg2ImgPipeline",
+    **{(model, mode): flux_spec(model).snapshot_class
+       for model in KLEIN_MODELS for mode in ("generate", "edit")},
 }
 # Whole-frame workflows deliberately have a stricter bound than tiled upscaling.
 MAX_PIXELS = 4096 * 4096
@@ -63,7 +69,7 @@ class DiffusionOptions:
     width: int | None = None
     height: int | None = None
     strength: float | None = None
-    steps: int = 30
+    steps: int | None = None
     guidance: float | None = None
     seed: int = 0
     device: str = "auto"
@@ -75,7 +81,9 @@ class DiffusionOptions:
     def __post_init__(self):
         if self.guidance is None:
             object.__setattr__(self, "guidance", flux_spec(self.model).guidance if self.model in FLUX_MODELS else 7.5)
-        if self.strength is None and self.model != KONTEXT_MODEL:
+        if self.steps is None:
+            object.__setattr__(self, "steps", flux_spec(self.model).steps if self.model in FLUX_MODELS else 30)
+        if self.strength is None and self.model not in REFERENCE_MODELS:
             object.__setattr__(self, "strength", 0.65)
 
     def validate(self):
@@ -99,15 +107,19 @@ class DiffusionOptions:
             raise UpscaleError("Enter a nonempty prompt.")
         if not isinstance(self.negative_prompt, str):
             raise UpscaleError("Negative prompt must be text.")
+        if self.model in NO_NEGATIVE_PROMPT and self.negative_prompt.strip():
+            raise UpscaleError("Negative prompt text is not supported for this FLUX model.")
+        if self.model in FIXED_GUIDANCE_MODELS and self.guidance != flux_spec(self.model).guidance:
+            raise UpscaleError(f"This distilled FLUX model uses fixed guidance {flux_spec(self.model).guidance:g}.")
         if type(self.steps) is not int or not 1 <= self.steps <= 1000:
             raise UpscaleError("Steps must be an integer from 1 to 1000.")
         if type(self.seed) is not int or not 0 <= self.seed < 2**63:
             raise UpscaleError("Seed must be an integer from 0 to 2**63-1.")
         if not math.isfinite(self.effective_guidance()) or self.effective_guidance() < 0:
             raise UpscaleError("Guidance must be finite and nonnegative.")
-        if self.model == KONTEXT_MODEL:
+        if self.model in REFERENCE_MODELS:
             if self.strength is not None:
-                raise UpscaleError("FLUX Kontext uses reference-image conditioning; --strength does not apply.")
+                raise UpscaleError("FLUX Kontext/Klein uses reference-image conditioning; --strength does not apply.")
         else:
             if not math.isfinite(self.strength) or not 0 < self.strength <= 1:
                 raise UpscaleError("Strength must be greater than zero and at most one.")
@@ -149,9 +161,9 @@ def _check_size(w, h):
         raise UpscaleError("Whole-image diffusion is limited to 4096 pixels on either axis; resize first.")
 
 
-def model_component(options):
+def model_component(options, *, cache_dir=None, offline=False, status=lambda _message: None):
     if options.model in FLUX_MODELS:
-        return flux_spec(options.model).component
+        return resolve_flux_component(options.model, cache_dir, offline=offline, status=status)
     return INPAINT[options.model] if options.mode == "repaint" else BUILTINS[options.model + "-tile"].base
 
 
@@ -163,7 +175,7 @@ def _variant(options):
 
 def _files(options, component):
     if options.model in FLUX_MODELS:
-        return list(FLUX_FILES)
+        return flux_files(options.model)
     names = component_files(component, options.model)
     if _variant(options):
         names = [name.replace(".safetensors", ".fp16.safetensors") for name in names]
@@ -283,8 +295,10 @@ def download_pipeline(options, *, cache_dir=None, offline=False, strict_checksum
                       progress=None, cancelled=None, config_only=False):
     """Download pinned files, or only config/tokenizers and SD1.5 safety checker."""
     from huggingface_hub import hf_hub_download, try_to_load_from_cache
-    component = model_component(options)
     dl = Downloader(cache_dir, offline=offline)
+    _cancel(cancelled)
+    component = model_component(options, cache_dir=dl.root, offline=dl.offline,
+                                status=lambda message: _status(progress, message))
     names = _files(options, component)
     if config_only:
         names = [n for n in names if not n.endswith(".safetensors") or n.startswith("safety_checker/")]
@@ -575,9 +589,13 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
                       callback_on_step_end=callback, output_type="pil")
         if options.mode == "generate":
             kwargs.update(width=padded[0], height=padded[1])
+        elif options.model in KLEIN_MODELS:
+            # The reference image is a conditioning input, not an img2img latent
+            # to be noised. Explicit output dimensions keep the Edit contract.
+            kwargs.update(image=_pad(color, padded), width=padded[0], height=padded[1])
         elif options.model == KONTEXT_MODEL:
             # Kontext creates new latents conditioned on the source, not noisy
-            # source latents. v0.35.2 otherwise rounds output toward max_area
+            # source latents. the pipeline otherwise rounds output toward max_area
             # (default 1 MP) and resizes the reference to a preferred bucket.
             # Retain the existing edit contract: no resampling, pad then crop.
             kwargs.update(image=_pad(color, padded), width=padded[0], height=padded[1],
@@ -588,11 +606,17 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
                 kwargs.update(width=padded[0], height=padded[1])
             if binary is not None:
                 kwargs.update(mask_image=_pad(binary, padded), width=padded[0], height=padded[1])
-        if options.model in FLUX_MODELS:
-            # Diffusers 0.35.2 only applies a negative prompt with true CFG > 1.
+        if options.model in KLEIN_MODELS:
+            kwargs.pop("negative_prompt")
+            if options.model == KLEIN_KV:
+                kwargs.pop("guidance_scale")  # KV pipeline has no guidance argument.
+        elif options.model in FLUX_MODELS:
+            # FLUX.1 only applies a negative prompt with true CFG > 1.
             kwargs["true_cfg_scale"] = 2.0 if options.negative_prompt.strip() else 1.0
             if not options.negative_prompt.strip():
                 kwargs.pop("negative_prompt")
+            if options.model == SCHNELL_MODEL:
+                kwargs["max_sequence_length"] = 256
         _status(progress, f"Encoding prompt and preparing {'initial latents' if options.mode == 'generate' else 'source image / latents'} · {device}")
         with torch.inference_mode():
             result = pipe(**kwargs)
@@ -617,8 +641,11 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
                   "working_size": list(padded), "executed_denoising_steps": steps,
                   "runtime_versions": runtime_versions()}
         report["options"]["guidance"] = options.effective_guidance()
-        if options.model in FLUX_MODELS:
+        if "true_cfg_scale" in kwargs:
             report["true_cfg_scale"] = kwargs["true_cfg_scale"]
+        if options.model in KLEIN_MODELS and options.mode == "edit":
+            report["reference_conditioning"] = {"strength_applies": False,
+                                                "pipeline_may_resize_reference": True}
         if options.model == KONTEXT_MODEL:
             report["reference_conditioning"] = {"max_area": kwargs["max_area"], "auto_resize": False,
                                                 "strength_applies": False}
@@ -709,9 +736,9 @@ def add_arguments(commands):
             p.add_argument("--width", type=int)
             p.add_argument("--height", type=int)
         else:
-            p.add_argument("--strength", type=float, help="Default 0.65 for img2img, 0.85 for repaint; not applicable to Kontext.")
-        p.add_argument("--steps", type=int, default=30)
-        p.add_argument("--guidance", type=float, help="Default 7.5 for SD; 3.5 for FLUX Dev; 2.5 for Kontext.")
+            p.add_argument("--strength", type=float, help="Default 0.65 for img2img, 0.85 for repaint; not applicable to Kontext/Klein.")
+        p.add_argument("--steps", type=int, help="Model default: 4 for Schnell/distilled Klein, 50 for Klein Base, 30 otherwise.")
+        p.add_argument("--guidance", type=float, help="Model default: SD 7.5, Dev 3.5, Kontext 2.5, Schnell 0, Klein distilled 1, Klein Base 4.")
         p.add_argument("--seed", type=int, default=0)
         p.add_argument("--device", default="auto")
         p.add_argument("--precision", choices=["auto", "fp16", "fp32", "bf16"], default="auto")

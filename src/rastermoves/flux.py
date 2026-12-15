@@ -1,4 +1,4 @@
-"""Pinned FLUX.1-dev / Kontext-dev Q5_K_S transformers and native Diffusers assembly.
+"""Pinned FLUX.1 and FLUX.2 Klein Q5_K_S transformers and native Diffusers assembly.
 
 No full-precision transformer or remote Python is loaded. The other components
 are fetched through the existing verified diffusion snapshot downloader.
@@ -8,11 +8,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 import inspect
 import json
+import re
 from pathlib import Path
+
+from filelock import FileLock
 
 from .checkpoints import checkpoint_dir
 from .downloads import Downloader, sha256_file
 from .errors import UpscaleError
+from .network import atomic_json
 from .refinement.specs import Component
 
 FLUX_MODEL = "flux1-dev-q5-k-s"
@@ -34,20 +38,38 @@ KONTEXT_GGUF_REVISION = "3b11d70c676f5e015dd4b7c6fc2e60a0ccd15100"
 KONTEXT_GGUF_FILENAME = "flux1-kontext-dev-Q5_K_S.gguf"
 KONTEXT_GGUF_SIZE = 8276616480
 KONTEXT_GGUF_SHA256 = "2148f87a91a55513448551511021d36632cbd3307b4086306a8c08e22615798e"
-FLUX_MODELS = (FLUX_MODEL, KONTEXT_MODEL)
+SCHNELL_MODEL = "flux1-schnell-q5-k-s"
+SCHNELL_REPO = Component("base", "black-forest-labs/FLUX.1-schnell",
+                         "169573f54945f633efbe126a40a5676b4228363c", "apache-2.0")
+KLEIN_4B = "flux2-klein-4b-q5-k-s"
+KLEIN_9B = "flux2-klein-9b-q5-k-s"
+KLEIN_BASE_4B = "flux2-klein-base-4b-q5-k-s"
+KLEIN_BASE_9B = "flux2-klein-base-9b-q5-k-s"
+KLEIN_KV = "flux2-klein-9b-kv-q5-k-s"
+KLEIN_MODELS = (KLEIN_4B, KLEIN_9B, KLEIN_BASE_4B, KLEIN_BASE_9B, KLEIN_KV)
+FLUX_MODELS = (FLUX_MODEL, KONTEXT_MODEL, SCHNELL_MODEL, *KLEIN_MODELS)
+REFERENCE_MODELS = (KONTEXT_MODEL, *KLEIN_MODELS)
+FIXED_GUIDANCE_MODELS = (SCHNELL_MODEL, KLEIN_4B, KLEIN_9B, KLEIN_KV)
+# Klein's Base pipeline accepts negative embeddings, not negative_prompt text.
+# Do not silently ignore an unsupported negative prompt in any of these routes.
+NO_NEGATIVE_PROMPT = (SCHNELL_MODEL, *KLEIN_MODELS)
 
 
 @dataclass(frozen=True)
 class FluxSpec:
     label: str
-    component: Component
+    component: Component | None
     snapshot_class: str
     gguf_repo: str
     gguf_revision: str
     gguf_filename: str
-    gguf_size: int
+    gguf_size: int | None
     gguf_sha256: str
     guidance: float
+    steps: int = 30
+    # A missing official commit is resolved exactly once in the project cache.
+    official_repo: str | None = None
+    official_license: str | None = None
 
 
 def flux_spec(model):
@@ -59,7 +81,103 @@ def flux_spec(model):
         return FluxSpec(KONTEXT_LABEL, KONTEXT_REPO, "FluxKontextPipeline", KONTEXT_GGUF_REPO,
                         KONTEXT_GGUF_REVISION, KONTEXT_GGUF_FILENAME, KONTEXT_GGUF_SIZE,
                         KONTEXT_GGUF_SHA256, 2.5)
+    if model == SCHNELL_MODEL:
+        return FluxSpec("FLUX.1 Schnell · GGUF Q5_K_S", SCHNELL_REPO, "FluxPipeline",
+                        "city96/FLUX.1-schnell-gguf", "264dcdd64f102be1e844a8ed7336ce375454f692",
+                        "flux1-schnell-Q5_K_S.gguf", 8263222304,
+                        "19f63562d9a20d2123288dddd9abb3d5560554e5694ded951aaf6bfafe46b5df", 0.0, 4)
+    if model in KLEIN_MODELS:
+        return _klein_spec(model)
     raise UpscaleError(f"Unknown FLUX GGUF model: {model}")
+
+
+def _klein_spec(model):
+    # Verified publisher file hashes, not approximate size-based identification.
+    # The two short immutable revision prefixes are expanded by the Hub before
+    # downloading. The SHA-256 check remains mandatory even for a local file.
+    rows = {
+        KLEIN_4B: ("4B", "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+                   "a09d5bb51ac4000ccd9643d10e9db3ed14200508", None,
+                   "8fe0746f3e92d80688ef8560f04196994b82464db0981992f40706f94c9b52c0"),
+        KLEIN_9B: ("9B", "92196c8e11f7b6cf2b7493e037d8c5345c559216",
+                   "6db9b2d", 6938220832,
+                   "a3daca460b6f537a3e74d2db277396a5edbf1c6656fd007e1884fccc00a3a79f"),
+        KLEIN_BASE_4B: ("base-4B", "a3b4f4849157f664bdbc776fd7453c2783562f4d",
+                        "2ea5cccd7d42769c39a848d55a6ebe5987b97354", None,
+                        "9c7f454c3242ee1839e2fb08585f6751e9e45f8c2020c782b5023d52396398ee"),
+        KLEIN_BASE_9B: ("base-9B", "8e4154e4c94c6eb08644d0761d404e1c28d325c2",
+                        "62ede6c", 6938089760,
+                        "dd6eab2a22bf9924b4df18f2b371b5b699ba186f459ab095b3c4dd3db9a520f0"),
+        KLEIN_KV: ("9b-kv", None, "2a84cc5bb05eb61830780e785a061a4594c80498", 6706747680,
+                   "dac57cb21492445301ab557ea7645810fa538ed40429dd059ac94af61cf1a17e"),
+    }
+    variant, official_revision, revision, size, digest = rows[model]
+    base = model in (KLEIN_BASE_4B, KLEIN_BASE_9B)
+    license = "apache-2.0" if variant.endswith("4B") else "flux-non-commercial-license"
+    repo = "black-forest-labs/FLUX.2-klein-" + variant
+    component = Component("base", repo, official_revision, license) if official_revision else None
+    if model == KLEIN_KV:
+        gguf_repo = "QuantStack/FLUX.2-Klein-9B-KV-GGUF"
+        filename = "Flux-2-Klein-9B-KV-Q5_K_S.gguf"
+        pipeline = "Flux2KleinKVPipeline"
+        label = "9B KV"
+    else:
+        gguf_repo = "unsloth/FLUX.2-klein-" + variant + "-GGUF"
+        filename = "flux-2-klein-" + variant.lower() + "-Q5_K_S.gguf"
+        pipeline = "Flux2KleinPipeline"
+        label = variant.replace("base-", "Base ")
+    return FluxSpec(f"FLUX.2 Klein {label} · GGUF Q5_K_S", component, pipeline,
+                    gguf_repo, revision, filename, size, digest,
+                    4.0 if base else 1.0, 50 if base else 4, repo, license)
+
+
+def resolve_flux_component(model, cache_dir=None, *, offline=False, status=lambda _message: None):
+    """Keep the unverified KV official revision out of the hard-coded catalogue.
+
+    Resolve the official repository once and persist its immutable revision.
+    All subsequent downloads and offline reuses are tied to that exact commit.
+    """
+    spec = flux_spec(model)
+    if spec.component is not None:
+        return spec.component
+    dl = Downloader(cache_dir, offline=offline)
+    pin = dl.root / "diffusion-hub" / "rastermoves-pins" / f"{model}.json"
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(pin) + ".lock", timeout=60):
+        if pin.exists():
+            data = json.loads(pin.read_text(encoding="utf-8"))
+            if data.get("repo_id") != spec.official_repo:
+                raise UpscaleError("The cached Klein repository pin does not match the selected model.")
+            revision = data.get("revision")
+        else:
+            if dl.offline:
+                raise UpscaleError("The Klein KV official repository has not yet been pinned. Run once online first.")
+            from huggingface_hub import HfApi
+            status(f"Resolving immutable official revision · {spec.official_repo}")
+            try:
+                revision = HfApi().model_info(spec.official_repo, revision="main", timeout=30).sha
+            except Exception as exc:
+                raise UpscaleError("Cannot pin the official Klein KV repository. Check Hugging Face access and HF_TOKEN.") from exc
+        if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise UpscaleError("Invalid official Klein repository revision.")
+        component = Component("base", spec.official_repo, revision, spec.official_license)
+        if not pin.exists():
+            atomic_json(pin, {"repo_id": component.repo_id, "revision": component.revision})
+        return component
+
+
+def flux_files(model):
+    if model not in KLEIN_MODELS:
+        return list(FLUX_FILES)
+    shards = 2 if model in (KLEIN_4B, KLEIN_BASE_4B) else 4
+    return ["model_index.json", "transformer/config.json", "scheduler/scheduler_config.json",
+            "text_encoder/config.json", "text_encoder/generation_config.json",
+            "text_encoder/model.safetensors.index.json",
+            *(f"text_encoder/model-{i:05d}-of-{shards:05d}.safetensors" for i in range(1, shards + 1)),
+            "tokenizer/added_tokens.json", "tokenizer/chat_template.jinja", "tokenizer/merges.txt",
+            "tokenizer/special_tokens_map.json", "tokenizer/tokenizer.json",
+            "tokenizer/tokenizer_config.json", "tokenizer/vocab.json",
+            "vae/config.json", "vae/diffusion_pytorch_model.safetensors"]
 
 # This is an exact allowlist from the pinned official Diffusers model. Never
 # request the original transformer shards or the monolithic FP16 checkpoint.
@@ -81,6 +199,33 @@ def validate_flux_config(root, *, model=FLUX_MODEL):
     """Reject custom loaders or a snapshot for the wrong FLUX variant."""
     spec = flux_spec(model)
     index = json.loads((root / "model_index.json").read_text(encoding="utf-8"))
+    if model in KLEIN_MODELS:
+        expected = {
+            "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+            "text_encoder": ["transformers", "Qwen3ForCausalLM"],
+            "tokenizer": ["transformers", "Qwen2TokenizerFast"],
+            "transformer": ["diffusers", "Flux2Transformer2DModel"],
+            "vae": ["diffusers", "AutoencoderKLFlux2"],
+        }
+        # KV's repository may advertise the generic Klein class; use the explicit
+        # KV class regardless. Distillation and architecture must match the variant.
+        classes = {spec.snapshot_class, "Flux2KleinPipeline"} if model == KLEIN_KV else {spec.snapshot_class}
+        if index.get("_class_name") not in classes or any(index.get(k) != v for k, v in expected.items()):
+            raise UpscaleError(f"Unexpected {spec.label} pipeline/component configuration.")
+        if any(isinstance(v, list) and k not in expected for k, v in index.items()):
+            raise UpscaleError("Unapproved Klein pipeline component.")
+        distilled = model not in (KLEIN_BASE_4B, KLEIN_BASE_9B)
+        if index.get("is_distilled", model == KLEIN_KV) is not distilled:
+            raise UpscaleError("Klein distilled/base configuration mismatch.")
+        cfg = json.loads((root / "transformer/config.json").read_text(encoding="utf-8"))
+        small = model in (KLEIN_4B, KLEIN_BASE_4B)
+        if (cfg.get("_class_name") != "Flux2Transformer2DModel" or cfg.get("in_channels") != 128
+                or cfg.get("joint_attention_dim") != (7680 if small else 12288)
+                or cfg.get("num_layers") != (5 if small else 8)
+                or cfg.get("num_single_layers") != (20 if small else 24)
+                or cfg.get("guidance_embeds") is not False):
+            raise UpscaleError("Klein transformer configuration does not match the selected size.")
+        return
     expected = {
         "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
         "text_encoder": ["transformers", "CLIPTextModel"],
@@ -100,7 +245,8 @@ def validate_flux_config(root, *, model=FLUX_MODEL):
         raise UpscaleError("Unapproved FLUX pipeline component.")
     cfg = json.loads((root / "transformer/config.json").read_text(encoding="utf-8"))
     if (cfg.get("_class_name") != "FluxTransformer2DModel" or cfg.get("in_channels") != 64
-            or cfg.get("joint_attention_dim") != 4096 or cfg.get("guidance_embeds") is not True):
+            or cfg.get("joint_attention_dim") != 4096
+            or cfg.get("guidance_embeds") is not (model != SCHNELL_MODEL)):
         raise UpscaleError("Expected the FLUX packed-latent transformer configuration.")
 
 
@@ -125,7 +271,8 @@ def acquire_gguf(cache_dir, *, offline, status, byte_progress, tqdm_class, cance
             path = Path(cached)
             status(f"Using cached {spec.gguf_filename}")
         else:
-            status(f"Requesting {spec.gguf_filename} ({spec.gguf_size / 1e9:.2f} GB)" + (" from offline cache" if dl.offline else " from Hugging Face"))
+            size_label = f" ({spec.gguf_size / 1e9:.2f} GB)" if spec.gguf_size else ""
+            status(f"Requesting {spec.gguf_filename}{size_label}" + (" from offline cache" if dl.offline else " from Hugging Face"))
             kwargs["local_files_only"] = dl.offline
             if "tqdm_class" in inspect.signature(hf_hub_download).parameters and not dl.offline:
                 kwargs["tqdm_class"] = tqdm_class(byte_progress(f"Downloading {spec.gguf_filename}", rate=True))
@@ -136,7 +283,7 @@ def acquire_gguf(cache_dir, *, offline, status, byte_progress, tqdm_class, cance
         source = "huggingface"
     cancel()
     before = path.stat()
-    if before.st_size != spec.gguf_size:
+    if spec.gguf_size is not None and before.st_size != spec.gguf_size:
         raise UpscaleError(f"{spec.gguf_filename} has the wrong size. Complete the download or replace the incorrect file.")
     with path.open("rb") as f:
         if f.read(4) != b"GGUF":
@@ -159,7 +306,8 @@ def assemble_flux(cls, diffusers, torch, root, path, stamp, dtype, *, status, ca
     """Load the quantized transformer explicitly, then assemble local components."""
     status(f"Loading {flux_spec(model).label} transformer (quantized weights in RAM)")
     cancel()
-    transformer = diffusers.FluxTransformer2DModel.from_single_file(
+    transformer_cls = diffusers.Flux2Transformer2DModel if model in KLEIN_MODELS else diffusers.FluxTransformer2DModel
+    transformer = transformer_cls.from_single_file(
         str(path), config=str(root / "transformer"), local_files_only=True,
         quantization_config=diffusers.GGUFQuantizationConfig(compute_dtype=dtype),
         torch_dtype=dtype, low_cpu_mem_usage=True,
@@ -168,6 +316,13 @@ def assemble_flux(cls, diffusers, torch, root, path, stamp, dtype, *, status, ca
     if (stamp.st_size, stamp.st_mtime_ns, stamp.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
         raise UpscaleError("GGUF changed during loading.")
     cancel()
+    if model in KLEIN_MODELS:
+        if any(p.is_meta for p in transformer.parameters()):
+            raise UpscaleError("The Klein GGUF did not initialize every transformer parameter.")
+        status(f"Loading {flux_spec(model).label} Qwen3 text encoder, VAE and scheduler from verified local files")
+        return cls.from_pretrained(str(root), transformer=transformer, torch_dtype=dtype,
+                                   local_files_only=True, use_safetensors=True, low_cpu_mem_usage=True,
+                                   is_distilled=model not in (KLEIN_BASE_4B, KLEIN_BASE_9B))
     status(f"Loading {flux_spec(model).label} CLIP, T5, VAE and scheduler from verified local files")
     return cls.from_pretrained(str(root), transformer=transformer, torch_dtype=dtype,
                                local_files_only=True, use_safetensors=True, low_cpu_mem_usage=True)
@@ -179,13 +334,17 @@ def configure_flux_memory(pipe, torch, device, offload, status, cancel):
     Do not combine group and sequential/model offload hooks. No device map or
     global pipeline .to(cuda) is used on the group path.
     """
-    pipe.vae.enable_tiling()
+    if callable(getattr(pipe.vae, "enable_tiling", None)):
+        pipe.vae.enable_tiling()
     if offload == "group":
         from diffusers.hooks import apply_group_offloading
         for name in ("transformer", "text_encoder", "text_encoder_2", "vae"):
+            module = getattr(pipe, name, None)
+            if module is None:  # Klein has one Qwen encoder, not CLIP + T5.
+                continue
             cancel()
             status(f"Configuring leaf-level CUDA offload · FLUX {name}")
-            apply_group_offloading(getattr(pipe, name), onload_device=torch.device(device),
+            apply_group_offloading(module, onload_device=torch.device(device),
                                     offload_device=torch.device("cpu"), offload_type="leaf_level",
                                     use_stream=False)
     elif offload == "model":

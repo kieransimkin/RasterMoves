@@ -142,7 +142,7 @@ def test_edit_from_chooser_through_weighted_lora_inference(root, tmp_path, monke
     app.next()
     assert app.page == "model"
     assert "image-to-image" in app.heading.cget("text")
-    assert set(app.model_selector["values"]) == {"sd15", "sdxl", diffusion.FLUX_MODEL, diffusion.KONTEXT_MODEL, "local:custom-xl.safetensors"}
+    assert set(app.model_selector["values"]) == {"sd15", "sdxl", *diffusion.FLUX_MODELS, "local:custom-xl.safetensors"}
     app.model.set("local:custom-xl.safetensors")
     app.model_changed()
     assert "StableDiffusionXLImg2ImgPipeline" in app.model_description.cget("text")

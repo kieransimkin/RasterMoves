@@ -10,7 +10,7 @@ rastermoves doctor
 | CLI command | Input | Diffusers workflow | Output |
 |---|---|---|---|
 | `generate` | Prompt | Text-to-image | New image |
-| `edit` | Image + prompt | Full-frame img2img or Kontext reference-conditioned editing | Same dimensions as input |
+| `edit` | Image + prompt | Full-frame img2img or Kontext/Klein reference-conditioned editing | Same dimensions as input |
 | `repaint` | Image + mask + prompt | Dedicated nine-channel inpainting | Same dimensions as input; black mask pixels preserved |
 
 Select `-m sd15` (default), `-m sdxl`, `-m flux1-dev-q5-k-s` (Generate/Edit), or
@@ -78,7 +78,7 @@ actual offload mode and true CFG scale.
 Choose **Improve existing image → Edit**, select the source, and choose
 `flux1-kontext-dev-q5-k-s`. Kontext [dev] is the local 12B instruction-based
 editing model, not the hosted Pro/Max API or an ordinary img2img sampler. The
-native Diffusers 0.35.2 `FluxKontextPipeline` conditions on the reference image
+native Diffusers `FluxKontextPipeline` conditions on the reference image
 and creates new latents; the prompt should describe the change and what to keep.
 There is no denoise-strength slider or `--strength` option for this model. The
 existing LoRA page explains that FLUX adapters are not supported; continue
@@ -122,6 +122,59 @@ with `RASTERMOVES_KONTEXT_LIVE=1 python -m pytest -q tests/test_kontext.py -k pr
 (on PowerShell, set `$env:RASTERMOVES_KONTEXT_LIVE = "1"` first). It checks the
 real output dimensions, device and transformer identity; it is not a visual
 quality or minimum-VRAM benchmark.
+
+## Schnell and Klein GGUF Q5_K_S
+
+The following image-producing variants are available in Generate and Edit. Each
+uses its own published Q5_K_S transformer, verified by SHA-256. None is a chat
+or standalone language model. Schnell is ordinary image-to-image; Klein edits
+use the image as a reference and accept instructions, without denoise strength.
+
+| Model ID | Default steps | Guidance | Transformer file |
+| --- | ---: | ---: | --- |
+| `flux1-schnell-q5-k-s` | 4 | 0 (fixed) | `flux1-schnell-Q5_K_S.gguf` |
+| `flux2-klein-4b-q5-k-s` | 4 | 1 (fixed) | `flux-2-klein-4b-Q5_K_S.gguf` |
+| `flux2-klein-9b-q5-k-s` | 4 | 1 (fixed) | `flux-2-klein-9b-Q5_K_S.gguf` |
+| `flux2-klein-base-4b-q5-k-s` | 50 | 4 | `flux-2-klein-base-4b-Q5_K_S.gguf` |
+| `flux2-klein-base-9b-q5-k-s` | 50 | 4 | `flux-2-klein-base-9b-Q5_K_S.gguf` |
+| `flux2-klein-9b-kv-q5-k-s` | 4 | 1 (fixed) | `Flux-2-Klein-9B-KV-Q5_K_S.gguf` |
+
+Install the updated refinement dependencies (`pip install -e '.[refine]'`, or
+use the GUI launcher). The runtime pin is Diffusers 0.38.0, with Transformers
+>=4.57.1,<5. The old 0.35.2 runtime does not expose the required Klein pipelines.
+The native `Flux2KleinPipeline` and `Flux2KleinKVPipeline` classes are used, not
+FLUX.1 pipelines or a text LLM inference engine.
+
+```sh
+rastermoves generate -m flux1-schnell-q5-k-s --device cuda --prompt "A snowy observatory" -o schnell.png
+rastermoves edit input.png -m flux2-klein-4b-q5-k-s --device cuda --prompt "Make the sky golden; keep the subject unchanged" -o klein.png
+```
+
+Choose a built-in model ID. Place its exact published GGUF in the project's
+`models/checkpoints/` root to reuse a download. Otherwise RasterMoves fetches the
+verified file from city96 (Schnell), unsloth (4B/9B and Base), or QuantStack (KV).
+The official auxiliary snapshot is downloaded separately: CLIP/T5/VAE for
+Schnell, Qwen3/VAE for Klein. Qwen3 is exclusively an internal prompt encoder.
+Full-precision transformer weights are not requested. KV's official snapshot
+revision is resolved once online and retained in the ignored project cache;
+subsequent and offline runs use that immutable pin. Model access may require
+accepting Hugging Face terms and authenticating via `HF_TOKEN`.
+
+All these routes require NVIDIA CUDA and default to BF16 and layer-group CPU
+offload. The GGUF transformer is only part of the memory footprint. The 9B
+variants also need a large Qwen3 text encoder and appreciable host RAM and cache
+space. 4B is the better starting point on memory-constrained GPUs. Offload and
+quantization do not guarantee a particular GPU's VRAM or throughput target.
+The 4B family and Schnell have Apache-2.0 model weights; check the official
+9B variants' non-commercial terms before use. Each model has its own cache and
+provenance. The references for the official repositories and exact GGUF files
+are in `src/rastermoves/flux.py`.
+
+Reference-conditioned edits retain the source output size and alpha, but Klein's
+native pipeline may resize its conditioning image. Negative prompt text is not
+accepted for these six models; Base uses configurable guidance. FLUX LoRAs,
+Repaint, other GGUF quantizations and arbitrary checkpoint formats remain outside
+this integration. Live inference and VRAM performance require separate validation.
 
 ## Local checkpoints
 
@@ -198,10 +251,10 @@ the mask and the original alpha channel are restored after inference. The GUI
 also lets you paint or select a region directly over the image and saves that mask
 in the run's output directory. This is hard-mask compositing, not feathering.
 
-All three commands take `--negative-prompt`, `--steps` (30), `--guidance` (7.5),
+Commands expose `--negative-prompt` where supported, `--steps` and `--guidance` (model-specific defaults),
 `--seed` (0), `--device`, `--precision`, `--offload`, `--offline`,
 `--strict-checksums` and `--overwrite`. Ordinary img2img and repaint take `--strength`
-(default 0.65 and 0.85 respectively); Kontext does not. Generation defaults to 512×512 for SD1.5
+(default 0.65 and 0.85 respectively); Kontext and Klein do not. Generation defaults to 512×512 for SD1.5
 and 1024×1024 for SDXL/FLUX; explicit dimensions must be multiples of eight for SD or 16 for FLUX. The
 existing global `--cache-dir` option precedes the subcommand. For example:
 
@@ -216,7 +269,7 @@ back without resampling. Only 8-bit still images are accepted. There is a hard
 upscaler and optional ControlNet Tile refiner retain their existing behavior.
 For SD, CUDA is preferred, then MPS, then CPU; automatic precision is FP16 on CUDA
 and FP32 otherwise. CPU offload (`model` or `sequential`) is a CUDA-only option.
-Both FLUX GGUF models require CUDA and default to BF16 and group offload instead.
+All FLUX GGUF models require CUDA and default to BF16 and group offload instead.
 Use smaller dimensions or offload if a full frame does not fit. The GUI runs
 inference in a worker and cancellation is cooperative between files and
 sampling steps; it cannot interrupt a blocking model download immediately.
@@ -236,13 +289,13 @@ Upscale guides you through source selection, models and the existing processing
 settings, retaining the comparison view. Edit follows the full-frame img2img route:
 
 1. Browse for a still image and check its preview and oriented dimensions.
-2. Select SD1.5, SDXL or FLUX.1-dev img2img, FLUX.1 Kontext-dev instruction editing,
+2. Select SD1.5, SDXL or FLUX.1 Dev/Schnell img2img, FLUX.1 Kontext or FLUX.2 Klein instruction editing,
    or a compatible four-channel local SD checkpoint. Inpainting-only checkpoints
    are excluded. A removed selection must
    be explicitly replaced; it never silently falls back to downloading a built-in.
 3. Select any compatible local LoRAs and set each independent weight (or skip).
 4. Enter the desired edited image prompt, optional negative prompt and denoise
-   strength for ordinary img2img. Kontext instead takes an editing instruction and
+   strength for ordinary img2img. Kontext/Klein instead take an editing instruction and
    runs all requested steps without strength. The scrollable page displays any
    selected LoRA trigger words (SD models only) and settings. Lower img2img strength
    preserves more of the source; higher strength allows larger changes. Output size

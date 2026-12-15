@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add image generation and editing with FLUX.1 Schnell and FLUX.2 Klein 4B, 9B, Base 4B, Base 9B and 9B KV GGUF Q5_K_S, model-specific sampling defaults and Diffusers 0.38.0.
 - Add FLUX.1 Kontext-dev GGUF Q5_K_S instruction-based Edit in the CLI and wizard, with pinned model-specific weights, group offload and source-size output.
 - Add FLUX.1-dev GGUF Q5_K_S for Generate and Edit with pinned weights, local-file reuse, CUDA BF16 and group offload.
 - Add local `generate`, `edit` and `repaint` commands using explicit SD1.5/SDXL Diffusers pipelines, with dedicated masked inpainting checkpoints, pinned downloads and provenance.

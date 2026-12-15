@@ -24,6 +24,12 @@ Choose `flux1-kontext-dev-q5-k-s` in Edit or use that `-m` ID. Its pinned size
 and SHA-256 are verified independently of the ordinary FLUX Dev file. The official
 Kontext auxiliary snapshot is required. See the [Kontext guide](../../docs/DIFFUSION.md#flux1-kontext-dev-gguf-q5_k_s-edit-only).
 
+**Schnell and Klein:** exact published Q5_K_S GGUF files for Schnell and all
+five Klein variants (4B, 9B, Base 4B, Base 9B, 9B KV) are accepted through their
+built-in model IDs in Generate/Edit. See the [file names and model IDs](../../docs/DIFFUSION.md#schnell-and-klein-gguf-q5_k_s).
+Only image-output models are offered. The Qwen text encoder is an auxiliary
+component, not a separately selectable model. SHA-256 verification is mandatory.
+
 In a project selected through the GUI, use that project's `models/checkpoints/`
 folder. With the CLI, `--cache-dir` overrides the `models/` root:
 
