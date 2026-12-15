@@ -297,6 +297,11 @@ schedule-aware epsilon loss and a frozen-base anchor. Use
 and generation. Fixed inference steps, guidance 0, BF16 CUDA training and
 training-aware frozen-linear streaming are supported. The original native
 Lightning recipes remain separate; few-step quality and 8 GB fit are unqualified.
+SD3.5 Medium (`sd35-medium-diffusers`) supports captioned concept/style LoRAs
+on its official three-encoder snapshot, with shifted flow matching and frozen
+MMDiT-X projection streaming. Inference defaults to 40 steps, guidance 4.5 and
+sequential CUDA offload. Accept the gated publisher terms before downloading.
+The native recipe is unchanged; training fit and quality remain unqualified.
 See [training workflows](docs/TRAINING.md) for commands, hardware guidance and
 supported model families. Training files are ignored by Git.
 

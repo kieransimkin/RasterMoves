@@ -16,6 +16,7 @@ from .downloads import Downloader, sha256_file
 from .errors import UpscaleError
 from .network import atomic_json
 from .native_backend import _get
+from . import sd35
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,11 @@ class Special:
 
 
 SPECIAL = {
+    sd35.MODEL: Special(sd35.REPO, "SD3.5 Medium · Diffusers",
+        ("generate",), "MMDiT-X with joint image/text and dual attention; captioned dataset LoRAs.",
+        "Gated publisher snapshot, three text encoders and substantial host memory; generation only.",
+        "8 GB training candidate with frozen-linear streaming; actual fit unqualified.",
+        40, 4.5, 16, default_weights_only=True),
     "pixart-alpha-512-diffusers": Special("PixArt-alpha/PixArt-XL-2-512x512", "PixArt Alpha · 512px",
         ("generate",), "Compact 600M denoiser; captioned appearance LoRAs and low-resolution iteration.",
         "Large T5 text encoder, sequential CPU offload is slower.", "8 GB candidate; training VRAM unqualified.",
@@ -77,6 +83,8 @@ for size in ("1.6", "4.8"):
 
 
 def pipeline_name(model, mode):
+    if model == sd35.MODEL:
+        return "StableDiffusion3Pipeline"
     if model.startswith("pixart-"):
         return "PixArtAlphaPipeline" if model == "pixart-alpha-512-diffusers" else "PixArtSigmaPipeline"
     if model.startswith("z-image-"):
@@ -93,6 +101,8 @@ def _allowed(name):
 
 
 def _recipe_allowed(spec, filename):
+    if spec.repo == sd35.REPO:
+        return filename in sd35.FILES
     return _allowed(filename) and not (getattr(spec, "default_weights_only", False)
         and re.search(r"\.(?:fp16|bf16|fp32)(?:[.-]|$)", filename))
 
@@ -132,6 +142,8 @@ def _validate_manifest(spec, record):
                 or (not name.endswith(".safetensors") and re.fullmatch(r"[0-9a-f]{40}", f.get("blob_id") or "")))):
             raise UpscaleError(f"Unsafe or unverifiable image model file: {name}")
         names.add(name)
+    if spec.repo == sd35.REPO and names != sd35.FILES:
+        raise UpscaleError("Incomplete SD3.5 Medium three-encoder snapshot manifest.")
     if "model_index.json" not in names or any(not any(n.startswith(c + "/") for n in names)
             for c in ("scheduler", "text_encoder", "tokenizer", "transformer", "vae")):
         raise UpscaleError("Incomplete image model snapshot manifest.")
@@ -139,6 +151,9 @@ def _validate_manifest(spec, record):
 
 def validate_index(model, root):
     index = json.loads((root / "model_index.json").read_text(encoding="utf-8"))
+    if model == sd35.MODEL:
+        sd35.validate_index(index)
+        return
     if model.startswith("pixart-"):
         expected = {"scheduler": ["diffusers", "DPMSolverMultistepScheduler"],
                     "text_encoder": ["transformers", "T5EncoderModel"],
@@ -209,6 +224,8 @@ def acquire_data_snapshot(spec, cache_dir, offline, *, validate, status, byte_pr
 def load_snapshot_pipeline(model, mode, root, dtype, diffusers):
     cls = getattr(diffusers, pipeline_name(model, mode))
     kwargs = dict(torch_dtype=dtype, local_files_only=True, use_safetensors=True, low_cpu_mem_usage=True)
+    if model == sd35.MODEL:
+        sd35.validate_config(root)
     if model.startswith("pixart-"):
         # The publisher index uses legacy Transformer2DModel. Instantiate the
         # known PixArt class explicitly, with the expected conditioning contract.
@@ -244,7 +261,7 @@ def load_special(options, *, cache_dir, offline, strict_checksums, progress, can
         raise UpscaleError("Use BF16 or FP32 for this image model.")
     # T5-XXL alone exceeds an 8GB card in BF16. Do not move the whole encoder
     # into VRAM by default; sequential offload is slower but much less demanding.
-    automatic = ("sequential" if options.model.startswith("pixart-") else "model") if device.startswith("cuda") else "none"
+    automatic = ("sequential" if options.model.startswith("pixart-") or options.model == sd35.MODEL else "model") if device.startswith("cuda") else "none"
     offload = options.offload if options.offload != "auto" else automatic
     if offload not in ("none", "model", "sequential") or (offload != "none" and not device.startswith("cuda")):
         raise UpscaleError("This image model supports CUDA model/sequential offload or no offload.")

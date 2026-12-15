@@ -16,6 +16,7 @@ MODES = ("auto", "none", "linear")
 # architecture-specific parameters resident. Never stream arbitrary subclasses.
 _Z_BLOCK = re.compile(r"(?:layers|noise_refiner|context_refiner)\.\d+\.(?:attention|feed_forward|adaLN_modulation)\..+")
 _DIT_BLOCK = re.compile(r"transformer_blocks\.\d+\.(?:attn1|attn2|ff)\..+")
+_SD35_BLOCK = re.compile(r"transformer_blocks\.\d+\.(?:attn|attn2|ff|ff_context|norm1|norm1_context)\..+")
 _WAN_BLOCK = re.compile(r"blocks\.\d+\.(?:attn1|attn2|ffn)\..+")
 # AnimateDiff's motion transformers are frozen, including their temporal
 # attention/MLP weights. Stream their ordinary linear projections, but do not
@@ -31,6 +32,8 @@ def candidates(root, model, torch):
         pattern = _Z_BLOCK
     elif model.startswith(("sana-", "pixart-")) or model == "ltx-2b-095":
         pattern = _DIT_BLOCK
+    elif model == "sd35-medium-diffusers":
+        pattern = _SD35_BLOCK
     elif model == "wan21-1.3b":
         pattern = _WAN_BLOCK
     elif model == "animatediff-lightning-4step" or model in LIGHTNING_MODELS:

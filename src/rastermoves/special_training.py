@@ -18,15 +18,15 @@ from PIL import Image, ImageOps
 
 from .errors import UpscaleError
 from . import training_checkpoint, training_cache
-from . import linear_lora, sprint_training, turbo_training, training_memory
+from . import linear_lora, sprint_training, turbo_training, training_memory, sd35
 
 SANA_MODELS = ("sana-0.6b-512", "sana-1-5-1.6b", "sana-1-5-4.8b")
 Z_IMAGE = "z-image-base-diffusers"
 Z_MODELS = (Z_IMAGE, turbo_training.MODEL)
 PIXART_MODELS = ("pixart-alpha-512-diffusers", "pixart-sigma-diffusers")
 SPRINT_MODELS = sprint_training.SPRINT_MODELS
-RESIDUAL_MODELS = (*PIXART_MODELS, *SPRINT_MODELS, turbo_training.MODEL)
-SPECIAL_TRAINABLE = (*SANA_MODELS, *Z_MODELS, *PIXART_MODELS, *SPRINT_MODELS)
+RESIDUAL_MODELS = (*PIXART_MODELS, *SPRINT_MODELS, turbo_training.MODEL, sd35.MODEL)
+SPECIAL_TRAINABLE = (*SANA_MODELS, *Z_MODELS, *PIXART_MODELS, *SPRINT_MODELS, sd35.MODEL)
 FORMAT = "rastermoves-special-lora-v1"
 
 
@@ -45,11 +45,13 @@ def special_identity(model, cache_dir=None, *, offline=True, cancel=lambda: None
 
 
 def supports_training(model, mode):
-    return (model in (*SANA_MODELS, *PIXART_MODELS, *SPRINT_MODELS) and mode == "generate") or (
+    return (model in (*SANA_MODELS, *PIXART_MODELS, *SPRINT_MODELS, sd35.MODEL) and mode == "generate") or (
         model in Z_MODELS and mode in {"generate", "edit", "repaint"})
 
 
 def is_target(model, name):
+    if model == sd35.MODEL:
+        return sd35.is_target(name)
     if model in PIXART_MODELS:
         return bool(re.fullmatch(r"transformer_blocks\.\d+\.attn[12]\.to_(?:[qkv]|out\.0)", name))
     if model in (*SANA_MODELS, *SPRINT_MODELS):
@@ -68,6 +70,7 @@ def inspect_special_header(reader, metadata):
         target = json.loads(metadata["rastermoves.special_identity"])
         if (not isinstance(target, dict) or target.get("family") != model or target.get("mode") != "generate"
                 or not isinstance(target.get("repo_id"), str)
+                or (model == sd35.MODEL and target.get("repo_id") != sd35.REPO)
                 or not re.fullmatch(r"[0-9a-f]{40}", target.get("revision", ""))):
             raise ValueError("incorrect identity")
     except (KeyError, TypeError, ValueError) as exc:
@@ -184,6 +187,9 @@ def _sana_prompt(pipe, text):
 
 def encode_samples(pipe, items, options, torch, device, dtype, progress, cancel, trigger, *, sample_seeds=None):
     """Cache frozen caption features and architecture-specific latents on CPU."""
+    if options.model == sd35.MODEL:
+        return sd35.encode_samples(pipe, items, options, torch, device, dtype, progress, cancel, trigger,
+                                   sample_seeds=sample_seeds)
     import numpy as np
     from .pipeline import _prepare
 
@@ -257,15 +263,21 @@ def predict_flow(transformer, model, noisy, sigma, embeds, mask, torch):
                        return_dict=False)[0]
 
 
-def optimize_special(transformer, data, parameters, options, torch, device, dtype, generator, progress, cancel):
+def optimize_special(transformer, data, parameters, options, torch, device, dtype, generator, progress, cancel,
+                     *, sd35_grid=None):
     """Real rectified flow optimization on cached latents; rank=alpha PEFT weights."""
     from . import training_batch, training_schedule
     batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     order = list(range(len(data)))
     rng = random.Random(options.seed)
+    is_sd35 = options.model == sd35.MODEL
+    if is_sd35:
+        if sd35_grid is None:
+            raise UpscaleError("SD3.5 requires the pinned training timestep grid.")
+        sd35_grid = sd35_grid.to(device=device, dtype=torch.float32)
     resume = training_checkpoint.begin(transformer, optimizer, parameters, options, rng, order, generator,
-        torch, device, dtype, "special-flow-v1", progress)
+        torch, device, dtype, sd35.OBJECTIVE if is_sd35 else "special-flow-v1", progress)
     for step in range(resume.step, options.steps):
         optimizer.zero_grad(set_to_none=True)
         batch_loss = 0.0
@@ -276,14 +288,22 @@ def optimize_special(transformer, data, parameters, options, torch, device, dtyp
             mask = mask.to(device) if mask is not None else None
             # Use FP32 times and interpolation; endpoints excluded. Uniform sigma
             # is a valid flow objective and does not depend on an inference solver.
-            sigma = torch.rand((clean.shape[0],), generator=generator, device=device, dtype=torch.float32).clamp(0.001, 0.999)
+            if is_sd35:
+                timestep, sigma = sd35.draw_time(sd35_grid, generator, torch, device, clean.shape[0])
+            else:
+                sigma = torch.rand((clean.shape[0],), generator=generator, device=device, dtype=torch.float32).clamp(0.001, 0.999)
             noise = torch.randn(clean.shape, generator=generator, device=device, dtype=torch.float32)
             scale = sigma.view(-1, 1, 1, 1)
             noisy = ((1 - scale) * clean.float() + scale * noise).to(dtype)
             target = noise - clean.float()
 
             with torch.autocast(device_type="cuda", dtype=dtype, enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
-                prediction = predict_flow(transformer, options.model, noisy, sigma, embeds, mask, torch)
+                if is_sd35:
+                    if mask is None:
+                        raise UpscaleError("SD3.5 requires pooled CLIP conditioning.")
+                    prediction = sd35.predict(transformer, noisy, timestep, embeds, mask.to(dtype))
+                else:
+                    prediction = predict_flow(transformer, options.model, noisy, sigma, embeds, mask, torch)
                 if prediction.shape != target.shape:
                     raise UpscaleError("Unexpected special image training prediction shape.")
                 loss = torch.nn.functional.mse_loss(prediction.float(), target)
@@ -401,6 +421,8 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
             raise UpscaleError("SANA snapshot is not a flow-prediction checkpoint.")
         if options.model in Z_MODELS and type(pipe.scheduler).__name__ != "FlowMatchEulerDiscreteScheduler":
             raise UpscaleError("Z-Image snapshot is not a flow-matching checkpoint.")
+        is_sd35 = options.model == sd35.MODEL
+        sd35_grid = sd35.schedule_grid(pipe.scheduler, torch) if is_sd35 else None
         pixart = options.model in PIXART_MODELS
         sprint = options.model in SPRINT_MODELS
         turbo = options.model == turbo_training.MODEL
@@ -432,7 +454,14 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
                 lambda subset, seeds: encode_samples(pipe, subset, options, torch, device, dtype,
                     progress, cancel, trigger, sample_seeds=seeds),
                 torch, progress, cancel, generator=generator, device=device, dtype=dtype,
-                recipe="special-image-v2", items=items, seed=options.seed, trigger=trigger)
+                recipe="sd35-image-v1" if is_sd35 else "special-image-v2", items=items, seed=options.seed, trigger=trigger)
+            if is_sd35:
+                # Drop the three large encoders and VAE even on cache hits.
+                pipe = None
+                gc.collect()
+                torch.cuda.empty_cache()
+                stream_names, memory = training_memory.plan(denoiser, options.model, targets, options.rank,
+                    torch, device, dtype, options.training_offload)
             cancel()
             use_residuals = bool(stream_names) or options.model in RESIDUAL_MODELS
             if stream_names:
@@ -475,7 +504,8 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
                                         dtype, generator, progress, cancel)
                 state = linear_lora.export_adapters(wrappers, "transformer")
             else:
-                steps = optimize_special(denoiser, data, parameters, options, torch, device, dtype, generator, progress, cancel)
+                steps = optimize_special(denoiser, data, parameters, options, torch, device, dtype, generator, progress, cancel,
+                                         sd35_grid=sd35_grid)
                 state = (linear_lora.export_adapters(wrappers, "transformer") if use_residuals else
                          {f"transformer.{key}": value.detach().float().cpu().contiguous()
                           for key, value in get_peft_model_state_dict(denoiser).items()})
@@ -488,6 +518,8 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
                 metadata["rastermoves.objective"] = sprint_training.OBJECTIVE
             elif turbo:
                 metadata["rastermoves.objective"] = turbo_training.OBJECTIVE
+            elif is_sd35:
+                metadata["rastermoves.objective"] = sd35.OBJECTIVE
             save_file(state, str(output), metadata=metadata)
             report = {"base": inventory, "optimizer_steps": steps, "precision": "bf16", "device": device,
                       "runtime_versions": runtime_versions(), "trainable_parameters": sum(p.numel() for p in parameters),
@@ -496,6 +528,9 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
                 report["objective"] = sprint_training.objective_record()
             elif turbo:
                 report["objective"] = turbo_training.objective_record(transitions)
+            elif is_sd35:
+                report["objective"] = {"name": sd35.OBJECTIVE, "training_grid_points": len(sd35_grid),
+                                       "time_density": "logit-normal", "target": "noise-minus-clean"}
             return report
     except torch.cuda.OutOfMemoryError as exc:
         raise UpscaleError("Training exceeded CUDA memory. Try --training-offload linear, lower rank/resolution, a smaller model, or a larger GPU. Inference offload does not apply to training.") from exc

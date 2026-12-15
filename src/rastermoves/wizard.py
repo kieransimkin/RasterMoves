@@ -334,7 +334,7 @@ class DiffusionWizard(LoraPages, MaskPages):
             text = SPECIAL[family].describe() + "\nOfficial Diffusers pipeline; native route is not qualified."
             from .special_training import supports_training
             if supports_training(family, self.mode):
-                text += "\nCaptioned dataset LoRAs supported on this exact Diffusers recipe; CUDA training requires the frozen denoiser to fit."
+                text += "\nCaptioned dataset LoRAs supported on this exact Diffusers recipe; Training supports streaming eligible frozen projections; remaining weights and activations must fit on CUDA."
         elif family in FLUX_MODELS:
             spec = flux_spec(family)
             size = f"{spec.gguf_size / 1e9:.2f} GB " if spec.gguf_size else ""

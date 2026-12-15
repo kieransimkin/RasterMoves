@@ -20,10 +20,51 @@ SANA supports Generate. PixArt Alpha 512 and Sigma 1024 now also support Generat
 with captioned LoRAs on the explicit Diffusers recipes. SANA Sprint 600M and 1.6B
 now offer experimental consistency-aware captioned LoRAs. Z-Image Turbo also
 supports experimental schedule-aware concept/style LoRAs. SDXL Lightning 2/4/8-step
-Diffusers recipes support experimental schedule-aware attention LoRAs. FLUX.3, FLUX Fill,
+Diffusers recipes support experimental schedule-aware attention LoRAs. SD3.5
+Medium supports captioned joint-attention LoRAs on a separate Diffusers recipe.
+FLUX.3, FLUX Fill,
 native-only recipes and restoration models still need appropriate trainers or
 compatible adapter routes.
 Full-weight fine-tuning and other methods are not implemented in this milestone.
+
+## SD3.5 Medium: flow-matching LoRAs
+
+Use the Generate-only `sd35-medium-diffusers` recipe. It loads the official
+[Stability AI snapshot](https://huggingface.co/stabilityai/stable-diffusion-3.5-medium)
+with all three frozen text encoders, the VAE and the 24-block MMDiT-X transformer.
+Accept the model terms and authenticate with Hugging Face before the first
+online run. RasterMoves does not accept terms on your behalf. The existing
+native checkpoint recipe is separate and does not load these trained adapters.
+
+```sh
+rastermoves training run portraits -m sd35-medium-diffusers --steps 10 --rank 4 --resolution 256 --training-offload linear
+rastermoves generate -m sd35-medium-diffusers --dataset portraits 0.7 --prompt "myportrait in a garden" -o sd35.png
+```
+
+The first online access pins a publisher snapshot and its file checksums.
+Only the complete default Diffusers component set is acquired, not duplicate
+precision variants or the original single-file checkpoint. Config and T5 shard
+inventory checks reject incompatible model layouts. The two CLIP encoders and
+T5-XXL encode captions on CPU with a 256-token T5 limit. The pooled CLIP features
+are passed separately to MMDiT-X. VAE posteriors are sampled with per-sample RNG,
+then shifted/scaled using the VAE configuration. Training samples a logit-normal
+index into the original shifted FlowMatch Euler training grid and minimizes
+MSE against noise-minus-clean (without EDM output preconditioning or extra loss
+weighting). Joint image/text and dual self-attention projection LoRAs are FP32;
+base weights remain frozen. Eligible attention, MLP and modulation linears can
+stream from host RAM with the existing autograd path. The three encoders and VAE
+are released before optimizer work, including on encoded-cache hits.
+
+The model uses the same recovery, continuation, incremental cache, preview,
+gradient accumulation and LR schedule contracts. Inference uses independent
+weighted residuals on the exact pinned transformer, not merged weights. The
+initial inference settings are 40 steps and guidance 4.5, with sequential CUDA
+offload by default. This is standard CFG rather than the optional publisher
+skip-layer-guidance recipe. BF16 CUDA training is required; start at 256–512px
+and rank 4–8. Neither 8 GB GPU fit nor 32 GB host fit, speed or trained image
+quality is qualified. The gated model files have not been loaded in offline tests.
+
+See the [pinned SD3 LoRA example](https://github.com/huggingface/diffusers/blob/v0.38.0/examples/dreambooth/train_dreambooth_lora_sd3.py).
 
 ## SDXL Lightning: experimental few-step LoRAs
 
@@ -99,8 +140,9 @@ See [SANA-Sprint](https://hanlab.mit.edu/projects/sana-sprint) and the pinned
 
 ## Low-VRAM training
 
-SANA, SANA Sprint, Z-Image Base/Turbo, PixArt, the eight FLUX.1/2 GGUF
-recipes and Wan/LTX/AnimateDiff support an experimental training-specific
+SANA, SANA Sprint, Z-Image Base/Turbo, PixArt, SD3.5 Medium, the eight
+FLUX.1/2 GGUF recipes, SDXL Lightning and Wan/LTX/AnimateDiff support an
+experimental training-specific
 frozen-linear streaming path. `--training-offload auto`
 is the default. It chooses the resident path when the static estimate fits
 with heuristic activation headroom, otherwise it streams eligible frozen
@@ -264,8 +306,8 @@ on 8 GB. Existing image/video datasets and previously trained weights are unchan
 
 ## Resumable training checkpoints
 
-SD1.5/SDXL, FLUX GGUF, SANA, SANA Sprint, Z-Image Base/Turbo, PixArt and all
-three video trainers share a private optimizer recovery mechanism. It is on by
+SD1.5/SDXL, SDXL Lightning, SD3.5 Medium, FLUX GGUF, SANA, SANA Sprint,
+Z-Image Base/Turbo, PixArt and all three video trainers share a private optimizer recovery mechanism. It is on by
 default: save at step zero (after encoding and adapter initialization), the
 first successful optimizer step, every 25 steps and the final step. Use
 `--checkpoint-every N` to change the interval, or `0` to disable recovery.

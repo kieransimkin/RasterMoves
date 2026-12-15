@@ -10,10 +10,12 @@ from rastermoves.errors import DownloadCancelled, UpscaleError
 
 
 def identity(model):
-    return {"family": model, "mode": "generate", "repo_id": "test/pinned", "revision": "a" * 40}
+    return {"family": model, "mode": "generate", "repo_id": st.sd35.REPO if model == st.sd35.MODEL else "test/pinned", "revision": "a" * 40}
 
 
 def projection(model):
+    if model == st.sd35.MODEL:
+        return "transformer_blocks.0.attn.to_q"
     return "layers.0.attention.to_q" if model in st.Z_MODELS else "transformer_blocks.0.attn1.to_q"
 
 

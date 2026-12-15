@@ -316,7 +316,7 @@ class TrainingDialog:
         self.back_button.configure(state="normal")
         self.next_button.configure(text="Train!", state="normal")
         ttk.Label(self.body, text=f"Dataset: {self.dataset.get()} · outputs remain inside its runs/ folder", wraplength=740).pack(anchor="w", pady=4)
-        ttk.Label(self.body, text="Train SD, FLUX, SANA, Z-Image, PixArt or video attention LoRAs on CUDA. Start with SANA 600M, SANA Sprint 600M or PixArt Alpha at 512px/rank 8. Sprint and Z-Image Turbo few-step LoRAs are experimental; verify the original inference schedules after training; video at 256px/9 frames. Real clips teach motion; AnimateDiff adapts appearance only. Auto streams eligible frozen SANA/Z-Image/PixArt, video and packed FLUX GGUF projections from RAM when GPU memory is tight. Actual fit and speed are unqualified.", wraplength=740).pack(anchor="w", pady=(0, 8))
+        ttk.Label(self.body, text="Train SD, FLUX, SANA, Z-Image, PixArt or video attention LoRAs on CUDA. Start with SANA 600M, SANA Sprint 600M or PixArt Alpha at 512px/rank 8. Sprint and Z-Image Turbo few-step LoRAs are experimental; verify the original inference schedules after training; video at 256px/9 frames. Real clips teach motion; AnimateDiff adapts appearance only. Auto streams eligible frozen SANA/Z-Image/PixArt/SD3.5/SDXL Lightning, video and packed FLUX GGUF projections from RAM when GPU memory is tight. Actual fit and speed are unqualified.", wraplength=740).pack(anchor="w", pady=(0, 8))
         fields = ttk.Frame(self.body)
         fields.pack(fill="x")
         fields.columnconfigure(1, weight=1)
