@@ -239,6 +239,22 @@ take a while because PyTorch, diffusion dependencies, and selected model weights
 large; subsequent launches reuse `.venv` and the gitignored project `models/` folder.
 Extra command-line arguments supplied to any launcher are passed through to the GUI.
 
+Source launchers use uv's `--torch-backend=auto` to choose a driver-compatible
+PyTorch build. They test an actual CUDA tensor operation before launching the GUI.
+If an NVIDIA GPU is visible but an existing CPU-only PyTorch installation is found,
+the launcher replaces torch/torchvision once with the appropriate backend and checks
+again. It reports an actionable error rather than silently using CPU on that machine
+if the GPU still cannot be used. Without a detected NVIDIA GPU, the existing automatic
+MPS/CPU selection remains available. If GPU detection fails, check `nvidia-smi`.
+Set `UV_TORCH_BACKEND=cpu` to opt out of the NVIDIA startup requirement, or set a
+specific supported CUDA backend such as `cu128` when needed. In the GUI choose Device
+`auto` (prefers GPU) or `cuda` explicitly and Precision `auto` (FP16 for CUDA diffusion).
+For an intentional CPU run choose Device `cpu`. The backend setting selects the
+package index; it does not force an already installed, working GPU runtime to CPU.
+On low-VRAM GPUs, select CUDA CPU offload `model` if the diffusion model does not fit.
+This changes source launchers only, not native installers or the ONNX runtime.
+If uv does not support `--torch-backend`, update uv before restarting.
+
 Choose the project, open an image, select one or more models and click **Upscale / compare**.
 Missing weights are downloaded, verified and installed automatically under that project's
 `models/weights/`; provider caches and partial downloads also stay below `models/`.

@@ -49,9 +49,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "uv could not create .venv." }
     }
 
-    Write-Host "[RasterMoves] Installing/updating GUI, upscaling and refinement dependencies..."
-    & $uv pip install --python .venv -e ".[all,refine,extra-arches,gui]"
-    if ($LASTEXITCODE -ne 0) { throw "uv could not install RasterMoves dependencies." }
+    & ".\.venv\Scripts\python.exe" scripts/prepare_gui_environment.py $uv
+    if ($LASTEXITCODE -ne 0) { throw "RasterMoves dependency installation or GPU verification failed. See diagnostics above." }
 
     Write-Host "[RasterMoves] Starting GUI..."
     & ".\.venv\Scripts\rastermoves-gui.exe" @GuiArgs

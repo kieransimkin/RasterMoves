@@ -36,8 +36,7 @@ if not exist ".venv\pyvenv.cfg" (
     if errorlevel 1 goto :failed
 )
 
-echo [RasterMoves] Installing/updating GUI, upscaling and refinement dependencies...
-"%UV_EXE%" pip install --python .venv -e ".[all,refine,extra-arches,gui]"
+".venv\Scripts\python.exe" scripts\prepare_gui_environment.py "%UV_EXE%"
 if errorlevel 1 goto :failed
 
 echo [RasterMoves] Starting GUI...

@@ -38,8 +38,7 @@ if [[ ! -f ".venv/pyvenv.cfg" ]]; then
     "$UV" venv --python 3.12 .venv
 fi
 
-echo "[RasterMoves] Installing/updating GUI, upscaling and refinement dependencies..."
-"$UV" pip install --python .venv -e ".[all,refine,extra-arches,gui]"
+".venv/bin/python" scripts/prepare_gui_environment.py "$UV"
 
 echo "[RasterMoves] Starting GUI..."
 if [[ -x ".venv/bin/rastermoves-gui" ]]; then
