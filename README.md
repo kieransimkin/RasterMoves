@@ -173,7 +173,9 @@ setup](docs/RESTORATION.md), including estimated hardware targets and SUPIR lice
 or `rastermoves training`. Every dataset is self-contained under
 `training/<name>/`, including original images, captions, run manifests, logs and
 learned `.safetensors` weights. SD1.5/SDXL LoRA training supports base, local and
-inpainting checkpoints using CUDA. Select a dataset on the inference LoRA page
+inpainting checkpoints using CUDA. FLUX.1 Dev/Schnell/Kontext and FLUX.2 Klein
+variants support captioned-image concept/style LoRAs on frozen GGUF bases;
+training requires more VRAM than inference. Select a dataset on the inference LoRA page
 (or `--dataset NAME WEIGHT`): a missing or stale adapter opens the training flow;
 completed weights are reused from their dataset, never copied into `models/lora/`.
 See [training workflows](docs/TRAINING.md) for commands, hardware guidance and
@@ -187,7 +189,9 @@ with CUDA BF16 compute and low-VRAM group CPU offload by default. This loads the
 8.29 GB quantized transformer and separately verified official CLIP/T5/VAE
 components (first-use Hugging Face access required), not the full-precision
 transformer. See the [FLUX guide](docs/DIFFUSION.md#flux1-dev-gguf-q5_k_s-cuda)
-for setup, licence and memory requirements. FLUX LoRAs and Repaint are not yet supported.
+for setup, licence and memory requirements. Dataset-trained FLUX adapters use CUDA
+Diffusers, not native GGUF merging. Third-party FLUX adapters and FLUX Fill training
+are not implemented.
 Edit additionally offers **FLUX.1 Kontext Dev · GGUF Q5_K_S**
 (`flux1-kontext-dev-q5-k-s`), a reference-image-conditioned instruction editor.
 Choose an image, select Kontext, and describe what should change (and what should

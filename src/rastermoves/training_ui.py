@@ -12,7 +12,7 @@ from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import DownloadCancelled, UpscaleError
 from .training import (TRAINABLE, TrainingOptions, create_dataset, dataset_dir, datasets,
                        import_images, require_captioned, samples, set_caption, set_trigger,
-                       train_dataset, _read_json)
+                       train_dataset, training_supported, training_resolution, _read_json)
 
 
 class TrainingDialog:
@@ -68,7 +68,7 @@ class TrainingDialog:
             family, checkpoint, mode = target
             self.model.set("local:" + checkpoint if checkpoint else family)
             self.mode.set(mode)
-            self.resolution.set("512" if family == "sd15" else "768")
+            self.resolution.set(str(training_resolution(family)))
         self.show_dataset()
 
     def guarded(self, fn):
@@ -227,7 +227,7 @@ class TrainingDialog:
         self.back_button.configure(state="normal")
         self.next_button.configure(text="Train!", state="normal")
         ttk.Label(self.body, text=f"Dataset: {self.dataset.get()} · outputs remain inside its runs/ folder", wraplength=740).pack(anchor="w", pady=4)
-        ttk.Label(self.body, text="Train UNet attention LoRAs on SD1.5 or SDXL. CUDA required; start with 512px / rank 8 on 8 GB cards and 768px on larger cards. Actual memory depends on the model. Repaint uses synthetic masks.", wraplength=740).pack(anchor="w", pady=(0, 8))
+        ttk.Label(self.body, text="Train SD UNet or FLUX transformer attention LoRAs. CUDA required. For FLUX, start with Klein Base 4B, 512px or lower, rank 8; the full frozen GGUF base must fit in VRAM for backpropagation. FLUX learns subjects/styles from captions, not paired edits or masks. Distilled models may lose few-step quality.", wraplength=740).pack(anchor="w", pady=(0, 8))
         fields = ttk.Frame(self.body)
         fields.pack(fill="x")
         fields.columnconfigure(1, weight=1)
@@ -240,7 +240,11 @@ class TrainingDialog:
                                     ("Square training resolution", self.resolution, None), ("Learning rate", self.rate, None),
                                     ("Seed", self.seed, None), ("CUDA device", self.device, None),
                                     ("Precision", self.precision, ("auto", "bf16", "fp16", "fp32"))]:
-            rows.append((label, ttk.Entry(fields, textvariable=var) if choices is None else ttk.Combobox(fields, textvariable=var, values=choices, state="readonly")))
+            widget = (ttk.Entry(fields, textvariable=var) if choices is None else
+                      ttk.Combobox(fields, textvariable=var, values=choices, state="readonly"))
+            if label == "Precision":
+                self.precision_picker = widget
+            rows.append((label, widget))
         for i, (label, widget) in enumerate(rows):
             ttk.Label(fields, text=label).grid(row=i, column=0, sticky="w", padx=(0, 8), pady=4)
             widget.grid(row=i, column=1, sticky="ew", pady=4)
@@ -249,17 +253,27 @@ class TrainingDialog:
 
     def refresh_models(self):
         found, _ = discover_checkpoints(self.cache, mode=self.mode.get())
-        choices = (*TRAINABLE, *("local:" + info.name for info in found if info.family in TRAINABLE))
+        choices = (*(family for family in TRAINABLE if training_supported(family, self.mode.get())),
+                   *("local:" + info.name for info in found if training_supported(info.family, self.mode.get())))
         self.model_picker.configure(values=choices)
         if not self.target and self.model.get() not in choices:
             self.model.set("sd15")
             self.model_defaults()
+        self.update_precision_choices()
+
+    def update_precision_choices(self):
+        from .flux import FLUX_MODELS
+        choices = ("auto", "bf16", "fp32") if self.model.get() in FLUX_MODELS else ("auto", "bf16", "fp16", "fp32")
+        self.precision_picker.configure(values=choices)
+        if self.precision.get() not in choices:
+            self.precision.set("auto")
 
     def model_defaults(self):
         family = self.model.get()
         if family.startswith("local:"):
             family = resolve_checkpoint(family[6:], self.cache, mode=self.mode.get()).family
-        self.resolution.set("512" if family == "sd15" else "768")
+        self.resolution.set(str(training_resolution(family)))
+        self.update_precision_choices()
 
     def options(self):
         family, checkpoint, mode = (self.target if self.target else (self.model.get(), None, self.mode.get()))

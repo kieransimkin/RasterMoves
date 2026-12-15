@@ -7,7 +7,7 @@ import sys
 
 from .errors import UpscaleError
 from .lora import LoraSelection
-from .training import (TrainingOptions, create_dataset, dataset_dir, datasets, import_images,
+from .training import (TRAINABLE, TrainingOptions, create_dataset, dataset_dir, datasets, import_images,
                        ready_adapter, samples, set_caption, set_trigger, train_dataset, IMAGE_SUFFIXES)
 
 
@@ -30,9 +30,9 @@ def add_arguments(commands):
     trigger = sub.add_parser("trigger", help="Set the dataset activation phrase (invalidates old automatic selections).")
     trigger.add_argument("name")
     trigger.add_argument("phrase")
-    train = sub.add_parser("run", help="Train an SD1.5/SDXL LoRA; retain output inside the dataset.")
+    train = sub.add_parser("run", help="Train a model-specific SD or FLUX LoRA; retain output inside the dataset.")
     train.add_argument("name")
-    train.add_argument("-m", "--model", choices=["sd15", "sdxl"])
+    train.add_argument("-m", "--model", choices=TRAINABLE)
     train.add_argument("--checkpoint", help="Relative local SD checkpoint in models/checkpoints.")
     train.add_argument("--mode", choices=["generate", "edit", "repaint"], default="generate")
     train.add_argument("--steps", type=int, default=600)
@@ -93,6 +93,11 @@ def select_datasets(args, model, checkpoint):
     pending = getattr(args, "dataset", ())
     if not pending:
         return ()
+    from .training import training_supported
+    if not training_supported(model, args.command):
+        raise UpscaleError(f"No compatible training recipe for {model} / {args.command}.")
+    if args.device.startswith(("vulkan", "metal")):
+        raise UpscaleError("Dataset adapters require CUDA Diffusers (or SD CPU/MPS); choose a compatible device before training.")
     if args.strict_checksums:
         raise UpscaleError("Locally trained LoRAs have no publisher checksum; disable strict checksums.")
     if args.backend == "sd.cpp":

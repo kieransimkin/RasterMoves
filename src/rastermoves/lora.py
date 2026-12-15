@@ -176,8 +176,12 @@ def inspect_lora(path, name=None):
         with safe_open(str(path), framework="np") as reader:
             metadata = reader.metadata() or {}
             keys = set(reader.keys())
-            evidence = _metadata_family(metadata)
             trigger_words, trigger_source = _extract_trigger_words(metadata)
+            if metadata.get("rastermoves.format") == "rastermoves-flux-lora-v1":
+                from .flux_training import inspect_flux_header
+                family, _targets = inspect_flux_header(reader, metadata)
+                return LocalLora(name or path.name, path, family, None, ("transformer",), trigger_words, trigger_source)
+            evidence = _metadata_family(metadata)
             consumed, components, channels = set(), set(), set()
             count = 0
             for key in sorted(keys):
@@ -375,10 +379,12 @@ def prepare_loras(options, cache_dir, *, strict_checksums=False):
              for selection in options.loras]
     if len({info.path.resolve() for _, info in items}) != len(items):
         raise UpscaleError("The same LoRA file was selected more than once.")
-    try:
-        import peft  # noqa: F401 - required by Diffusers adapter loading
-    except Exception as exc:
-        raise UpscaleError("LoRA support requires a working PEFT runtime; reinstall rastermoves[refine].") from exc
+    from .flux import FLUX_MODELS
+    if options.model not in FLUX_MODELS:
+        try:
+            import peft  # noqa: F401 - required by SD Diffusers adapter loading
+        except Exception as exc:
+            raise UpscaleError("LoRA support requires a working PEFT runtime; reinstall rastermoves[refine].") from exc
     return items
 
 

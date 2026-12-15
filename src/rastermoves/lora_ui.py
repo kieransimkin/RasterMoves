@@ -173,7 +173,9 @@ class LoraPages:
                 self.lora_selected = ()
                 self.dataset_adapters = ()
                 self.lora_list.delete(0, tk.END)
-                self.lora_status.configure(text="LoRA adapters are not supported by this model recipe yet. Continue without adapters.")
+                hint = ("External FLUX LoRA files are not supported; select a dataset below to train or use its exact matching adapter."
+                        if family in FLUX_MODELS else "LoRA adapters are not supported by this model recipe yet. Continue without adapters.")
+                self.lora_status.configure(text=hint)
                 return
             found, skipped = discover_loras(self.cache, family=family, mode=self.mode)
         except (OSError, UpscaleError) as exc:

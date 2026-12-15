@@ -330,7 +330,7 @@ class DiffusionWizard(LoraPages, MaskPages):
             auxiliary = "Qwen3/VAE" if family in KLEIN_MODELS else "CLIP/T5/VAE"
             text = (title + "\n" + model_description(family) + "\nDiffusers: NVIDIA CUDA required, BF16 and layer-group CPU offload. "
                     f"The {size}quantized transformer is reused or downloaded ({spec.gguf_filename}), along with "
-                    f"separate {auxiliary} components. Default: {spec.steps} steps. FLUX LoRAs and Repaint are not yet supported for this variant.")
+                    f"separate {auxiliary} components. Default: {spec.steps} steps. Captioned dataset LoRAs use Diffusers CUDA; masked Repaint and arbitrary external LoRAs are unsupported.")
         elif info:
             text = f"Local checkpoint: {info.name}\n{title}\n" + model_description(family)
         else:

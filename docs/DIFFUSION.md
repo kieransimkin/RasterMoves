@@ -67,9 +67,10 @@ on any given GPU require live testing. Offload incurs PCIe transfers.
 
 Default guidance is 3.5; a nonempty negative prompt enables true CFG at 2.0,
 which adds a second denoising pass. Generate dimensions are multiples of 16;
-Edit edge-pads to 16 then crops and preserves source dimensions/alpha. Standard
-SD LoRAs, FLUX adapters, arbitrary GGUF variants and FLUX Repaint/Fill are outside
-this integration. Existing SD workflows keep their defaults. The output report
+Edit edge-pads to 16 then crops and preserves source dimensions/alpha. SD LoRAs
+are incompatible. Dataset-trained FLUX adapters are supported through CUDA
+Diffusers; arbitrary GGUF variants and third-party FLUX adapters are not.
+Existing SD workflows keep their defaults. The output report
 records the pinned GGUF SHA-256/quantization, auxiliary inventory, compute dtype,
 actual offload mode and true CFG scale.
 
@@ -81,8 +82,8 @@ editing model, not the hosted Pro/Max API or an ordinary img2img sampler. The
 native Diffusers `FluxKontextPipeline` conditions on the reference image
 and creates new latents; the prompt should describe the change and what to keep.
 There is no denoise-strength slider or `--strength` option for this model. The
-existing LoRA page explains that FLUX adapters are not supported; continue
-without adapters. Repaint and Generate do not offer this entry.
+LoRA page accepts matching dataset-trained FLUX concept/style adapters. Repaint
+and Generate do not offer this entry.
 
 ```sh
 python -m pip install -e '.[refine]'
@@ -172,9 +173,10 @@ are in `src/rastermoves/flux.py`.
 
 Reference-conditioned edits retain the source output size and alpha, but Klein's
 native pipeline may resize its conditioning image. Negative prompt text is not
-accepted for these six models; Base uses configurable guidance. FLUX LoRAs,
-Repaint, other GGUF quantizations and arbitrary checkpoint formats remain outside
-this integration. Live inference and VRAM performance require separate validation.
+accepted for these six models; Base uses configurable guidance. Matching
+dataset-trained FLUX LoRAs use CUDA Diffusers. Third-party adapters, other GGUF
+quantizations and arbitrary checkpoint formats remain outside this integration.
+Live inference and VRAM performance require separate validation.
 
 ## Local checkpoints
 

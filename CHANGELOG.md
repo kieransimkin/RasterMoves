@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add frozen-GGUF FLUX.1/FLUX.2 Klein dataset LoRA training and independently weighted CUDA Diffusers inference adapters.
 - Bound Generate/Edit/Repaint inference resolution independently of final dimensions for both engines; crop large repaint masks with context, preserve unselected pixels, and avoid oversized training crop intermediates.
 - Add private captioned training datasets, CUDA SD1.5/SDXL LoRA training, CLI and modal wizard with train-if-missing inference selection; keep all learned weights and provenance within each dataset.
 - Add native SD-Turbo, five additional Real-ESRGAN variants and updated descriptions for existing models and a dedicated SeedVR2/SUPIR still-image restoration wizard and CLI with model descriptions and provenance.

@@ -26,7 +26,9 @@ from .errors import DownloadCancelled, UpscaleError
 from .network import atomic_json
 from .paths import cache_dir as resolve_cache
 
-TRAINABLE = ("sd15", "sdxl")
+from .flux import FLUX_MODELS, KONTEXT_MODEL, flux_spec, resolve_flux_component
+
+TRAINABLE = ("sd15", "sdxl", *FLUX_MODELS)
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 TRAINING_PREFIX = "training:"
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
@@ -231,15 +233,35 @@ def require_captioned(folder):
 
 
 def training_supported(model, mode="generate"):
-    # These are the only current recipes with both a trainable PyTorch base and
-    # a matching, independently weighted adapter loader in RasterMoves.
-    return model in TRAINABLE and mode in {"generate", "edit", "repaint"}
+    # Only recipes with both a trainer and a compatible inference loader.
+    if model in FLUX_MODELS:
+        return mode == "edit" or (mode == "generate" and model != KONTEXT_MODEL)
+    return model in {"sd15", "sdxl"} and mode in {"generate", "edit", "repaint"}
 
 
-def target_identity(model, checkpoint, mode, cache_dir=None, *, full=False, cancel=lambda: None):
+def training_route(model, mode):
+    return "edit" if model == KONTEXT_MODEL else "repaint" if mode == "repaint" else "generate"
+
+
+def training_resolution(model):
+    # Keep training at a conservative starting size on consumer GPUs.
+    return 512 if model == "sd15" or model in FLUX_MODELS else 768
+
+
+def target_identity(model, checkpoint, mode, cache_dir=None, *, full=False, cancel=lambda: None, offline=False):
     if not training_supported(model, mode):
         raise UpscaleError(f"No training provider and compatible adapter loader for {model} / {mode} yet.")
-    route = "repaint" if mode == "repaint" else "generate"
+    route = training_route(model, mode)
+    if model in FLUX_MODELS:
+        if checkpoint:
+            raise UpscaleError("FLUX training uses the exact catalogued GGUF transformer, not a local SD checkpoint.")
+        spec = flux_spec(model)
+        # In a selector, never resolve a mutable branch over the network. The
+        # first actual training run may establish the official auxiliary pin.
+        base = resolve_flux_component(model, cache_dir, offline=offline or not full)
+        return {"family": model, "mode": route, "repo_id": base.repo_id, "revision": base.revision,
+                "gguf_repo": spec.gguf_repo, "gguf_revision": spec.gguf_revision,
+                "gguf_sha256": spec.gguf_sha256}
     if checkpoint:
         info = resolve_checkpoint(checkpoint, cache_dir, mode=route)
         if info.family != model:
@@ -278,12 +300,12 @@ def _adapter_record(name, cache_dir=None):
 def resolve_trained_adapter(name, cache_dir=None, *, family, mode, checkpoint=None, verify_target=False):
     _folder, path, record = _adapter_record(name, cache_dir)
     target = record.get("target", {})
-    if target.get("family") != family or target.get("mode") != ("repaint" if mode == "repaint" else "generate"):
+    if target.get("family") != family or target.get("mode") != training_route(family, mode) or not training_supported(family, mode):
         raise UpscaleError("Training adapter is for another model or workflow.")
     if verify_target:
         # Explicit old run references remain usable for reproducibility; the
         # dataset selector itself only selects runs matching current data.
-        expected = target_identity(family, checkpoint, mode, cache_dir, full=True)
+        expected = target_identity(family, checkpoint, mode, cache_dir, full=True, offline=True)
         if not _matches(target, expected):
             raise UpscaleError("Training adapter is for a different or changed base checkpoint. Select the dataset to train again.")
         if sha256_file(path) != record.get("adapter_sha256"):
@@ -293,10 +315,19 @@ def resolve_trained_adapter(name, cache_dir=None, *, family, mode, checkpoint=No
 
 def ready_adapter(name, model, checkpoint, mode, cache_dir=None):
     folder = dataset_dir(name, cache_dir)
-    expected = target_identity(model, checkpoint, mode, cache_dir)
+    # Avoid resolving an unpinned auxiliary snapshot when there is no prior run.
+    runs = list((folder / "runs").iterdir())
+    if not any(run.is_dir() and not run.is_symlink() and (run / "run.json").is_file() for run in runs):
+        return None
+    try:
+        expected = target_identity(model, checkpoint, mode, cache_dir)
+    except UpscaleError:
+        if model in FLUX_MODELS and flux_spec(model).component is None:
+            return None  # KV's auxiliary pin can be established by training.
+        raise
     stamp = dataset_stamp(folder)
     ready = []
-    for run in (folder / "runs").iterdir():
+    for run in runs:
         if run.is_symlink() or not run.is_dir() or not _RUN.fullmatch(run.name):
             continue
         ref = f"{TRAINING_PREFIX}{name}/{run.name}"
@@ -325,11 +356,13 @@ class TrainingOptions:
 
     def __post_init__(self):
         if self.resolution is None:
-            object.__setattr__(self, "resolution", 512 if self.model == "sd15" else 768)
+            object.__setattr__(self, "resolution", training_resolution(self.model))
 
     def validate(self):
         if not training_supported(self.model, self.mode):
-            raise UpscaleError("LoRA training is currently implemented for SD1.5 and SDXL only.")
+            raise UpscaleError("No supported LoRA training recipe for this model/workflow. FLUX supports captioned subject/style training, not masked repaint.")
+        if self.model in FLUX_MODELS and (self.checkpoint or self.precision == "fp16"):
+            raise UpscaleError("FLUX GGUF training uses the exact catalogued base and auto/BF16/FP32 precision.")
         if type(self.steps) is not int or not 1 <= self.steps <= 100000:
             raise UpscaleError("Training steps must be 1–100000.")
         if type(self.rank) is not int or not 1 <= self.rank <= 128:
@@ -348,6 +381,7 @@ class TrainingOptions:
 def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None, cancelled=None):
     """Create a new run; publish an adapter only after successful training and checks."""
     from .training_backend import train_sd_lora
+    from .flux_training import train_flux_lora
     from .lora import inspect_lora
     options.validate()
     folder = dataset_dir(name, cache_dir)
@@ -376,7 +410,7 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             report(None, "Fingerprinting captioned dataset and selected base checkpoint")
             stamp = dataset_stamp(folder)
             fingerprint = dataset_stamp(folder, full=True, cancel=cancel)
-            target = target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel)
+            target = target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel, offline=offline)
             trigger = _read_json(folder / "dataset.json")["trigger"]
             manifest.update(target=target, dataset_stamp=stamp, dataset_sha256=fingerprint,
                             image_count=len(items), trigger=trigger)
@@ -384,12 +418,13 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             # Snapshot the exact caption set for audit/reproduction; originals
             # remain in images/ (no copies of trained weights outside this run).
             atomic_json(run / "captions.json", [{"image": s.path.name, "caption": s.caption} for s in items])
-            inventory = train_sd_lora(options, items, partial, trigger=trigger, cache_dir=cache_dir,
-                                      offline=offline, progress=report, cancel=cancel)
+            trainer = train_flux_lora if options.model in FLUX_MODELS else train_sd_lora
+            inventory = trainer(options, items, partial, trigger=trigger, cache_dir=cache_dir,
+                                offline=offline, progress=report, cancel=cancel)
             cancel()
             report(None, "Validating trained adapter and dataset identity")
             if (dataset_stamp(folder) != stamp or dataset_stamp(folder, full=True, cancel=cancel) != fingerprint
-                    or target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel) != target):
+                    or target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel, offline=True) != target):
                 raise UpscaleError("Training data or base weights changed during the run; train again.")
             info = inspect_lora(partial)
             if not info.supports(options.model, options.mode):

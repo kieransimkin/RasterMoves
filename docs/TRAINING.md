@@ -5,9 +5,12 @@ share the same dataset store and trainer. The first supported recipes are SD1.5
 and SDXL UNet-attention LoRAs, including trusted four-channel local checkpoints
 and separate nine-channel inpainting checkpoints. Generate and Edit share the
 same base-model run; Repaint uses its own run with synthetic rectangular masks.
-FLUX, Klein, Z-Image, SANA, other diffusion architectures and restoration models
-need additional trainers AND inference adapter support. They must not be offered
-as trainable just because the architecture supports fine-tuning elsewhere.
+FLUX.1 Dev, Schnell and Kontext, plus FLUX.2 Klein 4B/9B, Base 4B/9B and
+9B KV have a separate frozen-GGUF attention LoRA trainer. Kontext supports
+Edit only; other FLUX.1/2 entries support Generate and Edit. These train concepts
+and styles from captioned images, not paired instruction edits or masks.
+FLUX.3, FLUX Fill, Z-Image, SANA and restoration models still need compatible
+trainers and inference adapters.
 Full-weight fine-tuning and other methods are not implemented in this milestone.
 
 ## Dataset storage
@@ -52,7 +55,7 @@ of private datasets; the run records do not duplicate every original image.
 1. Choose **Training** from the initial chooser, then create/select a named dataset.
 2. Import images and review their captions using the image preview. Optionally
    specify an activation phrase. Save captions or navigate to the next page.
-3. Select SD1.5/SDXL or a compatible local checkpoint, workflow, rank, resolution,
+3. Select SD1.5/SDXL, FLUX.1/2 or a compatible local SD checkpoint, workflow, rank, resolution,
    optimizer steps, learning rate, seed and CUDA compute precision. Click Train.
 4. In Generate, Edit or Repaint, select any dataset in the LoRA step. An untrained
    or outdated dataset prompts for training and opens the same wizard, with model
@@ -71,6 +74,8 @@ rastermoves generate -m sd15 --dataset portraits 0.8 --prompt "myportrait, stand
 rastermoves edit input.png -m sd15 --dataset portraits 0.6 --prompt "myportrait, studio lighting" -o edited.png
 rastermoves training run portraits -m sdxl --steps 600 --rank 8 --resolution 768
 rastermoves training run portraits -m sd15 --mode repaint --steps 600
+rastermoves training run portraits -m flux2-klein-base-4b-q5-k-s --steps 600 --rank 8 --resolution 512
+rastermoves generate -m flux2-klein-base-4b-q5-k-s --dataset portraits 0.8 --prompt "myportrait in a garden" -o klein.png
 ```
 
 `training list`, `training show`, `training caption` and `training trigger` allow
@@ -85,10 +90,30 @@ trained for one checkpoint cannot accidentally be applied to another. Training
 adapters require Diffusers for inference; Auto chooses it when adapters are
 selected. Publisher-only strict checksum mode does not accept local adapters.
 
+## FLUX training
+
+The quantized transformer is frozen, not dequantized into a second full checkpoint.
+The trainer uses differentiable native GGUF linear operations, rectified-flow loss,
+FP32 rank-sized attention residuals, AdamW and gradient checkpointing. FLUX.2
+uses its own patchified, batch-normalized latent representation. Text embeddings
+and image latents are prepared once; text encoders can run on CPU when necessary.
+Only the residual matrices are saved inside the dataset run. The adapter identifies
+the exact GGUF hash and model revision; it is not a general third-party FLUX LoRA.
+Inference loads these residuals with independent weights through CUDA Diffusers;
+Auto selects Diffusers when adapters are present. No native merge is attempted.
+
+Start with Klein Base 4B, rank 8 and 256–512 pixels. The entire frozen transformer
+plus activations, dequantization workspace and gradients must fit in GPU memory;
+training does not use inference-only CPU group-offload hooks. 8 GB is not a
+qualified minimum, and the 9B/12B variants can require substantially more VRAM.
+Use BF16 or FP32. Distilled models may lose their few-step quality; prefer Base
+for training. A captioned-image objective is not instruction-pair editing training
+or re-distillation, even when the resulting adapter is used in Edit.
+
 ## Training settings and constraints
 
 CUDA and the existing `refine` extra (PyTorch, Diffusers, PEFT) are required.
-The trainer freezes VAE/text encoders and stages their encoding separately on the
+The SD trainer freezes VAE/text encoders and stages their encoding separately on the
 GPU. It trains only UNet attention LoRA parameters with AdamW, batch size one,
 gradient checkpointing, mixed precision (BF16 preferred, FP16 loss scaling) and
 noise-prediction loss, using the source model's DDPM configuration. Inpainting
@@ -104,6 +129,6 @@ this implementation. Local training adapter hashes are not sent to Civitai.
 
 Synthetic dataset, model identity, cancellation and actual small Torch optimizer
 tests exercise the implementation without downloads. Pretrained CUDA training,
-real adapter loading with Diffusers/PEFT and VRAM measurements require separate
+real quantized FLUX/SD adapter loading and VRAM measurements require separate
 qualification on the target machine. No training or large model downloads occur
 merely by installing the patch.

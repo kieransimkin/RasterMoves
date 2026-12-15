@@ -135,7 +135,11 @@ class DiffusionOptions:
             if self.checkpoint is not None:
                 raise UpscaleError("Select the built-in FLUX GGUF model; place the exact published GGUF in models/checkpoints if available.")
             if self.loras:
-                raise UpscaleError("FLUX LoRA loading is not implemented; SD adapters are incompatible.")
+                from .training import TRAINING_PREFIX
+                if any(not selection.name.startswith(TRAINING_PREFIX) for selection in self.loras):
+                    raise UpscaleError("FLUX currently accepts its own trained dataset LoRAs only; SD and unverified external adapters are incompatible.")
+                if self.backend == "sd.cpp" or self.device.startswith(("vulkan", "metal")):
+                    raise UpscaleError("Trained FLUX LoRAs require the CUDA Diffusers backend; choose auto or diffusers.")
             if self.backend != "sd.cpp" and self.device not in {"auto", "cuda"} and not self.device.startswith("cuda:") and not (self.backend == "auto" and self.device.startswith(("vulkan", "metal"))):
                 raise UpscaleError("FLUX GGUF currently requires NVIDIA CUDA.")
             if self.offload == "sequential":
@@ -509,7 +513,7 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
     if options.model in SPECIAL:
         return load_special(options, cache_dir=cache_dir, offline=offline, strict_checksums=strict_checksums, progress=progress, cancelled=cancelled)
     if options.loras:
-        _status(progress, "Checking selected local LoRA adapters and PEFT runtime")
+        _status(progress, "Checking selected local LoRA adapters and base-model identity")
     _cancel(cancelled)
     loras = prepare_loras(options, cache_dir, strict_checksums=strict_checksums)
     _cancel(cancelled)
@@ -581,9 +585,15 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
 
                 return sha256_file(path, progress=on_bytes)
 
-            inventory["loras"] = load_loras(pipe, loras, status=lambda message: _status(progress, message),
-                                           hash_file=hash_lora, cancel=lambda: _cancel(cancelled))
-            inventory["peft_version"] = version("peft")
+            if is_flux:
+                from .flux_training import load_flux_loras
+                inventory["loras"] = load_flux_loras(pipe, options.model, loras, dtype=dtype, cache_dir=cache_dir,
+                    status=lambda message: _status(progress, message), hash_file=hash_lora,
+                    cancel=lambda: _cancel(cancelled))
+            else:
+                inventory["loras"] = load_loras(pipe, loras, status=lambda message: _status(progress, message),
+                                               hash_file=hash_lora, cancel=lambda: _cancel(cancelled))
+                inventory["peft_version"] = version("peft")
         _status(progress, "Configuring VAE tiling and inference memory settings")
         if is_flux:
             configure_flux_memory(pipe, torch, device, offload, lambda text: _status(progress, text),

@@ -1,7 +1,7 @@
 # Native image diffusion (stable-diffusion.cpp)
 
 RasterMoves prefers an installed compatible native engine in **Auto** mode. It
-continues to use Diffusers for SD LoRAs, existing dedicated SD inpainting, Klein KV,
+continues to use Diffusers for SD and dataset-trained FLUX LoRAs, existing dedicated SD inpainting, Klein KV,
 and the explicit SANA/Z-Image Diffusers variants. If a native run fails, it reports
 that failure instead of silently starting an alternative multi-GB download.
 Only image-output recipes are exposed. Language/vision encoders are components,
@@ -66,7 +66,7 @@ required. GPU budget estimates assume sufficient system RAM and disk space;
 16–32 GB of RAM or more is advisable with large quantized models. Full BF16
 SANA/Z-Image checkpoints and 20B models may need more. Native SD1.5 does not
 include the Diffusers safety checker; choose Diffusers for that existing pipeline.
-Native LoRA support is not yet integrated; existing SD LoRA workflows stay on
+Native LoRA support is not yet integrated; SD and dataset-trained FLUX LoRA workflows stay on
 Diffusers. Native Qwen 2.1 generation preserves alpha if the engine returns RGBA;
 editing preserves the input alpha, consistent with the current wizard.
 
