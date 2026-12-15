@@ -17,7 +17,7 @@ import re
 from PIL import Image, ImageOps
 
 from .errors import UpscaleError
-from . import training_checkpoint
+from . import training_checkpoint, training_cache
 from . import linear_lora, sprint_training, turbo_training, training_memory
 
 SANA_MODELS = ("sana-0.6b-512", "sana-1-5-1.6b", "sana-1-5-4.8b")
@@ -182,7 +182,7 @@ def _sana_prompt(pipe, text):
                               complex_human_instruction=instruction)
 
 
-def encode_samples(pipe, items, options, torch, device, dtype, progress, cancel, trigger):
+def encode_samples(pipe, items, options, torch, device, dtype, progress, cancel, trigger, *, sample_seeds=None):
     """Cache frozen caption features and architecture-specific latents on CPU."""
     import numpy as np
     from .pipeline import _prepare
@@ -195,23 +195,24 @@ def encode_samples(pipe, items, options, torch, device, dtype, progress, cancel,
     with torch.no_grad():
         for i, sample in enumerate(items, 1):
             cancel()
-            caption = sample.caption
-            if trigger and trigger.casefold() not in caption.casefold():
-                caption = f"{trigger}, {caption}"
-            progress(100 * (i - 1) / len(items), f"Encoding captions on CPU · {i}/{len(items)}")
-            if z:
-                embeds, _ = pipe.encode_prompt(caption, device="cpu", do_classifier_free_guidance=False)
-                text.append(([e.detach().to(device="cpu", dtype=dtype) for e in embeds], None))
-            elif pixart:
-                embeds, mask, _, _ = pipe.encode_prompt(caption, device="cpu",
-                    do_classifier_free_guidance=False, clean_caption=False)
-                text.append((embeds.detach().to(device="cpu", dtype=dtype), mask.detach().cpu()))
-            elif sprint:
-                embeds, mask = sprint_training.encode_prompt(pipe, caption)
-                text.append((embeds.detach().to(device="cpu", dtype=dtype), mask.detach().cpu()))
-            else:
-                embeds, mask, _, _ = _sana_prompt(pipe, caption)
-                text.append((embeds.detach().to(device="cpu", dtype=dtype), mask.detach().cpu()))
+            with training_cache.sample_rng(torch, "cpu", sample_seeds, sample, phase="caption"):
+                caption = sample.caption
+                if trigger and trigger.casefold() not in caption.casefold():
+                    caption = f"{trigger}, {caption}"
+                progress(100 * (i - 1) / len(items), f"Encoding captions on CPU · {i}/{len(items)}")
+                if z:
+                    embeds, _ = pipe.encode_prompt(caption, device="cpu", do_classifier_free_guidance=False)
+                    text.append(([e.detach().to(device="cpu", dtype=dtype) for e in embeds], None))
+                elif pixart:
+                    embeds, mask, _, _ = pipe.encode_prompt(caption, device="cpu",
+                        do_classifier_free_guidance=False, clean_caption=False)
+                    text.append((embeds.detach().to(device="cpu", dtype=dtype), mask.detach().cpu()))
+                elif sprint:
+                    embeds, mask = sprint_training.encode_prompt(pipe, caption)
+                    text.append((embeds.detach().to(device="cpu", dtype=dtype), mask.detach().cpu()))
+                else:
+                    embeds, mask, _, _ = _sana_prompt(pipe, caption)
+                    text.append((embeds.detach().to(device="cpu", dtype=dtype), mask.detach().cpu()))
     # Keep the large text encoder out of VRAM entirely (especially Qwen3).
     del encoder
     vae = pipe.vae.requires_grad_(False).eval()
@@ -225,20 +226,21 @@ def encode_samples(pipe, items, options, torch, device, dtype, progress, cancel,
             for i, (sample, (embeds, mask)) in enumerate(zip(items, text), 1):
                 cancel()
                 progress(100 * (i - 1) / len(items), f"Encoding image latents · {i}/{len(items)}")
-                with Image.open(sample.path) as opened:
-                    color, _, _ = _prepare(opened)
-                crop = ImageOps.fit(color.convert("RGB"), (options.resolution, options.resolution), Image.Resampling.LANCZOS)
-                pixels = torch.from_numpy(np.array(crop, dtype=np.float32) / 127.5 - 1).permute(2, 0, 1)[None].to(device, vae_dtype)
-                encoded = vae.encode(pixels)
-                if z:
-                    clean = (encoded.latent_dist.mode() - vae.config.shift_factor) * vae.config.scaling_factor
-                elif pixart:
-                    clean = encoded.latent_dist.mode() * vae.config.scaling_factor
-                else:
-                    clean = encoded.latent * vae.config.scaling_factor
-                if not torch.isfinite(clean).all().item():
-                    raise UpscaleError("Non-finite image latents; the VAE or training precision is incompatible.")
-                result.append((clean.detach().to(device="cpu", dtype=dtype), embeds, mask))
+                with training_cache.sample_rng(torch, device, sample_seeds, sample):
+                    with Image.open(sample.path) as opened:
+                        color, _, _ = _prepare(opened)
+                    crop = ImageOps.fit(color.convert("RGB"), (options.resolution, options.resolution), Image.Resampling.LANCZOS)
+                    pixels = torch.from_numpy(np.array(crop, dtype=np.float32) / 127.5 - 1).permute(2, 0, 1)[None].to(device, vae_dtype)
+                    encoded = vae.encode(pixels)
+                    if z:
+                        clean = (encoded.latent_dist.mode() - vae.config.shift_factor) * vae.config.scaling_factor
+                    elif pixart:
+                        clean = encoded.latent_dist.mode() * vae.config.scaling_factor
+                    else:
+                        clean = encoded.latent * vae.config.scaling_factor
+                    if not torch.isfinite(clean).all().item():
+                        raise UpscaleError("Non-finite image latents; the VAE or training precision is incompatible.")
+                    result.append((clean.detach().to(device="cpu", dtype=dtype), embeds, mask))
     finally:
         vae.to("cpu")
         torch.cuda.empty_cache()
@@ -427,9 +429,10 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
                      f"{memory['minimum_static_bytes'] / 2**30:.2f} GiB plus activations; "
                      f"{memory['streamed_projections']} frozen projections streamed from host")
             data = training_checkpoint.prepare_data(
-                lambda: encode_samples(pipe, items, options, torch, device, dtype, progress, cancel, trigger),
+                lambda subset, seeds: encode_samples(pipe, subset, options, torch, device, dtype,
+                    progress, cancel, trigger, sample_seeds=seeds),
                 torch, progress, cancel, generator=generator, device=device, dtype=dtype,
-                recipe="special-image-v1")
+                recipe="special-image-v2", items=items, seed=options.seed, trigger=trigger)
             cancel()
             use_residuals = bool(stream_names) or options.model in RESIDUAL_MODELS
             if stream_names:

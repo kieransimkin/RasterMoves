@@ -13,10 +13,10 @@ import random
 from PIL import Image, ImageOps
 
 from .errors import UpscaleError
-from . import training_checkpoint
+from . import training_checkpoint, training_cache
 
 
-def _encode_samples(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger):
+def _encode_samples(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger, *, sample_seeds=None):
     import numpy as np
     from .pipeline import _prepare
 
@@ -30,15 +30,16 @@ def _encode_samples(pipe, items, options, torch, device, dtype, generator, progr
         with torch.no_grad():
             for i, sample in enumerate(items, 1):
                 cancel()
-                # Trigger prefix is explicit in dataset configuration, never a
-                # generated label pretending to describe the image.
-                caption = sample.caption
-                if trigger and trigger.casefold() not in caption.casefold():
-                    caption = f"{trigger}, {caption}"
-                progress(100 * (i - 1) / len(items), f"Encoding captions · {i}/{len(items)}")
-                out = pipe.encode_prompt(caption, device=device, num_images_per_prompt=1,
-                                         do_classifier_free_guidance=False)
-                encoded.append((out[0].detach().cpu(), out[2].detach().cpu() if options.model == "sdxl" else None))
+                with training_cache.sample_rng(torch, device, sample_seeds, sample, phase="caption"):
+                    # Trigger prefix is explicit in dataset configuration, never a
+                    # generated label pretending to describe the image.
+                    caption = sample.caption
+                    if trigger and trigger.casefold() not in caption.casefold():
+                        caption = f"{trigger}, {caption}"
+                    progress(100 * (i - 1) / len(items), f"Encoding captions · {i}/{len(items)}")
+                    out = pipe.encode_prompt(caption, device=device, num_images_per_prompt=1,
+                                             do_classifier_free_guidance=False)
+                    encoded.append((out[0].detach().cpu(), out[2].detach().cpu() if options.model == "sdxl" else None))
     finally:
         for encoder in encoders:
             encoder.to("cpu")
@@ -53,38 +54,40 @@ def _encode_samples(pipe, items, options, torch, device, dtype, generator, progr
             for i, (sample, (embed, pooled)) in enumerate(zip(items, encoded), 1):
                 cancel()
                 progress(100 * (i - 1) / len(items), f"Encoding image latents · {i}/{len(items)}")
-                with Image.open(sample.path) as opened:
-                    color, _, _ = _prepare(opened)
-                ow, oh = color.size
-                # Resize shortest edge then centre crop; record the SDXL crop
-                # conditioning in (height, width) / (top, left) order.
-                scale = resolution / min(ow, oh)
-                rw, rh = max(resolution, round(ow * scale)), max(resolution, round(oh * scale))
-                left, top = (rw - resolution) // 2, (rh - resolution) // 2
-                # Resize only the source region that maps to the training crop.
-                # A very wide panorama must not create a huge resized temporary
-                # merely to throw away most of it. Preserve the SDXL crop IDs.
-                box = (left * ow / rw, top * oh / rh,
-                       (left + resolution) * ow / rw, (top + resolution) * oh / rh)
-                crop = color.resize((resolution, resolution), Image.Resampling.LANCZOS, box=box)
-                pixels = torch.from_numpy(np.array(crop, dtype=np.float32) / 127.5 - 1).permute(2, 0, 1)[None].to(device)
-                def latent(image):
-                    return (pipe.vae.encode(image).latent_dist.sample(generator=generator)
-                            * pipe.vae.config.scaling_factor).to(dtype)
-                clean = latent(pixels)
-                masked, mask = None, None
-                if options.mode == "repaint":
-                    # Synthetic rectangle holes train the 9-channel inpaint
-                    # objective from ordinary captioned images, no masks needed.
-                    x0, y0 = mask_rng.randrange(resolution // 2), mask_rng.randrange(resolution // 2)
-                    x1 = mask_rng.randrange(x0 + resolution // 4, resolution + 1)
-                    y1 = mask_rng.randrange(y0 + resolution // 4, resolution + 1)
-                    region = torch.zeros((1, 1, resolution, resolution), device=device, dtype=pixels.dtype)
-                    region[:, :, y0:y1, x0:x1] = 1
-                    masked = latent(pixels * (1 - region)).cpu()
-                    mask = torch.nn.functional.interpolate(region, size=clean.shape[-2:], mode="nearest").to(dtype).cpu()
-                times = torch.tensor([[oh, ow, top, left, resolution, resolution]], dtype=dtype)
-                result.append((clean.cpu(), embed, pooled, times, mask, masked))
+                with training_cache.sample_rng(torch, device, sample_seeds, sample, generator) as sample_generator:
+                    sample_mask_rng = mask_rng if sample_seeds is None else random.Random(sample_seeds[sample.path.name])
+                    with Image.open(sample.path) as opened:
+                        color, _, _ = _prepare(opened)
+                    ow, oh = color.size
+                    # Resize shortest edge then centre crop; record the SDXL crop
+                    # conditioning in (height, width) / (top, left) order.
+                    scale = resolution / min(ow, oh)
+                    rw, rh = max(resolution, round(ow * scale)), max(resolution, round(oh * scale))
+                    left, top = (rw - resolution) // 2, (rh - resolution) // 2
+                    # Resize only the source region that maps to the training crop.
+                    # A very wide panorama must not create a huge resized temporary
+                    # merely to throw away most of it. Preserve the SDXL crop IDs.
+                    box = (left * ow / rw, top * oh / rh,
+                           (left + resolution) * ow / rw, (top + resolution) * oh / rh)
+                    crop = color.resize((resolution, resolution), Image.Resampling.LANCZOS, box=box)
+                    pixels = torch.from_numpy(np.array(crop, dtype=np.float32) / 127.5 - 1).permute(2, 0, 1)[None].to(device)
+                    def latent(image):
+                        return (pipe.vae.encode(image).latent_dist.sample(generator=sample_generator)
+                                * pipe.vae.config.scaling_factor).to(dtype)
+                    clean = latent(pixels)
+                    masked, mask = None, None
+                    if options.mode == "repaint":
+                        # Synthetic rectangle holes train the 9-channel inpaint
+                        # objective from ordinary captioned images, no masks needed.
+                        x0, y0 = sample_mask_rng.randrange(resolution // 2), sample_mask_rng.randrange(resolution // 2)
+                        x1 = sample_mask_rng.randrange(x0 + resolution // 4, resolution + 1)
+                        y1 = sample_mask_rng.randrange(y0 + resolution // 4, resolution + 1)
+                        region = torch.zeros((1, 1, resolution, resolution), device=device, dtype=pixels.dtype)
+                        region[:, :, y0:y1, x0:x1] = 1
+                        masked = latent(pixels * (1 - region)).cpu()
+                        mask = torch.nn.functional.interpolate(region, size=clean.shape[-2:], mode="nearest").to(dtype).cpu()
+                    times = torch.tensor([[oh, ow, top, left, resolution, resolution]], dtype=dtype)
+                    result.append((clean.cpu(), embed, pooled, times, mask, masked))
     finally:
         pipe.vae.to("cpu")
         torch.cuda.empty_cache()
@@ -206,9 +209,10 @@ def train_sd_lora(options, items, output, *, trigger, cache_dir, offline, progre
             # CPU RNG. No global inference RNG is relied on for sample noise.
             torch.random.default_generator.manual_seed(options.seed)
             data = training_checkpoint.prepare_data(
-                lambda: _encode_samples(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger),
+                lambda subset, seeds: _encode_samples(pipe, subset, options, torch, device, dtype, generator,
+                    progress, cancel, trigger, sample_seeds=seeds),
                 torch, progress, cancel, generator=generator, device=device, dtype=dtype,
-                recipe="sd-image-v1")
+                recipe="sd-image-v2", items=items, seed=options.seed, trigger=trigger)
             unet = pipe.unet
             unet.requires_grad_(False)
             unet.add_adapter(LoraConfig(r=options.rank, lora_alpha=options.rank,

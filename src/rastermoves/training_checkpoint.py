@@ -194,11 +194,15 @@ def scope(run, identity, every, *, resumed=False, warm_start=None):
         _ACTIVE.reset(token)
 
 
-def prepare_data(encode, torch, progress, cancel, *, generator=None, device=None, dtype=None, recipe=None):
+def prepare_data(encode, torch, progress, cancel, *, generator=None, device=None, dtype=None, recipe=None,
+                 items=None, seed=None, trigger=""):
     """Recovery takes priority over the disposable shared encoded cache."""
     from . import training_cache
 
     def prepare():
+        if items is not None:
+            return training_cache.prepare_samples(encode, items, torch, progress, cancel,
+                generator=generator, device=device, dtype=dtype, recipe=recipe, seed=seed, trigger=trigger)
         return training_cache.prepare(encode, torch, progress, cancel, generator=generator,
                                       device=device, dtype=dtype, recipe=recipe)
 

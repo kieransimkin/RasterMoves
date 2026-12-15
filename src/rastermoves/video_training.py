@@ -14,7 +14,7 @@ from rastermoves.temporary import TemporaryDirectory
 from PIL import Image, ImageOps
 
 from .errors import UpscaleError
-from . import training_checkpoint
+from . import training_checkpoint, training_cache
 from . import linear_lora, training_memory
 from .video_generation import VIDEO_MODELS, LIGHTNING
 
@@ -173,7 +173,7 @@ def _read_sample(sample, resolution, frames, fps, cancel):
     raise UpscaleError(f"{sample.path.name} is too short for {frames} sampled frames at {fps} fps. Reduce clip frames or use a longer clip.")
 
 
-def _encode_dataset(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger):
+def _encode_dataset(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger, *, sample_seeds=None):
     import numpy as np
     from diffusers.hooks import apply_group_offloading
     model = options.model
@@ -191,15 +191,16 @@ def _encode_dataset(pipe, items, options, torch, device, dtype, generator, progr
         for i, sample in enumerate(items):
             cancel()
             progress(100 * i / len(items), f"Encoding video caption {i + 1}/{len(items)}")
-            caption = sample.caption
-            if trigger and trigger.casefold() not in caption.casefold():
-                caption = f"{trigger}, {caption}"
-            if model == LIGHTNING:
-                out = pipe.encode_prompt(caption, device=device, num_images_per_prompt=1, do_classifier_free_guidance=False)
-            else:
-                out = pipe.encode_prompt(caption, device=device, num_videos_per_prompt=1,
-                                         do_classifier_free_guidance=False, max_sequence_length=128, dtype=dtype)
-            conditions.append((out[0].detach().cpu(), out[1].detach().cpu() if model == LTX else None))
+            with training_cache.sample_rng(torch, device, sample_seeds, sample, phase="caption"):
+                caption = sample.caption
+                if trigger and trigger.casefold() not in caption.casefold():
+                    caption = f"{trigger}, {caption}"
+                if model == LIGHTNING:
+                    out = pipe.encode_prompt(caption, device=device, num_images_per_prompt=1, do_classifier_free_guidance=False)
+                else:
+                    out = pipe.encode_prompt(caption, device=device, num_videos_per_prompt=1,
+                                             do_classifier_free_guidance=False, max_sequence_length=128, dtype=dtype)
+                conditions.append((out[0].detach().cpu(), out[1].detach().cpu() if model == LTX else None))
     if model == LIGHTNING:
         text.to("cpu")
     pipe.text_encoder = None
@@ -212,28 +213,29 @@ def _encode_dataset(pipe, items, options, torch, device, dtype, generator, progr
         for i, (sample, (embed, mask)) in enumerate(zip(items, conditions)):
             cancel()
             progress(100 * i / len(items), f"Encoding video latents {i + 1}/{len(items)}")
-            frames = _read_sample(sample, options.resolution, options.video_frames, VIDEO_MODELS[model].fps, cancel)
-            pixels = torch.from_numpy(np.stack([np.asarray(frame, dtype=np.float32) / 127.5 - 1 for frame in frames]))
-            # [F,C,H,W] for SD VAE; [B,C,F,H,W] for video VAEs.
-            pixels = pixels.permute(0, 3, 1, 2).contiguous().to(device=device, dtype=vae.dtype)
-            if model == LIGHTNING:
-                encoded = [vae.encode(pixels[j:j + 1]).latent_dist.sample(generator=generator) for j in range(len(frames))]
-                latent = torch.cat(encoded).permute(1, 0, 2, 3).unsqueeze(0) * vae.config.scaling_factor
-            else:
-                latent = vae.encode(pixels.permute(1, 0, 2, 3).unsqueeze(0)).latent_dist.sample(generator=generator)
-                if model == WAN:
-                    mean = torch.tensor(vae.config.latents_mean, device=device, dtype=latent.dtype).view(1, -1, 1, 1, 1)
-                    std = torch.tensor(vae.config.latents_std, device=device, dtype=latent.dtype).view(1, -1, 1, 1, 1)
-                    latent = (latent - mean) / std
+            with training_cache.sample_rng(torch, device, sample_seeds, sample, generator) as sample_generator:
+                frames = _read_sample(sample, options.resolution, options.video_frames, VIDEO_MODELS[model].fps, cancel)
+                pixels = torch.from_numpy(np.stack([np.asarray(frame, dtype=np.float32) / 127.5 - 1 for frame in frames]))
+                # [F,C,H,W] for SD VAE; [B,C,F,H,W] for video VAEs.
+                pixels = pixels.permute(0, 3, 1, 2).contiguous().to(device=device, dtype=vae.dtype)
+                if model == LIGHTNING:
+                    encoded = [vae.encode(pixels[j:j + 1]).latent_dist.sample(generator=sample_generator) for j in range(len(frames))]
+                    latent = torch.cat(encoded).permute(1, 0, 2, 3).unsqueeze(0) * vae.config.scaling_factor
                 else:
-                    latent = pipe._normalize_latents(latent, vae.latents_mean, vae.latents_std, vae.config.scaling_factor)
-            shape = tuple(latent.shape[-3:])
-            if model == LTX:
-                config = pipe.transformer.config
-                latent = pipe._pack_latents(latent, config.patch_size, config.patch_size_t)
-            if not torch.isfinite(latent).all():
-                raise UpscaleError(f"Non-finite video latents: {sample.path.name}")
-            result.append((latent.to(dtype).cpu(), embed, mask, shape))
+                    latent = vae.encode(pixels.permute(1, 0, 2, 3).unsqueeze(0)).latent_dist.sample(generator=sample_generator)
+                    if model == WAN:
+                        mean = torch.tensor(vae.config.latents_mean, device=device, dtype=latent.dtype).view(1, -1, 1, 1, 1)
+                        std = torch.tensor(vae.config.latents_std, device=device, dtype=latent.dtype).view(1, -1, 1, 1, 1)
+                        latent = (latent - mean) / std
+                    else:
+                        latent = pipe._normalize_latents(latent, vae.latents_mean, vae.latents_std, vae.config.scaling_factor)
+                shape = tuple(latent.shape[-3:])
+                if model == LTX:
+                    config = pipe.transformer.config
+                    latent = pipe._pack_latents(latent, config.patch_size, config.patch_size_t)
+                if not torch.isfinite(latent).all():
+                    raise UpscaleError(f"Non-finite video latents: {sample.path.name}")
+                result.append((latent.to(dtype).cpu(), embed, mask, shape))
     vae.to("cpu")
     pipe.vae = None
     del vae
@@ -358,9 +360,10 @@ def train_video_lora(options, items, output, *, trigger, cache_dir, offline, pro
                      f"{memory['minimum_static_bytes'] / 2**30:.2f} GiB plus activations; "
                      f"{memory['streamed_projections']} streamed projections")
             data = training_checkpoint.prepare_data(
-                lambda: _encode_dataset(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger),
+                lambda subset, seeds: _encode_dataset(pipe, subset, options, torch, device, dtype, generator,
+                    progress, cancel, trigger, sample_seeds=seeds),
                 torch, progress, cancel, generator=generator, device=device, dtype=dtype,
-                recipe="video-clip-v1")
+                recipe="video-clip-v2", items=items, seed=options.seed, trigger=trigger)
             # A recovered cache bypasses the encoder staging and cleanup.
             pipe.text_encoder = None
             pipe.vae = None

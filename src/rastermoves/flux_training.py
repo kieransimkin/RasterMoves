@@ -16,7 +16,7 @@ import re
 from PIL import Image, ImageOps
 
 from .errors import UpscaleError
-from . import training_checkpoint
+from . import training_checkpoint, training_cache
 from .flux import FLUX_MODELS, KLEIN_MODELS, KONTEXT_MODEL, flux_spec
 
 FORMAT = "rastermoves-flux-lora-v1"
@@ -203,17 +203,23 @@ def load_flux_loras(pipe, model, items, *, cache_dir, status, hash_file, cancel,
     return records
 
 
-def _encode_samples(pipe, options, items, torch, device, dtype, generator, progress, cancel, trigger):
+def _caption_device(pipe, options, torch, device):
+    encoders = [pipe.text_encoder] if options.model in KLEIN_MODELS else [pipe.text_encoder, pipe.text_encoder_2]
+    free, _ = torch.cuda.mem_get_info(device)
+    encoder_bytes = sum(p.numel() * p.element_size() for e in encoders for p in e.parameters())
+    # Full T5/Qwen encoders can exceed an 8 GB card by themselves. CPU text
+    # encoding is a deliberate one-time fallback, not CPU denoising/training.
+    return device if free > encoder_bytes + 2 * 1024**3 else "cpu"
+
+
+def _encode_samples(pipe, options, items, torch, device, dtype, generator, progress, cancel, trigger, *, sample_seeds=None, text_device=None):
     """Stage frozen text encoders and VAE; keep embeddings and latents in RAM."""
     import numpy as np
     from .pipeline import _prepare
     klein = options.model in KLEIN_MODELS
     encoders = [pipe.text_encoder] if klein else [pipe.text_encoder, pipe.text_encoder_2]
-    free, _ = torch.cuda.mem_get_info(device)
-    encoder_bytes = sum(p.numel() * p.element_size() for e in encoders for p in e.parameters())
-    # Full T5/Qwen encoders can exceed an 8 GB card by themselves. CPU text
-    # encoding is a deliberate one-time fallback, not CPU denoising/training.
-    text_device = device if free > encoder_bytes + 2 * 1024**3 else "cpu"
+    if text_device is None:
+        text_device = _caption_device(pipe, options, torch, device)
     embeddings = []
     progress(None, f"Caching frozen caption embeddings · {text_device}")
     for encoder in encoders:
@@ -222,17 +228,18 @@ def _encode_samples(pipe, options, items, torch, device, dtype, generator, progr
         with torch.no_grad():
             for i, item in enumerate(items, 1):
                 cancel()
-                caption = item.caption
-                if trigger and trigger.casefold() not in caption.casefold():
-                    caption = f"{trigger}, {caption}"
-                progress(100 * (i - 1) / len(items), f"Encoding caption {i}/{len(items)} · {text_device}")
-                kw = {"device": torch.device(text_device), "num_images_per_prompt": 1}
-                # Match Schnell's supported prompt length.
-                from .flux import SCHNELL_MODEL
-                if options.model == SCHNELL_MODEL:
-                    kw["max_sequence_length"] = 256
-                out = pipe.encode_prompt(caption, **kw)
-                embeddings.append(tuple(v.detach().cpu() for v in out))
+                with training_cache.sample_rng(torch, text_device, sample_seeds, item, phase="caption"):
+                    caption = item.caption
+                    if trigger and trigger.casefold() not in caption.casefold():
+                        caption = f"{trigger}, {caption}"
+                    progress(100 * (i - 1) / len(items), f"Encoding caption {i}/{len(items)} · {text_device}")
+                    kw = {"device": torch.device(text_device), "num_images_per_prompt": 1}
+                    # Match Schnell's supported prompt length.
+                    from .flux import SCHNELL_MODEL
+                    if options.model == SCHNELL_MODEL:
+                        kw["max_sequence_length"] = 256
+                    out = pipe.encode_prompt(caption, **kw)
+                    embeddings.append(tuple(v.detach().cpu() for v in out))
     finally:
         for encoder in encoders:
             encoder.to("cpu")
@@ -248,26 +255,27 @@ def _encode_samples(pipe, options, items, torch, device, dtype, generator, progr
             for i, (item, encoded) in enumerate(zip(items, embeddings), 1):
                 cancel()
                 progress(100 * (i - 1) / len(items), f"Caching FLUX image latents · {i}/{len(items)}")
-                with Image.open(item.path) as opened:
-                    color, _, _ = _prepare(opened)
-                crop = ImageOps.fit(color, (options.resolution, options.resolution), Image.Resampling.LANCZOS)
-                pixels = torch.from_numpy(np.array(crop, dtype=np.float32) / 127.5 - 1).permute(2, 0, 1)[None].to(device)
-                if klein:
-                    # Flux2 uses patchified latents and the VAE's BN statistics,
-                    # NOT Flux1's shift_factor/scaling_factor convention.
-                    latent = pipe._encode_vae_image(pixels, generator)
-                    ids = pipe._prepare_latent_ids(latent)
-                    clean = pipe._pack_latents(latent)
-                    embed, text_ids = encoded
-                    pooled = None
-                else:
-                    latent = (vae.encode(pixels).latent_dist.sample(generator=generator)
-                              - vae.config.shift_factor) * vae.config.scaling_factor
-                    b, c, h, w = latent.shape
-                    ids = pipe._prepare_latent_image_ids(b, h // 2, w // 2, device, dtype)
-                    clean = pipe._pack_latents(latent, b, c, h, w)
-                    embed, pooled, text_ids = encoded
-                data.append((clean.to(dtype).cpu(), embed, pooled, text_ids, ids.cpu()))
+                with training_cache.sample_rng(torch, device, sample_seeds, item, generator) as sample_generator:
+                    with Image.open(item.path) as opened:
+                        color, _, _ = _prepare(opened)
+                    crop = ImageOps.fit(color, (options.resolution, options.resolution), Image.Resampling.LANCZOS)
+                    pixels = torch.from_numpy(np.array(crop, dtype=np.float32) / 127.5 - 1).permute(2, 0, 1)[None].to(device)
+                    if klein:
+                        # Flux2 uses patchified latents and the VAE's BN statistics,
+                        # NOT Flux1's shift_factor/scaling_factor convention.
+                        latent = pipe._encode_vae_image(pixels, sample_generator)
+                        ids = pipe._prepare_latent_ids(latent)
+                        clean = pipe._pack_latents(latent)
+                        embed, text_ids = encoded
+                        pooled = None
+                    else:
+                        latent = (vae.encode(pixels).latent_dist.sample(generator=sample_generator)
+                                  - vae.config.shift_factor) * vae.config.scaling_factor
+                        b, c, h, w = latent.shape
+                        ids = pipe._prepare_latent_image_ids(b, h // 2, w // 2, device, dtype)
+                        clean = pipe._pack_latents(latent, b, c, h, w)
+                        embed, pooled, text_ids = encoded
+                    data.append((clean.to(dtype).cpu(), embed, pooled, text_ids, ids.cpu()))
     finally:
         vae.to("cpu")
         torch.cuda.empty_cache()
@@ -369,10 +377,12 @@ def train_flux_lora(options, items, output, *, trigger, cache_dir, offline, prog
         generator = torch.Generator(device=device).manual_seed(options.seed)
         with torch.random.fork_rng(devices=[int(device.split(":")[1])]):
             torch.random.default_generator.manual_seed(options.seed)
+            text_device = _caption_device(pipe, options, torch, device)
             data = training_checkpoint.prepare_data(
-                lambda: _encode_samples(pipe, options, items, torch, device, dtype, generator, progress, cancel, trigger),
+                lambda subset, seeds: _encode_samples(pipe, options, subset, torch, device, dtype, generator,
+                    progress, cancel, trigger, sample_seeds=seeds, text_device=text_device),
                 torch, progress, cancel, generator=generator, device=device, dtype=dtype,
-                recipe="flux-packed-image-v1")
+                recipe=f"flux-packed-image-v2-{text_device}", items=items, seed=options.seed, trigger=trigger)
             transformer = pipe.transformer
             # Release the auxiliary modules before allocating the training base.
             del pipe

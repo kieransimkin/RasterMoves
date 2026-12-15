@@ -274,8 +274,9 @@ PNG/short MP4 samples and receipts are saved under each run’s `previews/` and
 labelled thumbnails are published through VibeFlow. The trainer pauses at a
 saved optimizer boundary, releases its GPU memory and restores after preview
 inference; this costs model reload time but never publishes unfinished LoRAs.
-Frozen caption embeddings and image/video latents are reused across new runs
-of the same dataset and exact encoding configuration by default. The shared
+Frozen caption embeddings, image/video latents and conditioning are cached per
+sample within the dataset and exact encoding configuration. Adding or recaptioning
+one sample encodes only the changed material; other samples are reused. The shared
 `encoded-cache/` is separate from private recovery data; use `--encoded-cache
 refresh` or `off` on new/continued runs, `rastermoves training cache-info NAME`
 to inspect sizes, and `rastermoves training cache-clear NAME` to reclaim disk.

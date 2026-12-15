@@ -377,50 +377,59 @@ held-out prompts before choosing a continuation over its parent.
 ## Reusable encoded training data
 
 All current training recipes cache frozen caption embeddings, image/video latents
-and any associated masks or conditioning in `training/<dataset>/encoded-cache/`.
-This disposable, content-addressed cache is independent of `runs/` and remains
-available after a completed adapter is published. New and continued training runs
-reuse it by default, even when optimizer recovery is disabled.
+and associated masks/conditioning **per sample** in `training/<dataset>/encoded-cache/`.
+The disposable, content-addressed files are independent of `runs/` and remain
+available after publication. New and continued runs reuse them by default, even
+with optimizer recovery disabled. Only missing/changed samples are encoded;
+all misses share a single text-encoder/VAE staging pass. The original sorted
+dataset order is preserved when assembling the training data.
 
 ```sh
 rastermoves training run portraits -m sana-0.6b-512 --steps 600
+rastermoves training import portraits another-image.png
+# Caption the new image (if not imported with an adjacent caption), then train:
 rastermoves training run portraits -m sana-0.6b-512 --steps 300 --rank 4 --learning-rate 0.00005
 rastermoves training cache-info portraits
 rastermoves training cache-clear portraits
 ```
 
-`--encoded-cache reuse` is the default; `refresh` explicitly rebuilds the current
-entry atomically, and `off` skips shared caching entirely. The Training dialog
+`--encoded-cache reuse` is the default; `refresh` rebuilds the current samples
+atomically per entry, and `off` skips shared caching entirely. The Training dialog
 has the same selector. Resume and preview reload always use their exact private
 per-run recovery cache, never the shared cache. Clearing shared data does not
 remove recovery checkpoints, previews, images or published adapters.
 
-Keys include the full dataset content/caption/trigger fingerprint, exact model
-identity, model and workflow, resolution, video frame count, seed, initial VAE
-random generator state, actual compute device/dtype and runtime versions, plus
-an explicit encoding recipe version. LoRA rank, learning rate, optimizer steps,
-preview settings and parent run ID are not encoding inputs. Changing any encoding
-input produces a separate entry. A new or recaptioned sample invalidates the
-whole dataset entry; this version does not incrementally reuse individual samples
-or share latents between different model identities. The cache rechecks the
-sources and base before publishing a new entry. Changes in the encoder/preprocessing
-implementation require a recipe/schema version bump.
+Keys include the media SHA-256, filename, caption and trigger hashes, exact
+model identity, model/workflow, resolution, frame count, seed, generator identity,
+actual compute device/dtype, runtime versions and explicit encoding recipe version.
+FLUX also binds the selected CPU/CUDA caption-encoder placement. LoRA rank,
+learning-rate schedule, batch size, optimizer steps, preview settings and parent
+run ID are not encoding inputs. Adding/deleting one sample does not invalidate
+other samples. Recaptioning a sample rebuilds that sample's combined conditioning
+and latent tuple (not separate caption-only and image-only caches). Changing the
+trigger, base or encoding configuration invalidates all affected entries. The
+actual sample list is checked against the dataset fingerprint, and the sources
+and base are rechecked before publishing any new cache entries. Changes to the
+encoder/preprocessing implementation require a recipe/schema version bump.
 
-Encoding uses an isolated deterministic global RNG scope and the explicit VAE
-generator. Its post-encoding generator state is saved with the encoded data and
-restored on a hit, so skipping encoding does not change the training noise stream.
-The files contain only safetensors and JSON metadata, with per-tensor checksums;
-corrupt entries are rebuilt and invalid paths are rejected. The cache is written
-atomically and the dataset lock serializes writers and cache deletion. A failure
-writing disposable cache files need not discard in-memory samples; private
-optimizer recovery retains its original stricter checks. Identical GPU numerical
-results across different kernels/hardware or encoding placements are not promised.
+New runs use independently seeded caption and VAE streams per sample, with a
+sample-specific seed for SD repaint masks. These streams leave the training
+RNG untouched. Cache hits, partial hits, refresh and off use the same new encoding
+contract. Earlier whole-dataset caches used sequential VAE sampling and cannot
+be safely split into independent entries; the first new run rebuilds them.
+`cache-info` labels those old entries `legacy-dataset`; `cache-clear` removes
+both formats. Existing private recovery data and completed adapters are unchanged.
+Identical results across different GPU kernels/hardware are not promised.
 
-Cached representations are private dataset-derived data. They can consume substantial
-RAM/disk space, especially for video. The cache may duplicate per-run recovery data.
-No network upload, automatic eviction or model download is performed by cache-info
-or cache-clear. A hit skips encoder/VAE compute, not base-model loading or adapter
-initialization. Keep the cache under the owning ignored training dataset directory.
+Entries contain only safetensors and JSON metadata, with per-tensor checksums;
+corrupt samples are individually rebuilt and invalid paths rejected. Atomic
+replacement and the dataset lock protect writes and deletion. A failure writing
+an optional cache entry need not discard in-memory data; private recovery keeps
+its original stricter checks. Old versions of changed samples remain disposable
+until cleared. No cross-model sharing, automatic eviction or network upload is
+performed. This avoids repeated encoder/VAE compute, not loading the base model
+or holding encoded training data in host RAM. Cache files can consume substantial
+disk space, especially video; keep them under the ignored training dataset.
 
 ## Gradient accumulation and effective batch size
 
