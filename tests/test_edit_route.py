@@ -1,5 +1,6 @@
 """End-to-end Edit wizard regression with real Tk, local headers and fake inference."""
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 import hashlib
 import importlib.metadata
@@ -90,7 +91,7 @@ def test_edit_from_chooser_through_weighted_lora_inference(root, tmp_path, monke
             self.active = None
             self.device = None
         def load_lora_weights(self, path, *, adapter_name, **kwargs):
-            assert kwargs == {"local_files_only": True, "use_safetensors": True}
+            assert kwargs == {"weight_name": Path(path).name, "local_files_only": True, "use_safetensors": True}
             assert self.device is None  # Load adapters before moving the model.
             self.adapters.append(adapter_name)
         def get_list_adapters(self):

@@ -198,15 +198,21 @@ filename to Diffusers, including in offline mode. See [diffusion workflows](docs
 
 The desktop opens a wizard asking **Improve existing image or generate a new one**.
 Improve leads to **Upscale**, **Edit** (full-frame img2img), or **Repaint** (inpainting
-with a brush or imported mask). Upscale keeps the existing model catalogue, settings,
+with brush/selection tools or an imported mask). Upscale keeps the existing model catalogue, settings,
 comparison and video processing, organized into input, model and processing steps.
 Generation asks for a model and prompt/settings, then previews the saved result.
 Edit starts with an image and its dimensions/preview, then offers SD1.5/SDXL img2img
 models and compatible local checkpoints, optional multiple LoRAs and their weights,
 and a scrollable prompt/settings page with trigger words and denoise strength.
 The result compares the original and edited image side by side at the source size;
-no repaint mask or upscale pass is used. Repaint adds a mask editor. All use the
-CLI's engines and preserve the original input file.
+no repaint mask or upscale pass is used.
+Repaint starts with the source image, then offers a full-resolution mask editor with
+brush/eraser, rectangle, ellipse and freehand lasso tools, additive/subtractive selections,
+undo/redo, fit or 100% zoom and mask import. Choose a dedicated SD1.5/SDXL inpainting
+model or compatible local checkpoint, optional weighted LoRAs, and the replacement
+prompt and denoise settings. The result compares the original and repainted image,
+saves the binary mask alongside the result, and preserves unselected RGB pixels and
+source alpha. All routes use the CLI's engines and preserve the original input file.
 
 ```bash
 python -m pip install "rastermoves[torch,gui,refine]"

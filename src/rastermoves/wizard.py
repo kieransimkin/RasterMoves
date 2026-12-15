@@ -2,19 +2,21 @@
 from __future__ import annotations
 
 from pathlib import Path
+import gc
 import queue
 import threading
 import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
-from PIL import Image, ImageDraw, ImageOps, ImageTk
+from PIL import Image, ImageOps, ImageTk
 
 from . import __version__
 from .diffusion import CLASSES, DiffusionOptions, MODELS, run_diffusion, _check_size
 from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import UpscaleError, DownloadCancelled
 from .lora_ui import LoraPages
+from .mask_editor import MaskPages
 from .paths import cache_dir, project_root
 from .pipeline import _prepare
 
@@ -95,7 +97,7 @@ class WorkflowWizard:
                 self.show_home()
 
 
-class DiffusionWizard(LoraPages):
+class DiffusionWizard(LoraPages, MaskPages):
     def __init__(self, root, mode, *, project_dir, input_path=None, home):
         self.root, self.mode, self.project, self.home = root, mode, Path(project_dir), home
         self.cache = cache_dir(self.project / "models")
@@ -134,7 +136,7 @@ class DiffusionWizard(LoraPages):
         self.busy = self.closing = False
         self.timer = None
         self.photo = None
-        self.last_point = None
+        self.init_mask_editor()
         self.pages = ((["source"] if mode != "generate" else []) + (["mask"] if mode == "repaint" else [])
                       + ["model", "loras", "lora_weights", "prompt", "result"])
         self.index = 0
@@ -173,8 +175,9 @@ class DiffusionWizard(LoraPages):
             self.body.destroy()
         self.body = ttk.Frame(self.frame)
         self.body.pack(fill="both", expand=True)
-        titles = {"source": "Choose the source image", "mask": "Paint the area to replace",
-                  "model": "Choose an image-to-image model" if self.mode == "edit" else "Choose a diffusion model",
+        titles = {"source": "Choose the source image", "mask": "Select the area to replace",
+                  "model": {"edit": "Choose an image-to-image model", "repaint": "Choose an inpainting model"}.get(
+                      self.mode, "Choose a diffusion model"),
                   "loras": "Choose optional LoRA adapters",
                   "lora_weights": "Set LoRA weights", "prompt": "Describe the image and settings",
                   "result": "Result"}
@@ -189,6 +192,9 @@ class DiffusionWizard(LoraPages):
         if self.mode == "edit":
             ttk.Label(self.body, text="Choose the image to edit. The entire image is used as conditioning, "
                                      "without a repaint mask or an upscale pass.", wraplength=760).pack(anchor="w", pady=(0, 5))
+        if self.mode == "repaint":
+            ttk.Label(self.body, text="Choose a source image. On the next page, mark the areas you want replaced; "
+                                     "everything outside the mask will be preserved.", wraplength=760).pack(anchor="w", pady=(0, 5))
         ttk.Button(self.body, text="Browse for image…", command=self.browse_source).pack(anchor="w", pady=5)
         self.source_label = ttk.Label(self.body, text=self.source_description(), wraplength=760)
         self.source_label.pack(anchor="w")
@@ -209,6 +215,7 @@ class DiffusionWizard(LoraPages):
         _check_size(*color.size)
         self.source, self.source_image = path, color
         self.mask = Image.new("L", color.size) if self.mode == "repaint" else None
+        self.reset_mask_editor()
         self.output = None
 
     def browse_source(self):
@@ -227,82 +234,18 @@ class DiffusionWizard(LoraPages):
             self.photo = ImageTk.PhotoImage(preview, master=self.root)
             self.source_preview.configure(image=self.photo)
 
-    def page_mask(self):
-        ttk.Label(self.body, text="Paint red over the regions to regenerate. Unpainted pixels are kept exactly. You can also load a white-on-black mask.",
-                  wraplength=950).pack(anchor="w", pady=(0, 6))
-        tools = ttk.Frame(self.body)
-        tools.pack(fill="x")
-        ttk.Label(tools, text="Brush diameter (source pixels)").pack(side="left")
-        ttk.Spinbox(tools, from_=1, to=1000, textvariable=self.brush, width=6).pack(side="left", padx=6)
-        ttk.Checkbutton(tools, text="Erase", variable=self.eraser).pack(side="left")
-        ttk.Button(tools, text="Load mask…", command=self.load_mask).pack(side="right")
-        ttk.Button(tools, text="Clear", command=self.clear_mask).pack(side="right", padx=5)
-        self.mask_preview = ImageOps.contain(self.source_image, (760, 420))
-        w, h = self.mask_preview.size
-        self.canvas = tk.Canvas(self.body, width=w, height=h, highlightthickness=0, cursor="crosshair")
-        self.canvas.pack(anchor="center", pady=12)
-        self.canvas.bind("<ButtonPress-1>", self.paint_start)
-        self.canvas.bind("<B1-Motion>", self.paint_move)
-        self.canvas.bind("<ButtonRelease-1>", lambda _event: setattr(self, "last_point", None))
-        self.draw_mask()
-
-    def draw_mask(self):
-        size = self.mask_preview.size
-        mask = self.mask.resize(size, Image.Resampling.NEAREST).point(lambda v: v * 0.48)
-        overlay = Image.composite(Image.new("RGB", size, "red"), self.mask_preview, mask)
-        self.photo = ImageTk.PhotoImage(overlay, master=self.root)
-        self.canvas.delete("all")
-        self.canvas.create_image(0, 0, anchor="nw", image=self.photo)
-
-    def paint_start(self, event):
-        self.last_point = None
-        self.paint_move(event)
-
-    def paint_move(self, event):
-        w, h = self.mask.size
-        pw, ph = self.mask_preview.size
-        x = min(w - 1, max(0, int(event.x * w / pw)))
-        y = min(h - 1, max(0, int(event.y * h / ph)))
-        try:
-            diameter = max(1, min(1000, self.brush.get()))
-        except tk.TclError:
-            return
-        fill = 0 if self.eraser.get() else 255
-        draw = ImageDraw.Draw(self.mask)
-        if self.last_point:
-            draw.line([self.last_point, (x, y)], fill=fill, width=diameter)
-        radius = diameter // 2
-        draw.ellipse((x-radius, y-radius, x+radius, y+radius), fill=fill)
-        self.last_point = (x, y)
-        self.draw_mask()
-
-    def clear_mask(self):
-        self.mask = Image.new("L", self.source_image.size)
-        self.draw_mask()
-
-    def load_mask(self):
-        name = filedialog.askopenfilename(parent=self.root, filetypes=[("Images", "*.png *.jpg *.bmp *.tif *.tiff")])
-        if not name:
-            return
-        try:
-            with Image.open(name) as opened:
-                if getattr(opened, "n_frames", 1) != 1 or opened.mode not in {"1", "L", "RGB"}:
-                    raise UpscaleError("Choose a single opaque grayscale or RGB mask.")
-                mask = ImageOps.exif_transpose(opened).convert("L").point(lambda v: 255 if v >= 128 else 0)
-            if mask.size != self.source_image.size:
-                raise UpscaleError("Mask must match the oriented source dimensions.")
-            self.mask = mask
-            self.draw_mask()
-        except (OSError, ValueError, UpscaleError) as exc:
-            messagebox.showerror("RasterMoves", str(exc), parent=self.root)
-
     def page_model(self):
         message = ("Choose an img2img-capable base model or a compatible local checkpoint. "
                    "Dedicated inpainting checkpoints are available only in Repaint."
                    if self.mode == "edit" else "Choose a built-in model or start from a local checkpoint.")
+        if self.mode == "repaint":
+            message = ("Choose a dedicated nine-channel SD1.5 or SDXL inpainting model, or a compatible local "
+                       "inpainting checkpoint. Ordinary text-to-image checkpoints are excluded.")
         ttk.Label(self.body, text=message, wraplength=760).pack(anchor="w", pady=(0, 8))
-        if self.mode == "edit":
+        if self.mode in {"edit", "repaint"}:
             ttk.Label(self.body, text=self.source_description(), wraplength=760).pack(anchor="w", pady=(0, 5))
+        if self.mode == "repaint":
+            ttk.Label(self.body, text=self.mask_description()).pack(anchor="w", pady=(0, 5))
         self.model_selector = ttk.Combobox(self.body, textvariable=self.model, state="readonly", width=75)
         self.model_selector.pack(fill="x", pady=6)
         self.model_selector.bind("<<ComboboxSelected>>", lambda _e: self.model_changed())
@@ -353,6 +296,9 @@ class DiffusionWizard(LoraPages):
         if self.mode == "edit":
             text += (f"\nImage-to-image pipeline: {CLASSES[family, self.mode]}. "
                      "Output retains the oriented source dimensions and alpha channel.")
+        elif self.mode == "repaint":
+            text += (f"\nInpainting pipeline: {CLASSES[family, self.mode]}. "
+                     "Only selected pixels are replaced; dimensions and alpha are preserved.")
         self.model_description.configure(text=text)
 
     def selected_model(self):
@@ -394,6 +340,12 @@ class DiffusionWizard(LoraPages):
             ttk.Label(content, text="Describe the desired edited image. Lower denoise strength retains more "
                                     "of the source; higher strength allows larger changes.",
                       wraplength=740).pack(anchor="w", pady=(0, 8))
+        if self.mode == "repaint":
+            ttk.Label(content, text=self.source_description(), wraplength=740).pack(anchor="w", pady=(0, 5))
+            ttk.Label(content, text=self.mask_description(), wraplength=740).pack(anchor="w", pady=(0, 5))
+            ttk.Label(content, text="Describe what should replace the selected region. Lower denoise strength "
+                                    "retains more of its original content; higher strength allows a larger change. "
+                                    "Unselected pixels stay unchanged.", wraplength=740).pack(anchor="w", pady=(0, 8))
         ttk.Label(content, text="Prompt").pack(anchor="w")
         self.prompt_box = tk.Text(content, height=4, wrap="word")
         self.prompt_box.insert("1.0", self.prompt)
@@ -451,7 +403,7 @@ class DiffusionWizard(LoraPages):
     def page_result(self):
         result_parent = self.body
         wraplength = 850
-        if self.mode == "edit":
+        if self.mode in {"edit", "repaint"}:
             comparison = ttk.Frame(self.body)
             comparison.pack(fill="both", expand=True)
             comparison.columnconfigure(0, weight=1, uniform="comparison")
@@ -459,7 +411,7 @@ class DiffusionWizard(LoraPages):
             comparison.rowconfigure(0, weight=1)
             original = ttk.LabelFrame(comparison, text="Original image", padding=6)
             original.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
-            result_parent = ttk.LabelFrame(comparison, text="Edited image", padding=6)
+            result_parent = ttk.LabelFrame(comparison, text="Edited image" if self.mode == "edit" else "Repainted image", padding=6)
             result_parent.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
             self.original_label = ttk.Label(original, anchor="center")
             self.original_label.pack(fill="both", expand=True)
@@ -483,11 +435,14 @@ class DiffusionWizard(LoraPages):
 
     def display_result(self, path):
         with Image.open(path) as image:
-            preview = ImageOps.contain(image, (360, 420) if self.mode == "edit" else (920, 485))
+            preview = ImageOps.contain(image, (360, 420) if self.mode in {"edit", "repaint"} else (920, 485))
             dimensions = f"{image.width} × {image.height}"
             self.photo = ImageTk.PhotoImage(preview, master=self.root)
         self.result_label.configure(image=self.photo, text="")
-        self.result_path.configure(text=f"Saved {dimensions}: {path}")
+        detail = f"Saved {dimensions}: {path}"
+        if self.mode == "repaint":
+            detail += f"\nMask: {Path(path).parent / 'mask.png'}"
+        self.result_path.configure(text=detail)
 
     def back(self):
         if self.busy or not self.index:
@@ -506,8 +461,8 @@ class DiffusionWizard(LoraPages):
         try:
             if self.page == "source" and self.source is None:
                 raise UpscaleError("Choose an image first.")
-            if self.page == "mask" and not self.mask.getbbox():
-                raise UpscaleError("Paint or load a nonempty repaint mask.")
+            if self.page == "mask" and (self.mask is None or not self.mask.getbbox()):
+                raise UpscaleError("Select a nonempty area to repaint.")
             if self.page == "model":
                 self.selected_model()
             if self.page == "loras":
@@ -530,6 +485,9 @@ class DiffusionWizard(LoraPages):
         options = self.options()
         if self.mode != "generate" and (self.source is None or not self.source.is_file()):
             raise UpscaleError("Choose an existing input image before running.")
+        if self.mode == "repaint" and (self.mask is None or self.source_image is None
+                                       or self.mask.size != self.source_image.size or not self.mask.getbbox()):
+            raise UpscaleError("Select a nonempty repaint mask matching the source image before running.")
         parent = (Path(self.output_parent.get()).expanduser().resolve() if self.output_parent.get().strip()
                   else self.source.parent if self.source else self.project)
         if not parent.is_dir():
@@ -569,6 +527,9 @@ class DiffusionWizard(LoraPages):
             except Exception as exc:
                 self.events.put(("error", f"{type(exc).__name__}: {exc}"))
         self.worker = threading.Thread(target=work, name="rastermoves-diffusion", daemon=False)
+        # Collect discarded Tk pages/variables on the UI thread before diffusion
+        # can run its own garbage collection on the inference worker.
+        gc.collect()
         self.worker.start()
         self.timer = self.root.after(40, self.poll)
 

@@ -101,7 +101,7 @@ rastermoves generate -m sdxl --prompt "A miniature glass garden" --device cuda -
 source. Values of 128 or greater become white (regenerate), other values become
 black (preserve). A black-only mask is rejected. The original RGB pixels outside
 the mask and the original alpha channel are restored after inference. The GUI
-also lets you draw or erase a mask directly over the image and saves that mask
+also lets you paint or select a region directly over the image and saves that mask
 in the run's output directory. This is hard-mask compositing, not feathering.
 
 All three commands take `--negative-prompt`, `--steps` (30), `--guidance` (7.5),
@@ -152,10 +152,33 @@ settings, retaining the comparison view. Edit follows the full-frame img2img rou
 5. Run and compare the original and the edited image side by side. The original
    file is not overwritten; the result and provenance are saved to a new folder.
 
-Repaint adds the mask editor before model selection. Generate starts directly with
-model selection. All use the same pipeline, LoRA discovery and loading contracts
-as the CLI. Use Back to change settings, Run again for another saved attempt, or
-New workflow to return to the initial chooser.
+Repaint follows a separate masked image-to-image route:
+
+1. Browse for the source still image and confirm its preview and oriented dimensions.
+2. Mark the area to replace using the mask editor. Brush strokes have an adjustable
+   diameter in source pixels. Drag a rectangle or ellipse to select its interior, or
+   trace a closed region with Freehand lasso (release to close it). Yellow outlines
+   preview additions; cyan outlines preview subtraction. The red overlay shows the
+   committed mask. Subtract/erase works with every tool. Select all, Invert, Clear,
+   Undo and Redo apply to the whole mask, and Load mask accepts an existing opaque
+   black/white image. Fit zoom and scrollable 100% zoom both map to the original
+   pixels. Mask history retains up to 20 operations subject to a 64 MiB snapshot
+   budget. Going Back preserves the mask and history; choosing a different source
+   resets them. At least one selected pixel is required.
+3. Choose a dedicated SD1.5/SDXL inpainting pipeline or a compatible nine-channel
+   local checkpoint; four-channel checkpoints are excluded.
+4. Select any compatible LoRAs and their independent weights. The same trigger-word
+   panel, offline rules and local adapter loader are used as in Generate and Edit.
+5. Describe the desired replacement, optionally enter a negative prompt, and set
+   denoise strength (default 0.85), seed and runtime options on the scrollable page.
+6. Run and compare the original and repainted image. `mask.png` is saved at the
+   oriented source dimensions beside `result.png` and its provenance. Black-mask
+   pixels are restored exactly in the normalized RGB image, and source alpha and
+   dimensions are preserved. The original input is never overwritten.
+
+Generate starts directly with model selection. All use the same pipeline, LoRA
+discovery and loading contracts as the CLI. Use Back to change settings, Run again
+for another saved attempt, or New workflow to return to the initial chooser.
 
 ## Progress and cancellation
 
