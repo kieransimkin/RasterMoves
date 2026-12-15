@@ -6,6 +6,7 @@ from tkinter import ttk
 
 from .checkpoints import resolve_checkpoint
 from .errors import UpscaleError
+from .flux import FLUX_MODEL
 from .lora import LoraSelection, describe_selected_loras, discover_loras
 
 
@@ -51,6 +52,12 @@ class LoraPages:
         self.save_lora_selection()
         try:
             family = self.lora_family()
+            if family == FLUX_MODEL:
+                self.lora_entries = []
+                self.lora_selected = ()
+                self.lora_list.delete(0, tk.END)
+                self.lora_status.configure(text="FLUX LoRA adapters are not supported by this GGUF workflow yet. Continue without adapters.")
+                return
             found, skipped = discover_loras(self.cache, family=family, mode=self.mode)
         except (OSError, UpscaleError) as exc:
             found, skipped = [], [("LoRA scan", str(exc))]

@@ -13,7 +13,7 @@ rastermoves doctor
 | `edit` | Image + prompt | Full-frame img2img | Same dimensions as input |
 | `repaint` | Image + mask + prompt | Dedicated nine-channel inpainting | Same dimensions as input; black mask pixels preserved |
 
-Select `-m sd15` (default) or `-m sdxl`. The generation and edit commands reuse
+Select `-m sd15` (default), `-m sdxl`, or `-m flux1-dev-q5-k-s` (Generate/Edit only; see below). The SD generation and edit commands reuse
 exactly the base component revisions of `sd15-tile` and `sdxl-tile` without
 loading ControlNet. Repaint selects separate inpainting checkpoints:
 
@@ -28,6 +28,49 @@ its fp16 variant; those weights are cast to the selected inference precision.
 No downloaded Python, pickle checkpoint fallback or cloud inference is used.
 The base model safety checker, where provided, remains active. Model component
 terms apply separately from RasterMoves' own licence.
+
+## FLUX.1-dev GGUF Q5_K_S (CUDA)
+
+Generate and Edit offer `flux1-dev-q5-k-s` / **FLUX.1 Dev · GGUF Q5_K_S**. This
+is the city96 quantized FLUX.1-dev transformer, not a full pipeline file. It
+uses the native Diffusers `FluxPipeline` or `FluxImg2ImgPipeline`, not llama.cpp.
+Install/update the existing `refine` extra to obtain GGUF and SentencePiece.
+
+```sh
+python -m pip install -e '.[refine]'
+rastermoves generate -m flux1-dev-q5-k-s --device cuda --width 768 --height 768 --prompt "A glass garden" -o flux.png
+rastermoves edit input.png -m flux1-dev-q5-k-s --device cuda --strength 0.5 --prompt "A glass garden at dusk" -o flux-edit.png
+```
+
+The exact published [`flux1-dev-Q5_K_S.gguf`](https://huggingface.co/city96/FLUX.1-dev-gguf/blob/0578fc279c2080d4ea31909484512e2e1cdd8601/flux1-dev-Q5_K_S.gguf)
+can be placed at the root of the active `models/checkpoints/` folder. Choose the
+built-in FLUX entry (not `--checkpoint`, which selects full SD safetensors files).
+Its byte size and publisher SHA-256 are checked; a wrong local file fails rather
+than silently downloading a replacement. Otherwise the pinned GGUF downloads to
+`models/diffusion-hub/`. Only the pinned official [FLUX.1-dev](https://huggingface.co/black-forest-labs/FLUX.1-dev/tree/45d95c497444bbaebe766e1528792fc9158c0c3a)
+configs, scheduler, tokenizers, CLIP, two T5 shards and VAE are fetched separately;
+no full-precision transformer shards are requested. Accept the official model
+terms and authenticate with Hugging Face (`HF_TOKEN` or the Hub login) before
+first use. Cached verified components can run offline. Model licence terms apply.
+
+Q5_K_S alone is 8.29 GB (7.72 GiB); T5 alone adds about 9.52 GB on disk. Plan for
+roughly 19 GB of downloads in total, plus cache/temporary space and substantial
+system RAM. This is not an 8 GB fully resident GPU model. Auto selects NVIDIA
+CUDA, BF16 compute, and leaf-level group offload (all four neural components);
+keep `--offload auto` or `--offload group` on low-VRAM GPUs. Whole-model offload
+or no offload require more VRAM. Sequential offload is rejected because the
+Accelerate path can reconstruct GGUF parameters without their quantization type.
+FLUX currently requires CUDA, with BF16 (auto) or explicit FP32 compute. It does
+not silently fall back to CPU. The actual usable resolution and memory/speed
+on any given GPU require live testing. Offload incurs PCIe transfers.
+
+Default guidance is 3.5; a nonempty negative prompt enables true CFG at 2.0,
+which adds a second denoising pass. Generate dimensions are multiples of 16;
+Edit edge-pads to 16 then crops and preserves source dimensions/alpha. Standard
+SD LoRAs, FLUX adapters, arbitrary GGUF variants and FLUX Repaint/Fill are outside
+this integration. Existing SD workflows keep their defaults. The output report
+records the pinned GGUF SHA-256/quantization, auxiliary inventory, compute dtype,
+actual offload mode and true CFG scale.
 
 ## Local checkpoints
 
@@ -108,7 +151,7 @@ All three commands take `--negative-prompt`, `--steps` (30), `--guidance` (7.5),
 `--seed` (0), `--device`, `--precision`, `--offload`, `--offline`,
 `--strict-checksums` and `--overwrite`. Edit and repaint take `--strength`
 (default 0.65 and 0.85 respectively). Generation defaults to 512×512 for SD1.5
-and 1024×1024 for SDXL; explicit dimensions must be multiples of eight. The
+and 1024×1024 for SDXL/FLUX; explicit dimensions must be multiples of eight for SD or 16 for FLUX. The
 existing global `--cache-dir` option precedes the subcommand. For example:
 
 ```sh

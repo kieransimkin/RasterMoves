@@ -23,6 +23,8 @@ from . import __version__
 from .checkpoints import resolve_checkpoint
 from .downloads import Downloader, sha256_file
 from .errors import UpscaleError, DownloadCancelled
+from .flux import (FLUX_MODEL, FLUX_REPO, FLUX_FILES, validate_flux_config, acquire_gguf,
+                   assemble_flux, configure_flux_memory)
 from .lora import LoraSelection, validate_selections, prepare_loras, load_loras
 from .network import atomic_json
 from .pipeline import _prepare
@@ -30,7 +32,7 @@ from .refinement.diffusers_backend import component_files, _verify_hub_file, sel
 from .refinement.specs import BUILTINS, Component
 
 MODES = ("generate", "edit", "repaint")
-MODELS = ("sd15", "sdxl")
+MODELS = ("sd15", "sdxl", FLUX_MODEL)
 INPAINT = {
     "sd15": Component("base", "stable-diffusion-v1-5/stable-diffusion-inpainting",
                       "8a4288a76071f7280aedbdb3253bdb9e9d5d84bb", "CreativeML-OpenRAIL-M"),
@@ -44,6 +46,8 @@ CLASSES = {
     ("sdxl", "generate"): "StableDiffusionXLPipeline",
     ("sdxl", "edit"): "StableDiffusionXLImg2ImgPipeline",
     ("sdxl", "repaint"): "StableDiffusionXLInpaintPipeline",
+    (FLUX_MODEL, "generate"): "FluxPipeline",
+    (FLUX_MODEL, "edit"): "FluxImg2ImgPipeline",
 }
 # Whole-frame workflows deliberately have a stricter bound than tiled upscaling.
 MAX_PIXELS = 4096 * 4096
@@ -59,18 +63,35 @@ class DiffusionOptions:
     height: int | None = None
     strength: float = 0.65
     steps: int = 30
-    guidance: float = 7.5
+    guidance: float | None = None
     seed: int = 0
     device: str = "auto"
     precision: str = "auto"
-    offload: str = "none"
+    offload: str = "auto"
     checkpoint: str | None = None
     loras: tuple[LoraSelection, ...] = ()
+
+    def __post_init__(self):
+        if self.guidance is None:
+            object.__setattr__(self, "guidance", 3.5 if self.model == FLUX_MODEL else 7.5)
 
     def validate(self):
         validate_selections(self.loras)
         if self.mode not in MODES or self.model not in MODELS or (self.model, self.mode) not in CLASSES:
-            raise UpscaleError("Choose generate, edit or repaint, and sd15 or sdxl.")
+            raise UpscaleError("Choose a model supporting the requested diffusion workflow.")
+        if self.model == FLUX_MODEL:
+            if self.checkpoint is not None:
+                raise UpscaleError("Select the built-in FLUX GGUF model; place the exact published GGUF in models/checkpoints if available.")
+            if self.loras:
+                raise UpscaleError("FLUX LoRA loading is not implemented; SD adapters are incompatible.")
+            if self.device not in {"auto", "cuda"} and not self.device.startswith("cuda:"):
+                raise UpscaleError("FLUX GGUF currently requires NVIDIA CUDA.")
+            if self.offload == "sequential":
+                raise UpscaleError("FLUX GGUF requires group offload rather than sequential CPU offload.")
+            if self.precision == "fp16":
+                raise UpscaleError("Choose auto (BF16), bf16 or fp32 for FLUX GGUF.")
+        elif self.precision == "bf16" or self.offload == "group":
+            raise UpscaleError("BF16 and group offload are currently available only for FLUX GGUF.")
         if not isinstance(self.prompt, str) or not self.prompt.strip():
             raise UpscaleError("Enter a nonempty prompt.")
         if not isinstance(self.negative_prompt, str):
@@ -79,7 +100,7 @@ class DiffusionOptions:
             raise UpscaleError("Steps must be an integer from 1 to 1000.")
         if type(self.seed) is not int or not 0 <= self.seed < 2**63:
             raise UpscaleError("Seed must be an integer from 0 to 2**63-1.")
-        if not math.isfinite(self.guidance) or self.guidance < 0:
+        if not math.isfinite(self.effective_guidance()) or self.effective_guidance() < 0:
             raise UpscaleError("Guidance must be finite and nonnegative.")
         if not math.isfinite(self.strength) or not 0 < self.strength <= 1:
             raise UpscaleError("Strength must be greater than zero and at most one.")
@@ -89,14 +110,26 @@ class DiffusionOptions:
             raise UpscaleError("Edit/repaint preserve source dimensions; resize the input explicitly first.")
         if self.mode == "generate":
             width, height = self.dimensions()
-            if any(type(n) is not int or n < 64 or n % 8 for n in (width, height)):
-                raise UpscaleError("Generation dimensions must be multiples of eight, at least 64 pixels.")
+            multiple = self.size_multiple()
+            if any(type(n) is not int or n < 64 or n % multiple for n in (width, height)):
+                if multiple == 8:
+                    raise UpscaleError("Generation dimensions must be multiples of eight, at least 64 pixels.")
+                raise UpscaleError("FLUX generation dimensions must be multiples of 16, at least 64 pixels.")
             _check_size(width, height)
-        if self.offload not in {"none", "model", "sequential"}:
-            raise UpscaleError("Choose none, model or sequential CPU offload.")
-        if self.precision not in {"auto", "fp16", "fp32"}:
-            raise UpscaleError("Choose auto, fp16 or fp32 precision.")
+        if self.offload not in {"auto", "none", "model", "sequential", "group"}:
+            raise UpscaleError("Choose auto, none, model, sequential or group CPU offload.")
+        if self.precision not in {"auto", "fp16", "fp32", "bf16"}:
+            raise UpscaleError("Choose auto, fp16, fp32 or bf16 precision.")
         return self
+
+    def effective_guidance(self):
+        return self.guidance if self.guidance is not None else (3.5 if self.model == FLUX_MODEL else 7.5)
+
+    def effective_offload(self):
+        return self.offload if self.offload != "auto" else ("group" if self.model == FLUX_MODEL else "none")
+
+    def size_multiple(self):
+        return 16 if self.model == FLUX_MODEL else 8
 
     def dimensions(self):
         default = 512 if self.model == "sd15" else 1024
@@ -110,6 +143,8 @@ def _check_size(w, h):
 
 
 def model_component(options):
+    if options.model == FLUX_MODEL:
+        return FLUX_REPO
     return INPAINT[options.model] if options.mode == "repaint" else BUILTINS[options.model + "-tile"].base
 
 
@@ -120,6 +155,8 @@ def _variant(options):
 
 
 def _files(options, component):
+    if options.model == FLUX_MODEL:
+        return list(FLUX_FILES)
     names = component_files(component, options.model)
     if _variant(options):
         names = [name.replace(".safetensors", ".fp16.safetensors") for name in names]
@@ -127,6 +164,8 @@ def _files(options, component):
 
 
 def _validate_config(options, root):
+    if options.model == FLUX_MODEL:
+        return validate_flux_config(root)
     index = json.loads((root / "model_index.json").read_text(encoding="utf-8"))
     unet = json.loads((root / "unet/config.json").read_text(encoding="utf-8"))
     expected_class = CLASSES[options.model, "repaint" if options.mode == "repaint" else "generate"]
@@ -242,8 +281,8 @@ def download_pipeline(options, *, cache_dir=None, offline=False, strict_checksum
     names = _files(options, component)
     if config_only:
         names = [n for n in names if not n.endswith(".safetensors") or n.startswith("safety_checker/")]
-    names = ["model_index.json", "unet/config.json"] + [
-        n for n in names if n not in {"model_index.json", "unet/config.json"}]
+    first = ["model_index.json", "transformer/config.json" if options.model == FLUX_MODEL else "unet/config.json"]
+    names = first + [n for n in names if n not in first]
     hub_cache = str(dl.root / "diffusion-hub")
     # Older supported Hub versions do not expose the per-download tqdm hook.
     # Keep their file-count progress and explicitly say byte progress is unavailable.
@@ -274,7 +313,9 @@ def download_pipeline(options, *, cache_dir=None, offline=False, strict_checksum
             try:
                 path = Path(hf_hub_download(component.repo_id, name, **kwargs))
             except Exception as exc:
-                raise UpscaleError(f"Cannot obtain {component.repo_id}/{name}. Check cache, network and model access.") from exc
+                hint = (" Accept FLUX.1-dev terms on Hugging Face and authenticate with HF_TOKEN if needed."
+                        if options.model == FLUX_MODEL else "")
+                raise UpscaleError(f"Cannot obtain {component.repo_id}/{name}. Check cache, network and model access.{hint}") from exc
         _cancel(cancelled)
         found = path.parents[len(PurePosixPath(name).parts) - 1]
         if root is not None and root != found:
@@ -322,7 +363,8 @@ def prepare_inputs(options, source=None, mask=None):
         _check_size(*opened.size)
         color, alpha, _ = _prepare(opened)
     size = color.size
-    padded = tuple(max(64, (n + 7) // 8 * 8) for n in size)
+    multiple = options.size_multiple()
+    padded = tuple(max(64, (n + multiple - 1) // multiple * multiple) for n in size)
     _check_size(*padded)
     binary = None
     if mask is not None:
@@ -404,14 +446,40 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
     except (ImportError, AttributeError, RuntimeError) as exc:
         raise UpscaleError("Install a working rastermoves[refine] runtime (PyTorch and Diffusers).") from exc
     _status(progress, "Detecting available devices and selecting inference precision")
-    device, precision = select_device(torch, options.device, options.precision)
-    _status(progress, f"Selected {device} · {precision} · {CLASSES[options.model, options.mode]}")
+    is_flux = options.model == FLUX_MODEL
+    if is_flux:
+        device, _ = select_device(torch, "cuda" if options.device == "auto" else options.device, "fp32")
+        precision = "bf16" if options.precision == "auto" else options.precision
+        if precision == "bf16":
+            with torch.cuda.device(device):
+                if not torch.cuda.is_bf16_supported():
+                    raise UpscaleError("FLUX auto precision requires BF16-capable CUDA; choose fp32 if enough RAM is available.")
+        try:
+            import gguf  # noqa: F401 - required by Diffusers' GGUF loader
+            import sentencepiece  # noqa: F401 - T5 tokenizer runtime
+        except ImportError as exc:
+            raise UpscaleError("Install the updated rastermoves[refine] extra for FLUX GGUF and T5 tokenizers.") from exc
+    else:
+        device, precision = select_device(torch, options.device, options.precision)
+    offload = options.effective_offload()
+    _status(progress, f"Selected {device} · {precision} · {CLASSES[options.model, options.mode]} · offload={offload}")
     _cancel(cancelled)
-    if options.offload != "none" and not device.startswith("cuda"):
+    if offload != "none" and not device.startswith("cuda"):
         raise UpscaleError("CPU offload requires CUDA; select offload=none otherwise.")
-    kwargs = {"torch_dtype": torch.float16 if precision == "fp16" else torch.float32,
-              "local_files_only": True}
-    if options.checkpoint is not None:
+    dtype = torch.bfloat16 if precision == "bf16" else torch.float16 if precision == "fp16" else torch.float32
+    kwargs = {"torch_dtype": dtype, "local_files_only": True}
+    if is_flux:
+        # Validate access to the small pinned config files first, before the large GGUF.
+        root, inventory = download_pipeline(options, cache_dir=cache_dir, offline=offline,
+                                            strict_checksums=strict_checksums, progress=progress, cancelled=cancelled)
+        gguf_path, gguf_record, stamp = acquire_gguf(
+            cache_dir, offline=offline, status=lambda text: _status(progress, text),
+            byte_progress=lambda label, **kw: _byte_progress(progress, label, **kw),
+            tqdm_class=_hub_progress_class, cancel=lambda: _cancel(cancelled))
+        pipe = assemble_flux(cls, diffusers, torch, root, gguf_path, stamp, dtype,
+                             status=lambda text: _status(progress, text), cancel=lambda: _cancel(cancelled))
+        inventory["transformer"] = gguf_record
+    elif options.checkpoint is not None:
         pipe, inventory = _load_local_checkpoint(cls, options, kwargs, cache_dir=cache_dir,
                                                  offline=offline, strict_checksums=strict_checksums,
                                                  progress=progress, cancelled=cancelled)
@@ -441,18 +509,24 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
                                            hash_file=hash_lora, cancel=lambda: _cancel(cancelled))
             inventory["peft_version"] = version("peft")
         _status(progress, "Configuring VAE tiling and inference memory settings")
-        pipe.enable_vae_tiling()
-        if options.offload == "model":
+        if is_flux:
+            configure_flux_memory(pipe, torch, device, offload, lambda text: _status(progress, text),
+                                  lambda: _cancel(cancelled))
+        elif offload == "model":
+            pipe.enable_vae_tiling()
             _status(progress, f"Installing model CPU-offload hooks for {device}")
             pipe.enable_model_cpu_offload(gpu_id=int(device.split(":")[1]))
-        elif options.offload == "sequential":
+        elif offload == "sequential":
+            pipe.enable_vae_tiling()
             _status(progress, f"Installing sequential CPU-offload hooks for {device}")
             pipe.enable_sequential_cpu_offload(gpu_id=int(device.split(":")[1]))
         else:
+            pipe.enable_vae_tiling()
             _status(progress, f"Moving loaded model to {device} · {precision}")
             pipe.to(device)
         pipe.set_progress_bar_config(disable=True)
         _cancel(cancelled)
+        inventory["offload"] = offload
         _status(progress, f"Model ready · {device} · {precision}")
     except BaseException:
         del pipe
@@ -488,15 +562,22 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
                 _status(progress, f"Denoising · {steps} steps completed · {device}")
             return values
         kwargs = dict(prompt=options.prompt, negative_prompt=options.negative_prompt,
-                      num_inference_steps=options.steps, guidance_scale=options.guidance,
+                      num_inference_steps=options.steps, guidance_scale=options.effective_guidance(),
                       generator=torch.Generator(device="cpu").manual_seed(options.seed),
                       callback_on_step_end=callback, output_type="pil")
         if options.mode == "generate":
             kwargs.update(width=padded[0], height=padded[1])
         else:
             kwargs.update(image=_pad(color, padded), strength=options.strength)
+            if options.model == FLUX_MODEL:
+                kwargs.update(width=padded[0], height=padded[1])
             if binary is not None:
                 kwargs.update(mask_image=_pad(binary, padded), width=padded[0], height=padded[1])
+        if options.model == FLUX_MODEL:
+            # Diffusers 0.35.2 only applies a negative prompt with true CFG > 1.
+            kwargs["true_cfg_scale"] = 2.0 if options.negative_prompt.strip() else 1.0
+            if not options.negative_prompt.strip():
+                kwargs.pop("negative_prompt")
         _status(progress, f"Encoding prompt and preparing {'initial latents' if options.mode == 'generate' else 'source image / latents'} · {device}")
         with torch.inference_mode():
             result = pipe(**kwargs)
@@ -520,6 +601,9 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
                   "pipeline": CLASSES[options.model, options.mode], "output_size": list(size),
                   "working_size": list(padded), "executed_denoising_steps": steps,
                   "runtime_versions": runtime_versions()}
+        report["options"]["guidance"] = options.effective_guidance()
+        if options.model == FLUX_MODEL:
+            report["true_cfg_scale"] = kwargs["true_cfg_scale"]
         return image, report
     except UpscaleError:
         raise
@@ -597,7 +681,7 @@ def add_arguments(commands):
         if mode == "repaint":
             p.add_argument("--mask", type=Path, required=True, help="White = repaint; black = preserve.")
         p.add_argument("-o", "--output", type=Path, required=True)
-        p.add_argument("-m", "--model", choices=MODELS, help="Built-in model family (default sd15; inferred for local checkpoints).")
+        p.add_argument("-m", "--model", choices=tuple(m for m in MODELS if (m, mode) in CLASSES), help="Compatible built-in model (default sd15; inferred for local safetensors checkpoints).")
         p.add_argument("--checkpoint", help="Relative .safetensors filename in the active cache/checkpoints folder.")
         p.add_argument("--lora", nargs=2, action="append", default=[], metavar=("FILE", "WEIGHT"),
                        help="Local .safetensors path relative to models/lora and independent weight; repeat to combine.")
@@ -609,11 +693,12 @@ def add_arguments(commands):
         else:
             p.add_argument("--strength", type=float, default=0.65 if mode == "edit" else 0.85)
         p.add_argument("--steps", type=int, default=30)
-        p.add_argument("--guidance", type=float, default=7.5)
+        p.add_argument("--guidance", type=float, help="Default 7.5 for SD; 3.5 for FLUX.")
         p.add_argument("--seed", type=int, default=0)
         p.add_argument("--device", default="auto")
-        p.add_argument("--precision", choices=["auto", "fp16", "fp32"], default="auto")
-        p.add_argument("--offload", choices=["none", "model", "sequential"], default="none")
+        p.add_argument("--precision", choices=["auto", "fp16", "fp32", "bf16"], default="auto")
+        p.add_argument("--offload", choices=["auto", "none", "model", "sequential", "group"], default="auto",
+                       help="Auto = group offload for FLUX; none for SD.")
         p.add_argument("--offline", action="store_true")
         p.add_argument("--strict-checksums", action="store_true")
         p.add_argument("--overwrite", action="store_true")

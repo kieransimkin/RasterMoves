@@ -108,7 +108,7 @@ def _registry(args):
 
 def _doctor():
     data = {"rastermoves": __version__, "python": sys.version.split()[0], "packages": {}}
-    for package in ("torch", "torchvision", "spandrel", "safetensors", "onnxruntime", "onnxruntime-gpu", "gdown", "huggingface-hub", "psutil", "diffusers", "transformers", "accelerate", "peft"):
+    for package in ("torch", "torchvision", "spandrel", "safetensors", "onnxruntime", "onnxruntime-gpu", "gdown", "huggingface-hub", "psutil", "diffusers", "transformers", "accelerate", "peft", "gguf", "sentencepiece"):
         try:
             data["packages"][package] = version(package)
         except PackageNotFoundError:

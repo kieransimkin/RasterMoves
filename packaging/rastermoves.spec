@@ -21,7 +21,12 @@ for distribution in importlib.metadata.distributions():
     if name:
         datas += copy_metadata(name)
 hidden = collect_submodules("rastermoves") + collect_submodules("spandrel") + collect_submodules("av")
-hidden += collect_submodules("peft")
+hidden += collect_submodules("peft") + collect_submodules("gguf")
+hidden += ["diffusers.pipelines.flux.pipeline_flux", "diffusers.pipelines.flux.pipeline_flux_img2img",
+           "diffusers.models.transformers.transformer_flux", "diffusers.quantizers.gguf.gguf_quantizer",
+           "diffusers.quantizers.gguf.utils", "diffusers.hooks.group_offloading",
+           "diffusers.schedulers.scheduling_flow_match_euler_discrete", "transformers.models.t5.modeling_t5",
+           "transformers.models.t5.tokenization_t5", "transformers.models.t5.tokenization_t5_fast", "sentencepiece"]
 hidden += ["diffusers.loaders.lora_pipeline", "diffusers.loaders.lora_base", "diffusers.loaders.peft",
            "diffusers.pipelines.controlnet.pipeline_controlnet_img2img",
            "diffusers.pipelines.controlnet.pipeline_controlnet_sd_xl_img2img",

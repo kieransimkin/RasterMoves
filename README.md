@@ -150,11 +150,18 @@ than native scale emit a warning: the extra enlargement is not another neural pa
 ## Generate, edit and repaint with diffusion
 
 Install the existing diffusion extra (`pip install "rastermoves[refine]"`) and use
-SD1.5 (`sd15`) or SDXL (`sdxl`) locally. Generate and edit reuse the pinned base
+SD1.5 (`sd15`) or SDXL (`sdxl`) locally. SD generation and edit reuse the pinned base
 weights used by ControlNet Tile; repaint uses dedicated inpainting weights.
+Generate and Edit also offer **FLUX.1 Dev · GGUF Q5_K_S** (`flux1-dev-q5-k-s`),
+with CUDA BF16 compute and low-VRAM group CPU offload by default. This loads the
+8.29 GB quantized transformer and separately verified official CLIP/T5/VAE
+components (first-use Hugging Face access required), not the full-precision
+transformer. See the [FLUX guide](docs/DIFFUSION.md#flux1-dev-gguf-q5_k_s-cuda)
+for setup, licence and memory requirements. FLUX LoRAs and Repaint are not yet supported.
 
 ```bash
 rastermoves generate -m sd15 --prompt "A copper observatory in a snowy forest" -o generated.png
+rastermoves generate -m flux1-dev-q5-k-s --device cuda --prompt "A copper observatory" -o flux.png
 rastermoves edit generated.png -m sdxl --prompt "The same observatory at dawn" --strength 0.55 -o edited.png
 rastermoves repaint edited.png --mask mask.png -m sd15 --prompt "A blue telescope" -o repainted.png
 ```

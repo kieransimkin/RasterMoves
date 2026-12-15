@@ -147,9 +147,9 @@ def test_cli_arguments_dispatch(command, extra, monkeypatch, tmp_path):
     assert captured["mask"] == (Path("mask.png") if command == "repaint" else None)
 
 
-def test_all_six_workflow_classes_and_base_reuse():
-    assert len(set(d.CLASSES.values())) == 6
-    for family in d.MODELS:
+def test_workflow_classes_and_sd_base_reuse():
+    assert len(set(d.CLASSES.values())) == 8
+    for family in ("sd15", "sdxl"):
         for mode in ("generate", "edit"):
             options = d.DiffusionOptions(mode=mode, model=family, prompt="test")
             assert d.model_component(options) == d.BUILTINS[family + "-tile"].base

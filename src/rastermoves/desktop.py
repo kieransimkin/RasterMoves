@@ -140,7 +140,7 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
         result["model_manifests"] = len(registry.search())
         result["packages"] = {name: version(name) for name in (
             "rastermoves", "torch", "torchvision", "spandrel", "safetensors", "Pillow",
-            "numpy", "huggingface-hub", "diffusers", "transformers", "accelerate", "peft", "gdown", "tkinterdnd2", "av")}
+            "numpy", "huggingface-hub", "diffusers", "transformers", "accelerate", "peft", "gguf", "sentencepiece", "gdown", "tkinterdnd2", "av")}
         result["torch_cuda"] = torch.version.cuda
         result["cuda_hardware_available"] = torch.cuda.is_available()
         result["mps_hardware_available"] = torch.backends.mps.is_available()
@@ -173,10 +173,20 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
         import diffusers
         import peft
         from .diffusion import CLASSES
+        from diffusers import FluxTransformer2DModel, GGUFQuantizationConfig
+        from diffusers.hooks import apply_group_offloading
+        from transformers import T5EncoderModel, T5TokenizerFast
+        import gguf
+        import sentencepiece
+        assert all(callable(x) for x in (FluxTransformer2DModel, GGUFQuantizationConfig, apply_group_offloading,
+                                         T5EncoderModel, T5TokenizerFast, gguf.GGUFReader,
+                                         sentencepiece.SentencePieceProcessor))
+        result["flux_imports"] = True
         assert all(callable(getattr(diffusers, name)) for name in CLASSES.values())
         assert callable(peft.LoraConfig)
         assert all(callable(getattr(getattr(diffusers, name), "load_lora_weights", None))
-                   and callable(getattr(getattr(diffusers, name), "set_adapters", None)) for name in CLASSES.values())
+                   and callable(getattr(getattr(diffusers, name), "set_adapters", None)) for (family, _), name in CLASSES.items()
+                   if family in {"sd15", "sdxl"})
         result["diffusion_workflow_imports"] = True
         result["lora_imports"] = True
         image = Image.new("RGB", (48, 36), "#18384c")

@@ -8,8 +8,15 @@ the diffusion model selector. Compatible files appear as `local:<filename>`.
 - **Generate / Edit:** four-channel base model checkpoints.
 - **Repaint:** dedicated nine-channel inpainting checkpoints.
 - **Not supported:** LoRA/adapters, standalone VAEs, partial checkpoints, SD2,
-  FLUX, SD3, pickle-based `.ckpt` files, or symlinks. Architecture detection is
+  arbitrary FLUX checkpoints, SD3, pickle-based `.ckpt` files, or symlinks. Architecture detection is
   preliminary; a file may still fail to load if it is incomplete or nonstandard.
+
+**FLUX.1-dev Q5_K_S:** the exact published `flux1-dev-Q5_K_S.gguf` can be
+placed directly in this folder (not in a subfolder). Select the built-in
+`flux1-dev-q5-k-s` model in Generate/Edit or with `-m flux1-dev-q5-k-s`.
+RasterMoves verifies the published size and SHA-256 and reuses the local file;
+otherwise the pinned transformer downloads. The separate official text encoders,
+VAE and configs must also be available. See [FLUX guide](../../docs/DIFFUSION.md#flux1-dev-gguf-q5_k_s-cuda).
 
 In a project selected through the GUI, use that project's `models/checkpoints/`
 folder. With the CLI, `--cache-dir` overrides the `models/` root:

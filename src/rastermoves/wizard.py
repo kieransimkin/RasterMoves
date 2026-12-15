@@ -15,6 +15,7 @@ from . import __version__
 from .diffusion import CLASSES, DiffusionOptions, MODELS, run_diffusion, _check_size
 from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import UpscaleError, DownloadCancelled
+from .flux import FLUX_MODEL, FLUX_LABEL, GGUF_FILENAME
 from .lora_ui import LoraPages
 from .mask_editor import MaskPages
 from .paths import cache_dir, project_root
@@ -111,6 +112,7 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.mask = None
         self.output = None
         self.model = tk.StringVar(root, "sd15")
+        self._model_family = "sd15"
         self.local_models = {}
         self.init_loras()
         self.prompt = ""
@@ -123,7 +125,7 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.seed = tk.StringVar(root, "0")
         self.device = tk.StringVar(root, "auto")
         self.precision = tk.StringVar(root, "auto")
-        self.offload = tk.StringVar(root, "none")
+        self.offload = tk.StringVar(root, "auto")
         self.offline = tk.BooleanVar(root, False)
         self.strict = tk.BooleanVar(root, False)
         self.output_parent = tk.StringVar(root)
@@ -273,6 +275,8 @@ class DiffusionWizard(LoraPages, MaskPages):
             self.model.set("")
         self.describe_model()
         text = f"{len(found)} compatible local checkpoint(s). Drop complete .safetensors files into the folder, then refresh."
+        if self.mode in {"generate", "edit"}:
+            text += f"\nFor {FLUX_LABEL}, place {GGUF_FILENAME} in the same folder to reuse the exact published file."
         if skipped:
             text += f"\n{len(skipped)} incompatible/unreadable checkpoint(s): " + "; ".join(
                 f"{name}: {reason}" for name, reason in skipped[:3])
@@ -287,8 +291,14 @@ class DiffusionWizard(LoraPages, MaskPages):
         if (family, self.mode) not in CLASSES:
             self.model_description.configure(text="Select a compatible model to continue.")
             return
-        title = "Stable Diffusion 1.5 — native 512 px." if family == "sd15" else "Stable Diffusion XL — native 1024 px."
-        if info:
+        title = (FLUX_LABEL + " — native 1024 px." if family == FLUX_MODEL else
+                 "Stable Diffusion 1.5 — native 512 px." if family == "sd15" else "Stable Diffusion XL — native 1024 px.")
+        if family == FLUX_MODEL:
+            text = (title + " NVIDIA CUDA required. Auto uses BF16 and layer-group CPU offload. "
+                    "The 8.29 GB quantized transformer is reused from disk or downloaded, along with "
+                    "separate official CLIP/T5/VAE components. Hugging Face model access is required on first use. "
+                    "FLUX LoRAs and Repaint are not yet supported.")
+        elif info:
             text = f"Local checkpoint: {info.name}\n{title} Weights load from disk; only required pinned configuration/tokenizers and SD1.5 safety checker may need downloading."
         else:
             text = title + (" Dedicated inpainting checkpoint." if self.mode == "repaint" else " Reuses the existing base model weights.")
@@ -319,6 +329,18 @@ class DiffusionWizard(LoraPages, MaskPages):
         default = "512" if family == "sd15" else "1024"
         self.width.set(default)
         self.height.set(default)
+        if family != self._model_family:
+            if family == FLUX_MODEL:
+                self.guidance.set("3.5")
+                self.device.set("cuda")
+                self.precision.set("auto")
+                self.offload.set("auto")
+            elif self._model_family == FLUX_MODEL:
+                self.guidance.set("7.5")
+                self.device.set("auto")
+                self.precision.set("auto")
+                self.offload.set("auto")
+            self._model_family = family
         self.describe_model()
 
     def page_prompt(self):
@@ -350,6 +372,11 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.prompt_box = tk.Text(content, height=4, wrap="word")
         self.prompt_box.insert("1.0", self.prompt)
         self.prompt_box.pack(fill="x", pady=(3, 8))
+        is_flux = self.selected_model()[0] == FLUX_MODEL
+        if is_flux:
+            ttk.Label(content, text="FLUX uses guidance 3.5 by default. A nonempty negative prompt enables true CFG "
+                                    "at scale 2.0, which adds a second denoising pass. Auto offload uses CUDA layer groups.",
+                      wraplength=740).pack(anchor="w", pady=(0, 6))
         ttk.Label(content, text="Negative prompt (optional)").pack(anchor="w")
         ttk.Entry(content, textvariable=self.negative).pack(fill="x", pady=(3, 8))
         self.page_prompt_loras(parent=content)
@@ -358,9 +385,10 @@ class DiffusionWizard(LoraPages, MaskPages):
         fields.columnconfigure(1, weight=1)
         fields.columnconfigure(3, weight=1)
         options = [("Steps", self.steps, None), ("Guidance", self.guidance, None), ("Seed", self.seed, None),
-                   ("Device", self.device, ("auto", "cuda", "mps", "cpu")),
-                   ("Precision", self.precision, ("auto", "fp16", "fp32")),
-                   ("CPU offload (CUDA)", self.offload, ("none", "model", "sequential"))]
+                   ("Device", self.device, ("auto", "cuda") if is_flux else ("auto", "cuda", "mps", "cpu")),
+                   ("Precision", self.precision, ("auto", "bf16", "fp32") if is_flux else ("auto", "fp16", "fp32")),
+                   ("CPU offload (CUDA)", self.offload, ("auto", "group", "model", "none") if is_flux
+                    else ("auto", "none", "model", "sequential"))]
         if self.mode == "generate":
             options = [("Width", self.width, None), ("Height", self.height, None)] + options
         else:
