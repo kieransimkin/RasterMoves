@@ -18,8 +18,8 @@ captioned attention LoRA training. Z-Image reuses its concept/style adapter in
 Generate, Edit and Repaint; this is not paired-edit or mask-specific training.
 SANA supports Generate. PixArt Alpha 512 and Sigma 1024 now also support Generate
 with captioned LoRAs on the explicit Diffusers recipes. SANA Sprint 600M and 1.6B
-now offer experimental consistency-aware captioned LoRAs. Z-Image Turbo,
-FLUX.3, FLUX Fill,
+now offer experimental consistency-aware captioned LoRAs. Z-Image Turbo also
+supports experimental schedule-aware concept/style LoRAs. FLUX.3, FLUX Fill,
 native-only recipes and restoration models still need appropriate trainers or
 compatible adapter routes.
 Full-weight fine-tuning and other methods are not implemented in this milestone.
@@ -64,6 +64,44 @@ frozen BF16 denoiser in VRAM and takes three forward passes per optimizer step.
 No pretrained CUDA memory, speed or image-quality qualification has been run.
 See [SANA-Sprint](https://hanlab.mit.edu/projects/sana-sprint) and the pinned
 [Diffusers implementation](https://github.com/huggingface/diffusers/blob/v0.38.0/src/diffusers/pipelines/sana/pipeline_sana_sprint.py).
+
+## Z-Image Turbo: experimental schedule-aware LoRAs
+
+The existing `z-image-turbo-diffusers` recipe supports captioned subject/style
+LoRAs. Use a GPU with sufficient VRAM; the frozen 6B BF16 denoiser alone exceeds
+8 GB. The native `z-image-turbo` recipe does not load these adapters.
+
+```sh
+rastermoves training run portraits -m z-image-turbo-diffusers --steps 10 --rank 8 --resolution 512 --learning-rate 0.00005
+rastermoves generate -m z-image-turbo-diffusers --dataset portraits 0.6 --prompt "myportrait in a garden" --steps 9 -o turbo.png
+```
+
+Training uses the exact pinned FlowMatchEulerDiscreteScheduler: static shift,
+1000 training timestep convention, and the existing nine-node inference grid.
+As in the official pipeline, the minimum sigma is zero; repeated zero-length
+Euler updates are excluded. Z-Image's reversed normalized time and prediction
+sign, frozen VAE shift/scale, and list-shaped text embeddings remain unchanged.
+The objective is ordinary flow velocity MSE at sampled inference nodes plus
+0.2 times the normalized squared deviation of the actual Euler update from
+that of the frozen base. A detached base forward temporarily suspends the
+same residuals, avoiding a second denoiser. The per-transition schedule and
+objective version are recorded in the completed run. This is schedule-aware
+regularization, not a reproduction of distribution-matching distillation or a
+quality guarantee. Test held-out prompts at the original nine-step setting.
+
+Before preparing the caption/latent cache and moving the denoiser to CUDA, a
+memory preflight counts resident frozen weights and buffers, FP32 LoRA
+parameters and gradients, and both AdamW moments. It excludes activations,
+workspace, allocator overhead and temporary casts; passing the preflight is
+not proof of fit. It runs after the pinned model is loaded in host RAM.
+Inference CPU offload is not backpropagation offload. Use smaller SANA Sprint
+or PixArt models on an 8 GB card. The trained adapter is checksum-bound to its
+exact Turbo checkpoint and existing dataset run; Generate/Edit/Repaint share
+subject/style weights, not paired-edit or masked-repaint training. The native
+Turbo recipe and existing Base adapters remain independent.
+
+See the [official Z-Image-Turbo model card](https://huggingface.co/Tongyi-MAI/Z-Image-Turbo)
+and [pinned Diffusers scheduler](https://github.com/huggingface/diffusers/blob/v0.38.0/src/diffusers/schedulers/scheduling_flow_match_euler_discrete.py).
 
 ## SANA and Z-Image training
 

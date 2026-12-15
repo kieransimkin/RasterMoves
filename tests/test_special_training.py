@@ -14,7 +14,7 @@ def identity(model):
 
 
 def projection(model):
-    return "layers.0.attention.to_q" if model == st.Z_IMAGE else "transformer_blocks.0.attn1.to_q"
+    return "layers.0.attention.to_q" if model in st.Z_MODELS else "transformer_blocks.0.attn1.to_q"
 
 
 def tensors(model, torch):
@@ -26,14 +26,14 @@ def tensors(model, torch):
 def test_model_settings(model):
     assert model in t.TRAINABLE
     assert t.TrainingOptions(model=model).validate().resolution == 512
-    assert t.training_supported(model, "edit") == (model == st.Z_IMAGE)
-    assert t.training_supported(model, "repaint") == (model == st.Z_IMAGE)
+    assert t.training_supported(model, "edit") == (model in st.Z_MODELS)
+    assert t.training_supported(model, "repaint") == (model in st.Z_MODELS)
     for invalid in ({"checkpoint": "sd.safetensors"}, {"precision": "fp16"}, {"video_frames": 9}):
         with pytest.raises(UpscaleError):
             t.TrainingOptions(model=model, **invalid).validate()
 
 
-@pytest.mark.parametrize("model", ("z-image-turbo-diffusers", "z-image-base", "pixart-sigma"))
+@pytest.mark.parametrize("model", ("z-image-turbo", "z-image-base", "pixart-sigma"))
 def test_unqualified_recipes_not_offered(model):
     assert not t.training_supported(model)
     with pytest.raises(UpscaleError):
@@ -65,7 +65,7 @@ def test_publish_and_select_exact_dataset(tmp_path, monkeypatch, model):
     path = t.resolve_trained_adapter(ref, cache, family=model, mode="generate", verify_target=True)
     assert path.parent.parent == folder / "runs"
     assert inspect_lora(path).supports(model, "generate")
-    if model == st.Z_IMAGE:
+    if model in st.Z_MODELS:
         assert t.ready_adapter("portraits", model, None, "edit", cache) == ref
         assert t.ready_adapter("portraits", model, None, "repaint", cache) == ref
     other = next(m for m in st.SPECIAL_TRAINABLE if m != model)
@@ -122,12 +122,12 @@ def test_flow_time_sign_and_gradients(model):
 
     denoiser = Tiny()
     clean = torch.ones((1, 4, 2, 2))
-    embeds = [torch.ones(4, 4)] if model == st.Z_IMAGE else torch.ones(1, 4, 4)
-    mask = None if model == st.Z_IMAGE else torch.ones(1, 4)
+    embeds = [torch.ones(4, 4)] if model in st.Z_MODELS else torch.ones(1, 4, 4)
+    mask = None if model in st.Z_MODELS else torch.ones(1, 4)
     prediction = st.predict_flow(denoiser, model, clean, torch.tensor([0.25]), embeds, mask, torch)
-    expected = -0.3 if model == st.Z_IMAGE else 0.3
+    expected = -0.3 if model in st.Z_MODELS else 0.3
     assert torch.allclose(prediction, torch.full_like(clean, expected))
-    assert denoiser.time.item() == pytest.approx(0.75 if model == st.Z_IMAGE else 125.0)
+    assert denoiser.time.item() == pytest.approx(0.75 if model in st.Z_MODELS else 125.0)
     opts = t.TrainingOptions(model=model, steps=3, learning_rate=0.001)
     frozen, before = denoiser.frozen.detach().clone(), denoiser.adapter.detach().clone()
     reports = []
@@ -149,7 +149,7 @@ def test_pinned_diffusers_tiny_model_peft(model):
     diffusers = pytest.importorskip("diffusers")
     peft = pytest.importorskip("peft")
     from peft.utils import get_peft_model_state_dict
-    if model == st.Z_IMAGE:
+    if model in st.Z_MODELS:
         denoiser = diffusers.ZImageTransformer2DModel(in_channels=4, dim=32, n_layers=1,
             n_refiner_layers=1, n_heads=1, n_kv_heads=1, cap_feat_dim=16,
             axes_dims=[8, 12, 12], axes_lens=[64, 64, 64])

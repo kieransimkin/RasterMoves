@@ -237,6 +237,10 @@ SANA Sprint 600M and 1.6B now offer experimental, consistency-aware LoRA
 fine-tuning with clean-endpoint, paired-angle and frozen-base anchor losses.
 The original one-to-four-step inference schedule is retained; trained image
 quality and VRAM use must be qualified on the target GPU.
+Z-Image Turbo also offers experimental schedule-aware LoRA adaptation on its
+existing nine-step Diffusers recipe. An Euler-update anchor limits departure
+from the frozen distilled base; a training memory check rejects GPUs too small
+for the resident BF16 denoiser and optimizer state. Few-step quality is unqualified.
 Select a dataset on the inference LoRA page
 (or `--dataset NAME WEIGHT`): a missing or stale adapter opens the training flow;
 completed weights are reused from their dataset, never copied into `models/lora/`.
