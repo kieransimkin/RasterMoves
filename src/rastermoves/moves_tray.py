@@ -35,7 +35,7 @@ def details(frame: Frame) -> str:
 
 
 # Keep PySide6 out of CLI/model imports and allow --help without the tray extra.
-def run_gui(args):
+def run_gui(args, owner=None):
     from PySide6.QtCore import Qt, QSize, QTimer, QSettings, QLockFile, QUrl
     from PySide6.QtGui import QAction, QIcon, QPixmap, QImageReader, QDesktopServices, QPainter, QColor
     from PySide6.QtWidgets import (QApplication, QSystemTrayIcon, QWidget, QVBoxLayout, QHBoxLayout,
@@ -525,6 +525,13 @@ def run_gui(args):
         return 1
     try:
         controller = Controller(app, history)
+        if owner is not None:
+            # Tick on the GUI event loop, not in the IPC server thread.
+            from .moves_supervisor import HEARTBEAT_INTERVAL
+            heartbeat_timer = QTimer(app)
+            heartbeat_timer.timeout.connect(owner.beat)
+            heartbeat_timer.start(int(HEARTBEAT_INTERVAL * 1000))
+            owner.beat()
         # Optional offscreen smoke mode runs the real Qt setup and shutdown.
         if args.smoke_test:
             def smoke():
@@ -558,7 +565,22 @@ def main(argv=None):
         import PySide6  # noqa: F401
     except ImportError:
         parser.exit(1, "Install the optional tray dependencies: python -m pip install 'rastermoves[tray]'\n")
-    return run_gui(args)
+    if args.smoke_test:
+        # Packaging tests must not elect a real account-wide tray.
+        return run_gui(args)
+    from .moves_supervisor import TrayOwner
+    owner = TrayOwner()
+    try:
+        if not owner.claim():
+            logging.info("RasterMoves Tray is already running")
+            return 0
+        owner.start()
+        return run_gui(args, owner)
+    except (OSError, RuntimeError, ValueError) as exc:
+        logging.error("Cannot start RasterMoves Tray (%s)", type(exc).__name__)
+        return 1
+    finally:
+        owner.close()
 
 
 if __name__ == "__main__":

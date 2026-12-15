@@ -6,6 +6,13 @@ import pytest
 from rastermoves.specs import ModelSpec, Resource
 
 
+@pytest.fixture(autouse=True)
+def no_real_tray_autostart(monkeypatch):
+    # Tests must not launch a user-visible, independent tray in the desktop
+    # session; supervisor tests exercise the election with isolated registries.
+    monkeypatch.setenv("RASTERMOVES_TRAY_AUTOSTART", "0")
+
+
 @pytest.fixture
 def raw_model():
     return {

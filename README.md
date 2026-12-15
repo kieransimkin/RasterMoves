@@ -37,7 +37,9 @@ python examples/watch_moves.py live-bitmaps
 
 ### Desktop bitmap notifications (Windows, macOS, Linux)
 
-Install the optional tray companion and run it alongside RasterMoves:
+The tray starts automatically when a RasterMoves instance starts and no account-wide tray
+is registered. Install the optional tray dependencies (included in the GUI extra), or launch
+the tray manually before your first render:
 
 ```sh
 python -m pip install -e '.[tray]'
@@ -47,6 +49,10 @@ rastermoves-tray
 The tray automatically subscribes to all local RasterMoves instances, displays actual image
 thumbnails as popups, and archives original PNGs plus their metadata for later inspection.
 Choose all images, final images only, or pause notifications without stopping reception.
+A shared `tray.pid` and interprocess election lock prevent duplicate trays. Renderers poll the
+tray's own authenticated IPC heartbeat and replace it only if no new heartbeat arrives for
+over 60 seconds and the recorded owner process is gone. Set `RASTERMOVES_TRAY_AUTOSTART=0`
+on headless machines to disable auto-launch while retaining the bitmap service.
 See the [tray guide](docs/MOVES_TRAY.md) for the archive, demo, desktop requirements and native builds.
 
 ## Upscale a video

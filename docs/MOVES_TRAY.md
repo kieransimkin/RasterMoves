@@ -24,9 +24,13 @@ runtime libraries if needed; some GNOME/Wayland sessions require an AppIndicator
 or system-tray extension. When no tray is available, the history window opens
 instead; the notification controls and Quit button are available there too.
 
-Start any normal RasterMoves operation **after** launching the tray to catch the
-first bitmap. Existing instances are discovered within about one second (with
-retry backoff for unavailable descriptors). There is no producer-side replay.
+Normal RasterMoves CLI/GUI entry and first library image operation now attempt
+to launch the tray automatically if it is absent. Install the `tray` extra for
+CLI/library installations (the `gui` extra includes it), or configure an
+absolute standalone tray executable via `RASTERMOVES_TRAY_EXECUTABLE`. The tray
+stays running after the renderer exits. Starting it manually before a job is
+still recommended when the very first bitmap matters: discovery is asynchronous
+and there is no producer-side replay.
 
 For a model-free visual test, launch the tray, then in another terminal run:
 
@@ -36,6 +40,44 @@ python examples/demo_tray.py
 
 This emits four synthetic tiles, a stitched canvas and a final image over the
 actual IPC server. They should all appear in history, with image previews.
+
+## Account-wide singleton and heartbeat
+
+The existing account-wide discovery directory also contains `tray.pid` (a
+private JSON record containing the tray PID, process creation time, instance
+identity, endpoint and authentication token) and `tray-start.lock` (a separate
+OS-backed election lock managed by FileLock). Never manually remove the
+election lock file during use. All
+renderers and manually launched trays share this singleton, including across
+projects and custom archive directories. Different OS accounts do not share private
+bitmap streams; the tray uses the desktop session in which it was started.
+
+- No PID file: immediately elect and launch a detached tray; a pending PID
+  reservation prevents concurrent renderers from starting duplicate children.
+- Existing PID file: connect to the tray's own endpoint, `\\.\pipe\RasterMovesTray-<PID>`
+  on Windows or `tray-<PID>.sock` in the discovery directory on Linux/macOS.
+  The authenticated local HTTP `/heartbeat` response supplies the owner's
+  identity and a counter advanced every five seconds by its Qt event loop.
+  No TCP listener is created; bitmap transfer continues over producer Socket.IO.
+- Over 60 seconds without a new heartbeat: inspect the recorded process ID and
+  creation time. A dead process or reused PID permits clearing the stale PID
+  file/socket and launching a new tray under the election lock. A live process
+  (including a hung or inaccessible process) is never killed or duplicated.
+  The watchdog retries the check periodically and logs a warning.
+- Graceful tray exit clears only its own PID file. If a renderer is still
+  running, it automatically relaunches the tray at the next check. Set
+  `RASTERMOVES_TRAY_AUTOSTART=0` on renderers to disable the watchdog (useful on
+  headless servers or in tests); this does not disable the bitmap IPC service.
+  `RASTERMOVES_MOVES=0` disables both. An invalid/unsafe PID file is not blindly
+  removed; inspect it locally before removing it with every tray stopped.
+
+The native desktop build can start its own tray-only entry point; a separately
+installed standalone tray can be selected with the executable override. A
+usable desktop session is required to display notifications. Missing tray
+software, launch failures or IPC permission errors are logged without stopping
+image processing. Failed launch attempts are rate-limited to one per minute
+per supervising renderer; a stale PID reservation also observes the heartbeat
+timeout. No automatic download or installation is performed.
 
 ## Notifications and history
 
@@ -75,8 +117,7 @@ with a `tray/` suffix (for example `%LOCALAPPDATA%\\RasterMoves\\tray` on Window
 `~/Library/Application Support/RasterMoves/tray` on macOS,
 `~/.local/share/RasterMoves/tray` on Linux). Each instance has its own
 `images/<instance-id>/<sequence>.png` directory/file, independent of PID reuse.
-`history.sqlite3` contains the metadata index. A single tray can own a given
-archive at a time. A custom directory must be private to the current account.
+`history.sqlite3` contains the metadata index. Only one tray runs per account, irrespective of the selected archive. A custom directory must be private to the current account.
 
 There is no automatic eviction: monitor disk usage, especially when monitoring
 many large tiles. To start a fresh archive, quit the tray and move the entire
@@ -124,7 +165,7 @@ smoke tests, builds on Windows, macOS and Linux, and publishes downloadable
 workflow artifacts. It does not publish releases or installers automatically.
 
 ```sh
-python -m pytest -q tests/test_moves.py tests/test_moves_tray.py
+python -m pytest -q tests/test_moves.py tests/test_moves_tray.py tests/test_moves_supervisor.py
 ```
 
 The tray-specific tests cover exact binary archival, metadata filtering, PID

@@ -150,6 +150,7 @@ class MovesService:
         self.thread = threading.Thread(target=self._run, name="rastermoves-moves", daemon=True)
         self.started = False
         self.closed = False
+        self.tray_monitor = None
 
     def start(self):
         self.thread.start()
@@ -314,6 +315,8 @@ class MovesService:
         if os.getpid() != self.pid:
             return
         self.closed = True
+        if self.tray_monitor is not None:
+            self.tray_monitor.close()
         self.interested.clear()
         if self.loop is not None and not self.loop.is_closed() and self.stop is not None:
             try:
@@ -337,6 +340,12 @@ def ensure_service() -> MovesService | None:
         try:
             _service = MovesService().start()
             atexit.register(_service.close)
+            if os.environ.get("RASTERMOVES_TRAY_AUTOSTART") != "0":
+                try:
+                    from .moves_supervisor import TrayMonitor
+                    _service.tray_monitor = TrayMonitor(_service.directory).start()
+                except Exception as exc:
+                    log.warning("Tray supervision unavailable (%s); bitmap processing continues", type(exc).__name__)
         except Exception as exc:
             _failed = True
             log.warning("RasterMoves IPC unavailable (%s); image processing continues", type(exc).__name__)
