@@ -6,7 +6,7 @@ from tkinter import ttk
 
 from .checkpoints import resolve_checkpoint
 from .errors import UpscaleError
-from .lora import LoraSelection, discover_loras
+from .lora import LoraSelection, describe_selected_loras, discover_loras
 
 
 class LoraPages:
@@ -14,6 +14,7 @@ class LoraPages:
         self.lora_selected = ()
         self.lora_entries = []
         self.lora_weights = {}
+        self.lora_descriptions = []
 
     def lora_family(self):
         model = self.model.get()
@@ -89,6 +90,61 @@ class LoraPages:
         for i, name in enumerate(self.lora_selected):
             ttk.Label(rows, text=name, wraplength=600).grid(row=i, column=0, sticky="w", pady=7)
             ttk.Entry(rows, textvariable=self.lora_weights[name], width=12).grid(row=i, column=1, sticky="e", padx=8)
+
+    def page_prompt_loras(self):
+        if not self.lora_selected:
+            return
+        group = ttk.LabelFrame(self.body, text="Selected LoRA trigger words", padding=10)
+        group.pack(fill="x", pady=(8, 10))
+        ttk.Label(group, text="RasterMoves reads embedded trigger metadata where available. Use the button below to look up any missing trigger words online and save them back into the .safetensors file metadata for future offline use.",
+                  wraplength=850, justify="left").pack(anchor="w")
+        row = ttk.Frame(group)
+        row.pack(fill="x", pady=(6, 6))
+        ttk.Button(row, text="Fetch missing trigger words online",
+                   command=lambda: self.refresh_prompt_loras(fetch_online=True)).pack(side="left")
+        self.lora_prompt_status = ttk.Label(group, wraplength=850, justify="left")
+        self.lora_prompt_status.pack(anchor="w", pady=(0, 4))
+        self.lora_prompt_rows = ttk.Frame(group)
+        self.lora_prompt_rows.pack(fill="x")
+        self.refresh_prompt_loras(fetch_online=False)
+
+    def refresh_prompt_loras(self, *, fetch_online=False):
+        if not self.lora_selected:
+            return
+        for child in self.lora_prompt_rows.winfo_children():
+            child.destroy()
+        try:
+            selections = self.selected_loras()
+            self.lora_descriptions = describe_selected_loras(selections, self.cache,
+                                                             family=self.lora_family(), mode=self.mode,
+                                                             allow_online=bool(fetch_online and not self.offline.get()))
+        except (OSError, UpscaleError) as exc:
+            self.lora_prompt_status.configure(text=str(exc))
+            return
+        updated = 0
+        lines = []
+        if fetch_online and self.offline.get():
+            lines.append("Offline mode is enabled, so online trigger lookup is disabled.")
+        for selection, info, wrote in self.lora_descriptions:
+            updated += int(bool(wrote))
+            frame = ttk.Frame(self.lora_prompt_rows)
+            frame.pack(fill="x", anchor="w", pady=(2, 6))
+            ttk.Label(frame, text=f"{info.name} · weight {selection.weight:g}").pack(anchor="w")
+            if info.trigger_words:
+                label = "Trigger words" if info.trigger_source != "inferred" else "Suggested tags"
+                ttk.Label(frame, text=f"{label}: {', '.join(info.trigger_words)}", wraplength=820, justify="left").pack(anchor="w", padx=(16, 0))
+                source = {"embedded": "Embedded in safetensors metadata.", "inferred": "Inferred from training tag frequencies.", "civitai": "Fetched from Civitai and cached into the safetensors metadata."}.get(info.trigger_source, info.trigger_source)
+                if source:
+                    ttk.Label(frame, text=source, wraplength=820, justify="left").pack(anchor="w", padx=(16, 0))
+            else:
+                ttk.Label(frame, text="No trigger words found in local metadata.", wraplength=820, justify="left").pack(anchor="w", padx=(16, 0))
+        if updated:
+            lines.append(f"Saved online trigger metadata into {updated} LoRA file(s).")
+        elif fetch_online and not lines:
+            lines.append("No additional online trigger words were found.")
+        elif not lines:
+            lines.append("Review these trigger words while composing your prompt. They are shown for convenience and are not automatically inserted.")
+        self.lora_prompt_status.configure(text="\n".join(lines))
 
     def selected_loras(self):
         result = []

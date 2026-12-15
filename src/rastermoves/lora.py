@@ -1,10 +1,13 @@
-"""Local, standard SD1.5/SDXL LoRA discovery and weighted adapter loading."""
+"""Local, standard SD1.5/SDXL LoRA discovery, trigger discovery and weighted adapter loading."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import json
 import math
 import os
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from .errors import UpscaleError
 from .paths import cache_dir as resolve_cache
@@ -30,6 +33,8 @@ class LocalLora:
     family: str
     input_channels: int | None
     components: tuple[str, ...]
+    trigger_words: tuple[str, ...] = ()
+    trigger_source: str = ""
 
     def supports(self, family, mode):
         return self.family == family and self.input_channels in (None, 9 if mode == "repaint" else 4)
@@ -49,6 +54,7 @@ _PAIRS = ((".lora_down.weight", ".lora_up.weight"),
           (".lora_A.weight", ".lora_B.weight"),
           (".lora.down.weight", ".lora.up.weight"),
           (".lora_linear_layer.down.weight", ".lora_linear_layer.up.weight"))
+_TRIGGER_KEYS = ("rastermoves.trigger_words", "ss_activation_tags", "modelspec.trigger_phrase", "ss_trained_words")
 
 
 def _component(stem):
@@ -76,6 +82,87 @@ def _metadata_family(metadata):
     return evidence
 
 
+def _unique_words(words):
+    result = []
+    seen = set()
+    for raw in words:
+        word = str(raw).strip().strip("\"'")
+        if not word:
+            continue
+        key = word.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(word)
+    return tuple(result)
+
+
+def _split_words(value):
+    if value is None:
+        return ()
+    if isinstance(value, (list, tuple)):
+        return _unique_words(value)
+    text = str(value).strip()
+    if not text:
+        return ()
+    if text.startswith("["):
+        try:
+            data = json.loads(text)
+        except Exception:
+            pass
+        else:
+            if isinstance(data, list):
+                return _unique_words(data)
+    words = []
+    for piece in text.replace("\n", ",").split(","):
+        piece = piece.strip()
+        if piece:
+            words.append(piece)
+    return _unique_words(words)
+
+
+def _inferred_words(metadata):
+    raw = metadata.get("ss_tag_frequency")
+    if not raw:
+        return ()
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return ()
+    totals = {}
+
+    def add_map(data):
+        if isinstance(data, dict):
+            for key, value in data.items():
+                if isinstance(value, dict):
+                    add_map(value)
+                else:
+                    try:
+                        number = int(value)
+                    except Exception:
+                        continue
+                    word = str(key).strip()
+                    if word:
+                        totals[word] = totals.get(word, 0) + number
+
+    add_map(parsed)
+    ignore = {"1girl", "1boy", "solo", "masterpiece", "best quality", "high quality", "rating_safe"}
+    ranked = [word for word, _count in sorted(totals.items(), key=lambda item: (-item[1], item[0].casefold()))
+              if word.casefold() not in ignore and len(word.strip()) > 1]
+    return _unique_words(ranked[:8])
+
+
+def _extract_trigger_words(metadata):
+    for key in _TRIGGER_KEYS:
+        words = _split_words(metadata.get(key))
+        if words:
+            return words, "embedded"
+    words = _inferred_words(metadata)
+    if words:
+        return words, "inferred"
+    return (), ""
+
+
 def inspect_lora(path, name=None):
     """Inspect tensor names/shapes and metadata only, never materialize weights."""
     path = Path(path)
@@ -87,8 +174,10 @@ def inspect_lora(path, name=None):
         raise UpscaleError("Install rastermoves[refine] to inspect local LoRAs.") from exc
     try:
         with safe_open(str(path), framework="np") as reader:
+            metadata = reader.metadata() or {}
             keys = set(reader.keys())
-            evidence = _metadata_family(reader.metadata() or {})
+            evidence = _metadata_family(metadata)
+            trigger_words, trigger_source = _extract_trigger_words(metadata)
             consumed, components, channels = set(), set(), set()
             count = 0
             for key in sorted(keys):
@@ -133,7 +222,7 @@ def inspect_lora(path, name=None):
         raise
     except Exception as exc:
         raise UpscaleError(f"Cannot read LoRA header: {path.name} ({type(exc).__name__}).") from exc
-    return LocalLora(name or path.name, path, evidence.pop(), next(iter(channels), None), tuple(sorted(components)))
+    return LocalLora(name or path.name, path, evidence.pop(), next(iter(channels), None), tuple(sorted(components)), trigger_words, trigger_source)
 
 
 def resolve_lora(name, cache_dir=None, *, family, mode):
@@ -172,6 +261,81 @@ def discover_loras(cache_dir=None, *, family, mode):
             except UpscaleError as exc:
                 skipped.append((name, str(exc)))
     return sorted(found, key=lambda item: item.name.casefold()), skipped
+
+
+def _sha256(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _lookup_civitai_trained_words(path, timeout=20):
+    digest = _sha256(path)
+    url = f"https://civitai.com/api/v1/model-versions/by-hash/{digest.upper()}"
+    request = Request(url, headers={"Accept": "application/json", "User-Agent": "RasterMoves/trigger-discovery"})
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        if exc.code == 404:
+            return (), {"sha256": digest, "status": 404}
+        raise UpscaleError(f"Civitai lookup failed for {Path(path).name}: HTTP {exc.code}.") from exc
+    except URLError as exc:
+        raise UpscaleError(f"Civitai lookup failed for {Path(path).name}: {exc.reason}.") from exc
+    except Exception as exc:
+        raise UpscaleError(f"Civitai lookup failed for {Path(path).name}: {type(exc).__name__}.") from exc
+    words = _split_words(payload.get("trainedWords"))
+    return words, {"sha256": digest, "model_version_id": payload.get("id"), "model_id": payload.get("modelId")}
+
+
+def _write_trigger_metadata(path, words, details):
+    if not words:
+        return
+    try:
+        from safetensors import safe_open
+        from safetensors.torch import load_file, save_file
+    except ImportError as exc:
+        raise UpscaleError("Install rastermoves[refine] to update LoRA metadata.") from exc
+    path = Path(path)
+    with safe_open(str(path), framework="pt") as reader:
+        metadata = dict(reader.metadata() or {})
+    metadata["rastermoves.trigger_words"] = json.dumps(list(words), ensure_ascii=False)
+    metadata["rastermoves.trigger_source"] = "civitai"
+    if details.get("sha256"):
+        metadata["rastermoves.trigger_sha256"] = details["sha256"]
+    if details.get("model_version_id") is not None:
+        metadata["rastermoves.civitai_model_version_id"] = str(details["model_version_id"])
+    if details.get("model_id") is not None:
+        metadata["rastermoves.civitai_model_id"] = str(details["model_id"])
+    tensors = load_file(str(path))
+    temp = path.with_suffix(path.suffix + ".tmp")
+    save_file(tensors, str(temp), metadata=metadata)
+    os.replace(temp, path)
+
+
+def ensure_trigger_words(info, *, allow_online=False):
+    if info.trigger_words or not allow_online:
+        return info, False
+    words, details = _lookup_civitai_trained_words(info.path)
+    if not words:
+        return info, False
+    _write_trigger_metadata(info.path, words, details)
+    refreshed = inspect_lora(info.path, info.name)
+    if not refreshed.trigger_words:
+        refreshed = replace(refreshed, trigger_words=words, trigger_source="civitai")
+    return refreshed, True
+
+
+def describe_selected_loras(selections, cache_dir=None, *, family, mode, allow_online=False):
+    items = []
+    for selection in selections:
+        info = resolve_lora(selection.name, cache_dir, family=family, mode=mode)
+        info, updated = ensure_trigger_words(info, allow_online=allow_online)
+        items.append((selection, info, updated))
+    return items
 
 
 def validate_selections(selections):
@@ -233,7 +397,8 @@ def load_loras(pipe, items, *, status, hash_file, cancel):
             raise UpscaleError(f"LoRA changed while loading: {info.name}")
         records.append({"name": info.name, "family": info.family, "weight": selection.weight,
                         "sha256": digest, "size": before.st_size, "adapter_name": adapter,
-                        "components": list(info.components), "publisher_verified": False})
+                        "components": list(info.components), "publisher_verified": False,
+                        "trigger_words": list(info.trigger_words), "trigger_source": info.trigger_source})
         names.append(adapter)
         weights.append(selection.weight)
         cancel()

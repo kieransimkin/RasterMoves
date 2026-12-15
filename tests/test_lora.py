@@ -1,6 +1,7 @@
 """Synthetic safetensors, adapter dispatch, and real Tk page contracts."""
 from types import SimpleNamespace
 import hashlib
+import json
 import sys
 
 import numpy as np
@@ -193,3 +194,27 @@ def test_full_wizard_uses_local_checkpoint_family_and_weights(tmp_path):
         assert app.page == "loras"
     finally:
         root.destroy()
+
+
+def test_trigger_words_from_metadata_and_inference(tmp_path):
+    write_adapter(tmp_path, "meta.safetensors", metadata={"ss_activation_tags": "hero_style, glass castle"})
+    write_adapter(tmp_path, "infer.safetensors", metadata={"ss_tag_frequency": json.dumps({"set": {"my_trigger": 9, "solo": 12, "other": 5}})})
+    direct = lora.resolve_lora("meta.safetensors", tmp_path, family="sd15", mode="generate")
+    inferred = lora.resolve_lora("infer.safetensors", tmp_path, family="sd15", mode="generate")
+    assert direct.trigger_words == ("hero_style", "glass castle")
+    assert direct.trigger_source == "embedded"
+    assert inferred.trigger_words[:2] == ("my_trigger", "other")
+    assert inferred.trigger_source == "inferred"
+
+
+def test_online_trigger_lookup_is_written_back(tmp_path, monkeypatch):
+    write_adapter(tmp_path, "online.safetensors")
+    info = lora.resolve_lora("online.safetensors", tmp_path, family="sd15", mode="generate")
+    monkeypatch.setattr(lora, "_lookup_civitai_trained_words",
+                        lambda path: (("alpha trigger", "beta style"), {"sha256": "abc", "model_version_id": 42, "model_id": 7}))
+    updated, wrote = lora.ensure_trigger_words(info, allow_online=True)
+    assert wrote
+    assert updated.trigger_words == ("alpha trigger", "beta style")
+    again = lora.resolve_lora("online.safetensors", tmp_path, family="sd15", mode="generate")
+    assert again.trigger_words == ("alpha trigger", "beta style")
+    assert again.trigger_source == "embedded"

@@ -349,6 +349,7 @@ class DiffusionWizard(LoraPages):
         self.prompt_box.pack(fill="x", pady=(3, 8))
         ttk.Label(self.body, text="Negative prompt (optional)").pack(anchor="w")
         ttk.Entry(self.body, textvariable=self.negative).pack(fill="x", pady=(3, 8))
+        self.page_prompt_loras()
         fields = ttk.Frame(self.body)
         fields.pack(fill="x")
         fields.columnconfigure(1, weight=1)
