@@ -191,7 +191,7 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.heading.configure(text=f"{self.mode.title()} — {self.index + 1}/{len(self.pages)} — {titles[self.page]}")
         self.status.set("")
         self.back_button.configure(state="normal" if self.index else "disabled")
-        self.next_button.configure(text=(self.mode.title() if self.page == "prompt" else
+        self.next_button.configure(text=("Go!" if self.page == "prompt" else
                                          "Run again" if self.page == "result" else "Next"), state="normal")
         getattr(self, "page_" + self.page)()
 
