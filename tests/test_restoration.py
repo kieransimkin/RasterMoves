@@ -102,13 +102,14 @@ def test_seedvr2_size_guard_before_runtime(tmp_path, monkeypatch):
         r.render_restoration(r.RestorationOptions(factor=3), source=source, cache_dir=tmp_path)
 
 
-def test_supir_local_setup_and_command(tmp_path, monkeypatch):
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_supir_local_setup_and_command(tmp_path, monkeypatch, newline):
     pytest.importorskip("yaml")
     root = tmp_path / "supir"
     root.mkdir()
     script = root / "test.py"
-    script.write_text("# synthetic SUPIR runner\n")
-    b = script.read_bytes()
+    b = b"# synthetic SUPIR runner\n"
+    script.write_bytes(b.replace(b"\n", newline))
     monkeypatch.setattr(r, "SUPIR_TEST_BLOB", hashlib.sha1(b"blob " + str(len(b)).encode() + b"\0" + b).hexdigest())
     (root / "options").mkdir()
     (root / "options/SUPIR_v0.yaml").write_text("SDXL_CKPT: sdxl.safetensors\nSUPIR_CKPT_Q: quality.ckpt\nSUPIR_CKPT_F: fidelity.ckpt\nSUPIR_CKPT: null\n")

@@ -6,11 +6,14 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
+import stat
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .errors import UpscaleError
 from .paths import cache_dir as resolve_cache
+from .temporary import allocate_file
 
 
 @dataclass(frozen=True)
@@ -311,15 +314,28 @@ def _lookup_civitai_trained_words(path, timeout=20):
 
 
 def _write_trigger_metadata(path, words, details):
+    """Rewrite only the validated safetensors header, preserving every tensor byte.
+
+    No framework tensor loader is needed, including for BF16 and FP8 adapters.
+    Stream the data region into a destination-local exclusive temporary file.
+    """
     if not words:
         return
     try:
         from safetensors import safe_open
-        from safetensors.torch import load_file, save_file
     except ImportError as exc:
         raise UpscaleError("Install rastermoves[refine] to update LoRA metadata.") from exc
     path = Path(path)
-    with safe_open(str(path), framework="pt") as reader:
+    if path.is_symlink() or not path.is_file() or path.suffix != ".safetensors":
+        raise UpscaleError("Select a regular .safetensors LoRA file, not a symlink.")
+
+    def identity(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    original = path.stat()
+    # Native validation checks tensor descriptors, offsets, and data length
+    # without materialising tensors. Release the mapping before replacing on Windows.
+    with safe_open(str(path), framework="np") as reader:
         metadata = dict(reader.metadata() or {})
     metadata["rastermoves.trigger_words"] = json.dumps(list(words), ensure_ascii=False)
     metadata["rastermoves.trigger_source"] = "civitai"
@@ -329,10 +345,43 @@ def _write_trigger_metadata(path, words, details):
         metadata["rastermoves.civitai_model_version_id"] = str(details["model_version_id"])
     if details.get("model_id") is not None:
         metadata["rastermoves.civitai_model_id"] = str(details["model_id"])
-    tensors = load_file(str(path))
-    temp = path.with_suffix(path.suffix + ".tmp")
-    save_file(tensors, str(temp), metadata=metadata)
-    os.replace(temp, path)
+
+    temp = None
+    try:
+        with path.open("rb") as source:
+            if identity(os.fstat(source.fileno())) != identity(original):
+                raise UpscaleError("LoRA changed before updating metadata.")
+            size = int.from_bytes(source.read(8), "little")
+            # safetensors uses an eight-byte length followed by a bounded JSON
+            # header; data_offsets are relative to the following data region.
+            if not 0 < size <= 100_000_000 or size > original.st_size - 8:
+                raise UpscaleError("Invalid safetensors header length.")
+            header = json.loads(source.read(size))
+            header["__metadata__"] = metadata
+            encoded = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            encoded += b" " * (-len(encoded) % 8)
+            if len(encoded) > 100_000_000:
+                raise UpscaleError("Updated safetensors header exceeds the size limit.")
+            fd, temp = allocate_file(path.parent, prefix="lora-meta-", suffix=".safetensors")
+            with os.fdopen(fd, "wb") as target:
+                target.write(len(encoded).to_bytes(8, "little"))
+                target.write(encoded)
+                shutil.copyfileobj(source, target, length=1024 * 1024)
+                target.flush()
+                os.fsync(target.fileno())
+            if identity(os.fstat(source.fileno())) != identity(original):
+                raise UpscaleError("LoRA changed while updating metadata.")
+        with safe_open(str(temp), framework="np") as reader:
+            if reader.metadata() != metadata:
+                raise UpscaleError("Updated LoRA metadata failed validation.")
+        if os.name != "nt":
+            temp.chmod(stat.S_IMODE(original.st_mode) & 0o777)
+        if path.is_symlink() or identity(path.stat()) != identity(original):
+            raise UpscaleError("LoRA changed before replacing metadata.")
+        os.replace(temp, path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def ensure_trigger_words(info, *, allow_online=False):

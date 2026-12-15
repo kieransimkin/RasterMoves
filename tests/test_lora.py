@@ -218,7 +218,11 @@ def test_trigger_words_from_metadata_and_inference(tmp_path):
 
 
 def test_online_trigger_lookup_is_written_back(tmp_path, monkeypatch):
-    write_adapter(tmp_path, "online.safetensors")
+    # No optional Torch runtime may be required for discovery or metadata writes.
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setitem(sys.modules, "safetensors.torch", None)
+    path = write_adapter(tmp_path, "online.safetensors", metadata={"keep": "original"})
+    before = path.read_bytes()
     info = lora.resolve_lora("online.safetensors", tmp_path, family="sd15", mode="generate")
     monkeypatch.setattr(lora, "_lookup_civitai_trained_words",
                         lambda path: (("alpha trigger", "beta style"), {"sha256": "abc", "model_version_id": 42, "model_id": 7}))
@@ -228,3 +232,45 @@ def test_online_trigger_lookup_is_written_back(tmp_path, monkeypatch):
     again = lora.resolve_lora("online.safetensors", tmp_path, family="sd15", mode="generate")
     assert again.trigger_words == ("alpha trigger", "beta style")
     assert again.trigger_source == "embedded"
+    after = path.read_bytes()
+    old_end = 8 + int.from_bytes(before[:8], "little")
+    new_end = 8 + int.from_bytes(after[:8], "little")
+    assert after[new_end:] == before[old_end:]
+    metadata = json.loads(after[8:new_end])["__metadata__"]
+    assert metadata["keep"] == "original"
+    assert metadata["rastermoves.civitai_model_version_id"] == "42"
+
+
+@pytest.mark.parametrize("dtype,data", [("BF16", b"\x80\x3f\x00\x40"),
+                                        ("F16", b"\x00\x3c\x00\x40")])
+def test_metadata_rewrite_preserves_raw_tensor_format(tmp_path, monkeypatch, dtype, data):
+    # A raw fixture avoids using a framework to create or read BF16 tensors.
+    safetensors = pytest.importorskip("safetensors")
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setitem(sys.modules, "safetensors.torch", None)
+    header = json.dumps({"tensor": {"dtype": dtype, "shape": [2],
+                                    "data_offsets": [0, len(data)]}}).encode()
+    header += b" " * (-len(header) % 8)
+    path = tmp_path / "mixed.safetensors"
+    path.write_bytes(len(header).to_bytes(8, "little") + header + data)
+    lora._write_trigger_metadata(path, ("trigger",), {})
+    raw = path.read_bytes()
+    end = 8 + int.from_bytes(raw[:8], "little")
+    assert json.loads(raw[8:end])["tensor"] == json.loads(header)["tensor"]
+    assert raw[end:] == data
+    with safetensors.safe_open(str(path), framework="np") as reader:
+        assert reader.metadata()["rastermoves.trigger_words"] == '["trigger"]'
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_failed_metadata_replace_keeps_original(tmp_path, monkeypatch):
+    path = write_adapter(tmp_path, "original.safetensors")
+    before = path.read_bytes()
+    def denied(*args):
+        raise PermissionError("synthetic denied replace")
+    # Patch only the replacement call, not the temporary allocator.
+    monkeypatch.setattr(lora.os, "replace", denied)
+    with pytest.raises(PermissionError, match="synthetic denied replace"):
+        lora._write_trigger_metadata(path, ("trigger",), {})
+    assert path.read_bytes() == before
+    assert list(path.parent.iterdir()) == [path]

@@ -1,0 +1,26 @@
+{
+  "id": "4x-realesr-animevideov3",
+  "name": "realesr-animevideov3",
+  "architecture": "srvgg",
+  "scale": 4,
+  "author": "xinntao",
+  "license": "BSD-3-Clause",
+  "tags": [
+    "anime",
+    "video",
+    "lightweight"
+  ],
+  "description": "Strengths: compact and fast anime/video frame model. Weaknesses: no temporal consistency model; less suited to photos. Hardware: typically 2–4 GB with tiling.",
+  "resources": [
+    {
+      "format": "pth",
+      "backend": "spandrel",
+      "urls": [
+        "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth"
+      ]
+    }
+  ],
+  "source_page": "https://github.com/xinntao/Real-ESRGAN/blob/master/docs/model_zoo.md",
+  "input_channels": 3,
+  "output_channels": 3
+}

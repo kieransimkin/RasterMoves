@@ -4,6 +4,8 @@
 
 ## 0.6.0
 
+- Update LoRA trigger metadata without PyTorch or tensor conversion; validate the SUPIR source pin consistently for LF and CRLF checkouts.
+
 - Add configurable gradient accumulation (effective batch size 1–64) across image and video trainers, including continuation, checkpoint recovery and the desktop training dialog.
 - Restore the four missing pinned Real-ESRGAN manifests, retain the existing AnimeVideo identifier and prevent the project model-cache ignore rule from hiding catalogue JSON.
 - Validate all twelve manifests in wheel and source distributions; include safetensors in the model-free development dependencies and test the full diffusion pipeline inventory.
