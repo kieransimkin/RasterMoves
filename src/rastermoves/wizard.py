@@ -62,6 +62,7 @@ class WorkflowWizard:
         self._choice("Improve existing image or generate a new one", [
             ("Improve existing image", "Upscale, restore, edit the full image, or repaint selected areas.", self.show_improve),
             ("Generate a new one", "Create an original image from a text prompt.", lambda: self.open_mode("generate")),
+            ("Training", "Create captioned datasets and train model-specific LoRAs.", lambda: self.open_mode("training")),
         ])
 
     def show_improve(self):
@@ -84,7 +85,11 @@ class WorkflowWizard:
                 else:
                     self.project_dir = Path(project_root())
             # Resolve and validate the project before replacing the chooser.
-            cache_dir(self.project_dir / "models")
+            cache = cache_dir(self.project_dir / "models")
+            if mode == "training":
+                from .training_ui import TrainingDialog
+                TrainingDialog(self.root, cache)
+                return
             self.frame.destroy()
             self.frame = None
             if mode == "upscale":
@@ -647,6 +652,8 @@ class DiffusionWizard(LoraPages, MaskPages):
                 self.selected_model()
             if self.page == "loras":
                 self.save_lora_selection()
+                if not self.prepare_dataset_selection():
+                    return
             if self.page == "lora_weights":
                 self.selected_loras()  # validate before proceeding
             if self.page in {"prompt", "result"}:

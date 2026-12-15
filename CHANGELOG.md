@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add private captioned training datasets, CUDA SD1.5/SDXL LoRA training, CLI and modal wizard with train-if-missing inference selection; keep all learned weights and provenance within each dataset.
 - Add native SD-Turbo, five additional Real-ESRGAN variants and updated descriptions for existing models and a dedicated SeedVR2/SUPIR still-image restoration wizard and CLI with model descriptions and provenance.
 - Add image generation and editing with FLUX.1 Schnell and FLUX.2 Klein 4B, 9B, Base 4B, Base 9B and 9B KV GGUF Q5_K_S, model-specific sampling defaults and Diffusers 0.38.0.
 - Add FLUX.1 Kontext-dev GGUF Q5_K_S instruction-based Edit in the CLI and wizard, with pinned model-specific weights, group offload and source-size output.

@@ -101,6 +101,8 @@ def parser():
     add_diffusion_arguments(commands)
     from .restoration import add_arguments as add_restoration_arguments
     add_restoration_arguments(commands)
+    from .training_cli import add_arguments as add_training_arguments
+    add_training_arguments(commands)
     return p
 
 
@@ -219,6 +221,9 @@ def _all_models(args) -> int:
 
 
 def run(args) -> int:
+    if args.command == "training":
+        from .training_cli import run_command
+        return run_command(args)
     if args.command == "restore":
         from .restoration import run_command
         return run_command(args)

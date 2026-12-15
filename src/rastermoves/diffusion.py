@@ -792,6 +792,9 @@ def add_arguments(commands):
         p.add_argument("--checkpoint", help="Relative .safetensors filename in the active cache/checkpoints folder.")
         p.add_argument("--lora", nargs=2, action="append", default=[], metavar=("FILE", "WEIGHT"),
                        help="Local .safetensors path relative to models/lora and independent weight; repeat to combine.")
+        p.add_argument("--dataset", nargs=2, action="append", default=[], metavar=("NAME", "WEIGHT"),
+                       help="Use the latest matching trained dataset adapter (repeatable).")
+        p.add_argument("--train-missing", action="store_true", help="Explicitly authorise default training for missing dataset adapters.")
         p.add_argument("--prompt", required=True)
         p.add_argument("--negative-prompt", default="")
         if mode == "generate":
@@ -827,6 +830,8 @@ def run_command(args):
         loras = tuple(LoraSelection(name, float(weight)) for name, weight in getattr(args, "lora", ()))
     except ValueError as exc:
         raise UpscaleError("--lora requires FILE and a finite numeric WEIGHT.") from exc
+    from .training_cli import select_datasets
+    loras += select_datasets(args, model or "sd15", checkpoint)
     strength = getattr(args, "strength", None)
     if strength is None and args.command == "repaint":
         strength = 0.85

@@ -1,0 +1,410 @@
+"""Project-local, captioned training datasets and immutable adapter run records.
+
+Only successful, matching runs are offered for inference. All private data stays
+in training/<dataset>/; the inference weight cache is never used for the outputs.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import uuid
+
+from filelock import FileLock
+from PIL import Image
+
+from .checkpoints import resolve_checkpoint
+from .downloads import sha256_file
+from .errors import DownloadCancelled, UpscaleError
+from .network import atomic_json
+from .paths import cache_dir as resolve_cache
+
+TRAINABLE = ("sd15", "sdxl")
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+TRAINING_PREFIX = "training:"
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
+_RUN = re.compile(r"[0-9a-f]{32}\Z")
+_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _name(name):
+    if not isinstance(name, str) or not _NAME.fullmatch(name) or name.upper() in _RESERVED:
+        raise UpscaleError("Dataset names must be 1–80 letters, numbers, hyphens or underscores (no spaces or paths).")
+    return name
+
+
+def _plain(path):
+    if path.is_symlink():
+        raise UpscaleError(f"Symlinks are not supported in training datasets: {path.name}")
+    return path
+
+
+def training_root(cache_dir=None):
+    # The GUI passes the selected project's models directory; the CLI uses the
+    # same convention even when --cache-dir is supplied.
+    root = _plain(resolve_cache(cache_dir).resolve().parent / "training")
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _read_json(path):
+    try:
+        data = json.loads(_plain(path).read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("expected object")
+        return data
+    except (OSError, ValueError) as exc:
+        raise UpscaleError(f"Cannot read training record: {path.name}") from exc
+
+
+def _lock(root):
+    return FileLock(str(_plain(root / ".dataset.lock")), timeout=0)
+
+
+def _write_text(path, text):
+    _plain(path)
+    fd, temp = tempfile.mkstemp(prefix=".caption-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as out:
+            out.write(text.strip() + "\n" if text.strip() else "")
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, path)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def create_dataset(name, cache_dir=None, *, trigger=""):
+    name = _name(name)
+    root = training_root(cache_dir)
+    with FileLock(str(_plain(root / ".create.lock")), timeout=10):
+        if any(p.name.casefold() == name.casefold() for p in root.iterdir()):
+            raise UpscaleError(f"Dataset already exists: {name}")
+        folder = root / name
+        folder.mkdir()
+        try:
+            (folder / "images").mkdir()
+            (folder / "runs").mkdir()
+            atomic_json(folder / "dataset.json", {"version": 1, "name": name, "trigger": trigger.strip(), "created_at": _now()})
+        except BaseException:
+            shutil.rmtree(folder)
+            raise
+    return folder
+
+
+def dataset_dir(name, cache_dir=None):
+    folder = _plain(training_root(cache_dir) / _name(name))
+    if not folder.is_dir():
+        raise UpscaleError(f"Unknown dataset: {name}")
+    record = _read_json(folder / "dataset.json")
+    if record.get("version") != 1 or record.get("name") != name or not isinstance(record.get("trigger"), str):
+        raise UpscaleError(f"Invalid dataset manifest: {name}")
+    for part in ("images", "runs"):
+        if not _plain(folder / part).is_dir():
+            raise UpscaleError(f"Dataset is missing its {part} folder: {name}")
+    return folder
+
+
+def datasets(cache_dir=None):
+    found = []
+    for path in sorted(training_root(cache_dir).iterdir(), key=lambda p: p.name.casefold()):
+        if not path.is_symlink() and path.is_dir() and _NAME.fullmatch(path.name) and (path / "dataset.json").is_file():
+            try:
+                dataset_dir(path.name, cache_dir)
+            except UpscaleError:
+                continue
+            found.append(path.name)
+    return found
+
+
+@dataclass(frozen=True)
+class Sample:
+    path: Path
+    caption: str
+
+    @property
+    def caption_path(self):
+        return self.path.with_name(self.path.name + ".txt")
+
+
+def samples(folder):
+    result = []
+    for path in sorted(_plain(folder / "images").iterdir(), key=lambda p: p.name.casefold()):
+        if path.suffix.lower() not in IMAGE_SUFFIXES:
+            continue
+        if not _plain(path).is_file():
+            raise UpscaleError(f"Invalid training image: {path.name}")
+        caption_path = _plain(path.with_name(path.name + ".txt"))
+        try:
+            caption = caption_path.read_text(encoding="utf-8-sig").strip() if caption_path.exists() else ""
+        except (OSError, UnicodeError) as exc:
+            raise UpscaleError(f"Cannot read caption for {path.name}; save it as UTF-8 text.") from exc
+        result.append(Sample(path, caption))
+    return result
+
+
+def import_images(name, paths, cache_dir=None):
+    folder = dataset_dir(name, cache_dir)
+    imported = []
+    with _lock(folder):
+        for path in map(Path, paths):
+            if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+                raise UpscaleError(f"Choose a supported still image: {path.name}")
+            try:
+                with Image.open(path) as image:
+                    if getattr(image, "n_frames", 1) != 1:
+                        raise UpscaleError(f"Training requires a still image: {path.name}")
+                    image.verify()
+            except (OSError, ValueError) as exc:
+                raise UpscaleError(f"Cannot read training image: {path.name}") from exc
+            caption = ""
+            for candidate in (path.with_name(path.name + ".txt"), path.with_suffix(".txt")):
+                if candidate.is_file():
+                    caption = candidate.read_text(encoding="utf-8-sig").strip()
+                    break
+            # Preserve original bytes, but use portable unique names (including
+            # when two different source folders contain the same filename).
+            stem = re.sub(r"[^A-Za-z0-9_-]", "_", path.stem)[:70] or "image"
+            dest = folder / "images" / f"{stem}-{uuid.uuid4().hex[:12]}{path.suffix.lower()}"
+            fd, temp = tempfile.mkstemp(prefix=".image-", dir=dest.parent)
+            os.close(fd)
+            try:
+                shutil.copyfile(path, temp)
+                _write_text(dest.with_name(dest.name + ".txt"), caption)
+                os.replace(temp, dest)
+            finally:
+                Path(temp).unlink(missing_ok=True)
+            imported.append(dest.name)
+    return imported
+
+
+def set_caption(name, image, caption, cache_dir=None):
+    folder = dataset_dir(name, cache_dir)
+    with _lock(folder):
+        sample = next((s for s in samples(folder) if s.path.name == image), None)
+        if sample is None:
+            raise UpscaleError(f"No such image in dataset: {image}")
+        _write_text(sample.caption_path, caption)
+
+
+def set_trigger(name, trigger, cache_dir=None):
+    folder = dataset_dir(name, cache_dir)
+    with _lock(folder):
+        manifest = _read_json(folder / "dataset.json")
+        manifest["trigger"] = trigger.strip()
+        atomic_json(folder / "dataset.json", manifest)
+
+
+def dataset_stamp(folder, *, full=False, cancel=lambda: None):
+    """Fast scan for UI; cryptographic image fingerprint for training/publication."""
+    trigger = _read_json(folder / "dataset.json")["trigger"]
+    digest = hashlib.sha256()
+    for sample in samples(folder):
+        cancel()
+        stat = sample.path.stat()
+        image = sha256_file(sample.path, progress=lambda *_: cancel()) if full else [stat.st_size, stat.st_mtime_ns]
+        digest.update(json.dumps([sample.path.name, sample.caption, image], ensure_ascii=False).encode("utf-8"))
+        digest.update(b"\n")
+    digest.update(trigger.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def require_captioned(folder):
+    items = samples(folder)
+    if not items:
+        raise UpscaleError("Import at least one training image first.")
+    missing = [s.path.name for s in items if not s.caption]
+    if missing:
+        raise UpscaleError(f"Caption every image before training ({len(missing)} missing): {', '.join(missing[:3])}")
+    return items
+
+
+def training_supported(model, mode="generate"):
+    # These are the only current recipes with both a trainable PyTorch base and
+    # a matching, independently weighted adapter loader in RasterMoves.
+    return model in TRAINABLE and mode in {"generate", "edit", "repaint"}
+
+
+def target_identity(model, checkpoint, mode, cache_dir=None, *, full=False, cancel=lambda: None):
+    if not training_supported(model, mode):
+        raise UpscaleError(f"No training provider and compatible adapter loader for {model} / {mode} yet.")
+    route = "repaint" if mode == "repaint" else "generate"
+    if checkpoint:
+        info = resolve_checkpoint(checkpoint, cache_dir, mode=route)
+        if info.family != model:
+            raise UpscaleError("Checkpoint architecture does not match the training model.")
+        stat = info.path.stat()
+        record = {"family": model, "mode": route, "checkpoint": info.name,
+                  "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        if full:
+            record["sha256"] = sha256_file(info.path, progress=lambda *_: cancel())
+        return record
+    from .diffusion import DiffusionOptions, model_component
+    base = model_component(DiffusionOptions(mode=route, model=model))
+    return {"family": model, "mode": route, "repo_id": base.repo_id, "revision": base.revision}
+
+
+def _matches(stored, expected):
+    return all(stored.get(key) == value for key, value in expected.items())
+
+
+def _adapter_record(name, cache_dir=None):
+    if not isinstance(name, str) or not name.startswith(TRAINING_PREFIX):
+        raise UpscaleError("Expected a training adapter reference.")
+    parts = name[len(TRAINING_PREFIX):].split("/")
+    if len(parts) != 2 or not _RUN.fullmatch(parts[1]):
+        raise UpscaleError("Invalid training adapter reference.")
+    folder = dataset_dir(parts[0], cache_dir)
+    run = _plain(folder / "runs" / parts[1])
+    manifest = _read_json(run / "run.json")
+    path = _plain(run / "adapter.safetensors")
+    if (manifest.get("status") != "complete" or manifest.get("run_id") != parts[1]
+            or manifest.get("dataset") != parts[0] or not path.is_file()):
+        raise UpscaleError("Training adapter is not a completed run.")
+    return folder, path, manifest
+
+
+def resolve_trained_adapter(name, cache_dir=None, *, family, mode, checkpoint=None, verify_target=False):
+    _folder, path, record = _adapter_record(name, cache_dir)
+    target = record.get("target", {})
+    if target.get("family") != family or target.get("mode") != ("repaint" if mode == "repaint" else "generate"):
+        raise UpscaleError("Training adapter is for another model or workflow.")
+    if verify_target:
+        # Explicit old run references remain usable for reproducibility; the
+        # dataset selector itself only selects runs matching current data.
+        expected = target_identity(family, checkpoint, mode, cache_dir, full=True)
+        if not _matches(target, expected):
+            raise UpscaleError("Training adapter is for a different or changed base checkpoint. Select the dataset to train again.")
+        if sha256_file(path) != record.get("adapter_sha256"):
+            raise UpscaleError("Trained adapter checksum changed; retrain the dataset.")
+    return path
+
+
+def ready_adapter(name, model, checkpoint, mode, cache_dir=None):
+    folder = dataset_dir(name, cache_dir)
+    expected = target_identity(model, checkpoint, mode, cache_dir)
+    stamp = dataset_stamp(folder)
+    ready = []
+    for run in (folder / "runs").iterdir():
+        if run.is_symlink() or not run.is_dir() or not _RUN.fullmatch(run.name):
+            continue
+        ref = f"{TRAINING_PREFIX}{name}/{run.name}"
+        try:
+            _, path, record = _adapter_record(ref, cache_dir)
+            if (record.get("dataset_stamp") == stamp and _matches(record.get("target", {}), expected)
+                    and path.stat().st_size == record.get("adapter_size")):
+                ready.append((record.get("completed_at", ""), ref))
+        except (OSError, UpscaleError):
+            continue
+    return max(ready)[1] if ready else None
+
+
+@dataclass(frozen=True)
+class TrainingOptions:
+    model: str = "sd15"
+    checkpoint: str | None = None
+    mode: str = "generate"
+    steps: int = 600
+    rank: int = 8
+    resolution: int | None = None
+    learning_rate: float = 0.0001
+    seed: int = 42
+    device: str = "cuda"
+    precision: str = "auto"
+
+    def __post_init__(self):
+        if self.resolution is None:
+            object.__setattr__(self, "resolution", 512 if self.model == "sd15" else 768)
+
+    def validate(self):
+        if not training_supported(self.model, self.mode):
+            raise UpscaleError("LoRA training is currently implemented for SD1.5 and SDXL only.")
+        if type(self.steps) is not int or not 1 <= self.steps <= 100000:
+            raise UpscaleError("Training steps must be 1–100000.")
+        if type(self.rank) is not int or not 1 <= self.rank <= 128:
+            raise UpscaleError("LoRA rank must be 1–128.")
+        if type(self.resolution) is not int or not 256 <= self.resolution <= 1536 or self.resolution % 64:
+            raise UpscaleError("Training resolution must be a multiple of 64 between 256 and 1536.")
+        if not math.isfinite(self.learning_rate) or not 0 < self.learning_rate <= 0.01:
+            raise UpscaleError("Learning rate must be positive and no greater than 0.01.")
+        if type(self.seed) is not int or not 0 <= self.seed < 2**63:
+            raise UpscaleError("Seed must be a nonnegative integer below 2^63.")
+        if not re.fullmatch(r"cuda(?::[0-9]+)?", self.device) or self.precision not in {"auto", "bf16", "fp16", "fp32"}:
+            raise UpscaleError("Training requires CUDA and auto, BF16, FP16 or FP32 precision.")
+        return self
+
+
+def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None, cancelled=None):
+    """Create a new run; publish an adapter only after successful training and checks."""
+    from .training_backend import train_sd_lora
+    from .lora import inspect_lora
+    options.validate()
+    folder = dataset_dir(name, cache_dir)
+
+    def cancel():
+        if cancelled and cancelled():
+            raise DownloadCancelled("Training cancelled. No adapter was published.")
+
+    with _lock(folder):
+        items = require_captioned(folder)
+        run_id = uuid.uuid4().hex
+        run = folder / "runs" / run_id
+        run.mkdir()
+        manifest = {"version": 1, "dataset": name, "run_id": run_id, "status": "running",
+                    "started_at": _now(), "options": asdict(options)}
+        atomic_json(run / "run.json", manifest)
+        partial = run / "adapter.partial.safetensors"
+        final = run / "adapter.safetensors"
+        def report(percent, message):
+            with (run / "training.log").open("a", encoding="utf-8") as out:
+                out.write(f"{_now()} {message}\n")
+            if progress:
+                progress(percent, message)
+        try:
+            cancel()
+            report(None, "Fingerprinting captioned dataset and selected base checkpoint")
+            stamp = dataset_stamp(folder)
+            fingerprint = dataset_stamp(folder, full=True, cancel=cancel)
+            target = target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel)
+            trigger = _read_json(folder / "dataset.json")["trigger"]
+            manifest.update(target=target, dataset_stamp=stamp, dataset_sha256=fingerprint,
+                            image_count=len(items), trigger=trigger)
+            atomic_json(run / "run.json", manifest)
+            # Snapshot the exact caption set for audit/reproduction; originals
+            # remain in images/ (no copies of trained weights outside this run).
+            atomic_json(run / "captions.json", [{"image": s.path.name, "caption": s.caption} for s in items])
+            inventory = train_sd_lora(options, items, partial, trigger=trigger, cache_dir=cache_dir,
+                                      offline=offline, progress=report, cancel=cancel)
+            cancel()
+            report(None, "Validating trained adapter and dataset identity")
+            if (dataset_stamp(folder) != stamp or dataset_stamp(folder, full=True, cancel=cancel) != fingerprint
+                    or target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel) != target):
+                raise UpscaleError("Training data or base weights changed during the run; train again.")
+            info = inspect_lora(partial)
+            if not info.supports(options.model, options.mode):
+                raise UpscaleError("Trained adapter failed the compatibility check.")
+            digest = sha256_file(partial, progress=lambda *_: cancel())
+            cancel()
+            os.replace(partial, final)
+            manifest.update(status="complete", completed_at=_now(), adapter_sha256=digest,
+                            adapter_size=final.stat().st_size, base_inventory=inventory)
+            atomic_json(run / "run.json", manifest)
+        except BaseException as exc:
+            partial.unlink(missing_ok=True)
+            final.unlink(missing_ok=True)
+            manifest.update(status="cancelled" if isinstance(exc, (DownloadCancelled, KeyboardInterrupt)) else "failed",
+                            ended_at=_now(), error=str(exc))
+            atomic_json(run / "run.json", manifest)
+            raise
+        return f"{TRAINING_PREFIX}{name}/{run_id}"

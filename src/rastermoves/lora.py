@@ -226,6 +226,13 @@ def inspect_lora(path, name=None):
 
 
 def resolve_lora(name, cache_dir=None, *, family, mode):
+    from .training import TRAINING_PREFIX, resolve_trained_adapter
+    if name.startswith(TRAINING_PREFIX):
+        path = resolve_trained_adapter(name, cache_dir, family=family, mode=mode)
+        info = inspect_lora(path, name)
+        if not info.supports(family, mode):
+            raise UpscaleError(f"Training adapter is incompatible with {family} / {mode}.")
+        return info
     root = lora_dir(cache_dir)
     relative = Path(name)
     if (relative.is_absolute() or relative.drive or not relative.parts or ".." in relative.parts
@@ -333,7 +340,10 @@ def describe_selected_loras(selections, cache_dir=None, *, family, mode, allow_o
     items = []
     for selection in selections:
         info = resolve_lora(selection.name, cache_dir, family=family, mode=mode)
-        info, updated = ensure_trigger_words(info, allow_online=allow_online)
+        # Trained adapter metadata is private and checksum-bound. Do not send
+        # its fingerprint to Civitai or mutate the published weights.
+        from .training import TRAINING_PREFIX
+        info, updated = (info, False) if selection.name.startswith(TRAINING_PREFIX) else ensure_trigger_words(info, allow_online=allow_online)
         items.append((selection, info, updated))
     return items
 
@@ -356,6 +366,11 @@ def prepare_loras(options, cache_dir, *, strict_checksums=False):
     validate_selections(options.loras)
     if strict_checksums:
         raise UpscaleError("Local LoRAs have no pinned publisher checksum. Disable strict checksums for trusted local files.")
+    from .training import TRAINING_PREFIX, resolve_trained_adapter
+    for selection in options.loras:
+        if selection.name.startswith(TRAINING_PREFIX):
+            resolve_trained_adapter(selection.name, cache_dir, family=options.model, mode=options.mode,
+                                    checkpoint=options.checkpoint, verify_target=True)
     items = [(selection, resolve_lora(selection.name, cache_dir, family=options.model, mode=options.mode))
              for selection in options.loras]
     if len({info.path.resolve() for _, info in items}) != len(items):

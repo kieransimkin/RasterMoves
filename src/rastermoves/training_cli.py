@@ -1,0 +1,124 @@
+"""Training commands and explicit CLI train-if-missing selection."""
+from __future__ import annotations
+
+from pathlib import Path
+import json
+import sys
+
+from .errors import UpscaleError
+from .lora import LoraSelection
+from .training import (TrainingOptions, create_dataset, dataset_dir, datasets, import_images,
+                       ready_adapter, samples, set_caption, set_trigger, train_dataset, IMAGE_SUFFIXES)
+
+
+def add_arguments(commands):
+    p = commands.add_parser("training", help="Create captioned datasets and train model-specific LoRAs.")
+    sub = p.add_subparsers(dest="training_command", required=True)
+    sub.add_parser("list", help="List project-local datasets and caption coverage.")
+    create = sub.add_parser("create", help="Create training/NAME.")
+    create.add_argument("name")
+    create.add_argument("--trigger", default="", help="Optional activation phrase, prefixed to each caption during training.")
+    imp = sub.add_parser("import", help="Copy still images and adjacent UTF-8 .txt captions into a dataset.")
+    imp.add_argument("name")
+    imp.add_argument("paths", type=Path, nargs="+")
+    show = sub.add_parser("show", help="List imported image filenames and captions.")
+    show.add_argument("name")
+    caption = sub.add_parser("caption", help="Write or correct a caption for an imported image.")
+    caption.add_argument("name")
+    caption.add_argument("image", help="Filename from training show.")
+    caption.add_argument("caption")
+    trigger = sub.add_parser("trigger", help="Set the dataset activation phrase (invalidates old automatic selections).")
+    trigger.add_argument("name")
+    trigger.add_argument("phrase")
+    train = sub.add_parser("run", help="Train an SD1.5/SDXL LoRA; retain output inside the dataset.")
+    train.add_argument("name")
+    train.add_argument("-m", "--model", choices=["sd15", "sdxl"])
+    train.add_argument("--checkpoint", help="Relative local SD checkpoint in models/checkpoints.")
+    train.add_argument("--mode", choices=["generate", "edit", "repaint"], default="generate")
+    train.add_argument("--steps", type=int, default=600)
+    train.add_argument("--rank", type=int, default=8)
+    train.add_argument("--resolution", type=int)
+    train.add_argument("--learning-rate", type=float, default=1e-4)
+    train.add_argument("--seed", type=int, default=42)
+    train.add_argument("--device", default="cuda")
+    train.add_argument("--precision", choices=["auto", "bf16", "fp16", "fp32"], default="auto")
+    train.add_argument("--offline", action="store_true")
+
+
+def _progress(percent, message):
+    prefix = f"[{percent:5.1f}%] " if percent is not None else ""
+    print(prefix + message, file=sys.stderr, flush=True)
+
+
+def run_command(args):
+    command, cache = args.training_command, args.cache_dir
+    if command == "list":
+        print(json.dumps([{"dataset": name, "images": len(items), "captioned": sum(bool(s.caption) for s in items)}
+                          for name in datasets(cache) for items in [samples(dataset_dir(name, cache))]], indent=2))
+    elif command == "create":
+        print(create_dataset(args.name, cache, trigger=args.trigger))
+    elif command == "import":
+        files = []
+        for path in args.paths:
+            if path.is_dir():
+                files.extend(p for p in sorted(path.iterdir()) if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
+            else:
+                files.append(path)
+        if not files:
+            raise UpscaleError("No training images found.")
+        print(json.dumps(import_images(args.name, files, cache), indent=2))
+    elif command == "show":
+        print(json.dumps([{"image": s.path.name, "caption": s.caption} for s in samples(dataset_dir(args.name, cache))], indent=2))
+    elif command == "caption":
+        set_caption(args.name, args.image, args.caption, cache)
+    elif command == "trigger":
+        set_trigger(args.name, args.phrase, cache)
+    elif command == "run":
+        model = args.model
+        if args.checkpoint:
+            from .checkpoints import resolve_checkpoint
+            family = resolve_checkpoint(args.checkpoint, cache, mode=args.mode).family
+            if model and family != model:
+                raise UpscaleError("--model does not match the selected checkpoint.")
+            model = family
+        options = TrainingOptions(model=model or "sd15", **{key: getattr(args, key) for key in
+            ("checkpoint", "mode", "steps", "rank", "resolution", "learning_rate", "seed", "device", "precision")})
+        print(train_dataset(args.name, options, cache, offline=args.offline, progress=_progress))
+    return 0
+
+
+def select_datasets(args, model, checkpoint):
+    """Resolve ready adapters or explicitly authorise a new training run."""
+    selections = []
+    pending = getattr(args, "dataset", ())
+    if not pending:
+        return ()
+    if args.strict_checksums:
+        raise UpscaleError("Locally trained LoRAs have no publisher checksum; disable strict checksums.")
+    if args.backend == "sd.cpp":
+        raise UpscaleError("Training adapters currently require Diffusers; select --backend auto or diffusers.")
+    if len({name for name, _ in pending}) != len(pending):
+        raise UpscaleError("Select each training dataset only once.")
+    # Validate every weight before any training run, even if a later item fails.
+    try:
+        weights = [LoraSelection(name, float(weight)).validate().weight for name, weight in pending]
+    except ValueError as exc:
+        raise UpscaleError("--dataset requires NAME and a finite numeric WEIGHT.") from exc
+    from .training import require_captioned
+    for (name, _), weight in zip(pending, weights):
+        require_captioned(dataset_dir(name, args.cache_dir))
+        ref = ready_adapter(name, model, checkpoint, args.command, args.cache_dir)
+        if not ref:
+            opts = TrainingOptions(model=model, checkpoint=checkpoint, mode=args.command,
+                                   device=args.device if args.device.startswith("cuda") else "cuda")
+            desc = f"{name}: no matching trained LoRA for {checkpoint or model} ({args.command})."
+            if not getattr(args, "train_missing", False):
+                if not sys.stdin.isatty():
+                    raise UpscaleError(desc + " Run rastermoves training run first, or explicitly use --train-missing.")
+                print(desc, file=sys.stderr)
+                print(f"Train now with {opts.steps} steps, rank {opts.rank}, {opts.resolution}px and LR {opts.learning_rate:g}? [y/N]", file=sys.stderr)
+                if input().strip().lower() not in {"y", "yes"}:
+                    raise UpscaleError("Training was declined. No inference was started.")
+            ref = train_dataset(name, opts, args.cache_dir, offline=args.offline, progress=_progress)
+        selections.append(LoraSelection(ref, weight))
+    return tuple(selections)

@@ -169,6 +169,16 @@ adds the Real-ESRGAN x2plus, anime, RealESRNet and compact WDN/AnimeVideo
 variants, retaining x4plus and General x4v3. See [restoration models, strengths, limitations and
 setup](docs/RESTORATION.md), including estimated hardware targets and SUPIR licensing.
 
+**Training:** create or import captioned image collections using the Training wizard
+or `rastermoves training`. Every dataset is self-contained under
+`training/<name>/`, including original images, captions, run manifests, logs and
+learned `.safetensors` weights. SD1.5/SDXL LoRA training supports base, local and
+inpainting checkpoints using CUDA. Select a dataset on the inference LoRA page
+(or `--dataset NAME WEIGHT`): a missing or stale adapter opens the training flow;
+completed weights are reused from their dataset, never copied into `models/lora/`.
+See [training workflows](docs/TRAINING.md) for commands, hardware guidance and
+supported model families. Training files are ignored by Git.
+
 Install the existing diffusion extra (`pip install "rastermoves[refine]"`) and use
 SD1.5 (`sd15`) or SDXL (`sdxl`) locally. SD generation and edit reuse the pinned base
 weights used by ControlNet Tile; repaint uses dedicated inpainting weights.
