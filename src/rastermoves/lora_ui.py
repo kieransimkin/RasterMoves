@@ -91,18 +91,18 @@ class LoraPages:
             ttk.Label(rows, text=name, wraplength=600).grid(row=i, column=0, sticky="w", pady=7)
             ttk.Entry(rows, textvariable=self.lora_weights[name], width=12).grid(row=i, column=1, sticky="e", padx=8)
 
-    def page_prompt_loras(self):
+    def page_prompt_loras(self, *, parent=None):
         if not self.lora_selected:
             return
-        group = ttk.LabelFrame(self.body, text="Selected LoRA trigger words", padding=10)
+        group = ttk.LabelFrame(self.body if parent is None else parent, text="Selected LoRA trigger words", padding=10)
         group.pack(fill="x", pady=(8, 10))
         ttk.Label(group, text="RasterMoves reads embedded trigger metadata where available. Use the button below to look up any missing trigger words online and save them back into the .safetensors file metadata for future offline use.",
-                  wraplength=850, justify="left").pack(anchor="w")
+                  wraplength=740, justify="left").pack(anchor="w")
         row = ttk.Frame(group)
         row.pack(fill="x", pady=(6, 6))
         ttk.Button(row, text="Fetch missing trigger words online",
                    command=lambda: self.refresh_prompt_loras(fetch_online=True)).pack(side="left")
-        self.lora_prompt_status = ttk.Label(group, wraplength=850, justify="left")
+        self.lora_prompt_status = ttk.Label(group, wraplength=740, justify="left")
         self.lora_prompt_status.pack(anchor="w", pady=(0, 4))
         self.lora_prompt_rows = ttk.Frame(group)
         self.lora_prompt_rows.pack(fill="x")
@@ -132,12 +132,12 @@ class LoraPages:
             ttk.Label(frame, text=f"{info.name} · weight {selection.weight:g}").pack(anchor="w")
             if info.trigger_words:
                 label = "Trigger words" if info.trigger_source != "inferred" else "Suggested tags"
-                ttk.Label(frame, text=f"{label}: {', '.join(info.trigger_words)}", wraplength=820, justify="left").pack(anchor="w", padx=(16, 0))
+                ttk.Label(frame, text=f"{label}: {', '.join(info.trigger_words)}", wraplength=710, justify="left").pack(anchor="w", padx=(16, 0))
                 source = {"embedded": "Embedded in safetensors metadata.", "inferred": "Inferred from training tag frequencies.", "civitai": "Fetched from Civitai and cached into the safetensors metadata."}.get(info.trigger_source, info.trigger_source)
                 if source:
-                    ttk.Label(frame, text=source, wraplength=820, justify="left").pack(anchor="w", padx=(16, 0))
+                    ttk.Label(frame, text=source, wraplength=710, justify="left").pack(anchor="w", padx=(16, 0))
             else:
-                ttk.Label(frame, text="No trigger words found in local metadata.", wraplength=820, justify="left").pack(anchor="w", padx=(16, 0))
+                ttk.Label(frame, text="No trigger words found in local metadata.", wraplength=710, justify="left").pack(anchor="w", padx=(16, 0))
         if updated:
             lines.append(f"Saved online trigger metadata into {updated} LoRA file(s).")
         elif fetch_online and not lines:

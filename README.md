@@ -200,7 +200,12 @@ Improve leads to **Upscale**, **Edit** (full-frame img2img), or **Repaint** (inp
 with a brush or imported mask). Upscale keeps the existing model catalogue, settings,
 comparison and video processing, organized into input, model and processing steps.
 Generation asks for a model and prompt/settings, then previews the saved result.
-Edit and repaint additionally ask for an input image. All use the CLI's engines.
+Edit starts with an image and its dimensions/preview, then offers SD1.5/SDXL img2img
+models and compatible local checkpoints, optional multiple LoRAs and their weights,
+and a scrollable prompt/settings page with trigger words and denoise strength.
+The result compares the original and edited image side by side at the source size;
+no repaint mask or upscale pass is used. Repaint adds a mask editor. All use the
+CLI's engines and preserve the original input file.
 
 ```bash
 python -m pip install "rastermoves[torch,gui,refine]"

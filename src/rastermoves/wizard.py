@@ -11,7 +11,7 @@ from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 from . import __version__
-from .diffusion import DiffusionOptions, MODELS, run_diffusion, _check_size
+from .diffusion import CLASSES, DiffusionOptions, MODELS, run_diffusion, _check_size
 from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import UpscaleError, DownloadCancelled
 from .lora_ui import LoraPages
@@ -174,7 +174,8 @@ class DiffusionWizard(LoraPages):
         self.body = ttk.Frame(self.frame)
         self.body.pack(fill="both", expand=True)
         titles = {"source": "Choose the source image", "mask": "Paint the area to replace",
-                  "model": "Choose a diffusion model", "loras": "Choose optional LoRA adapters",
+                  "model": "Choose an image-to-image model" if self.mode == "edit" else "Choose a diffusion model",
+                  "loras": "Choose optional LoRA adapters",
                   "lora_weights": "Set LoRA weights", "prompt": "Describe the image and settings",
                   "result": "Result"}
         self.heading.configure(text=f"{self.mode.title()} — {self.index + 1}/{len(self.pages)} — {titles[self.page]}")
@@ -185,27 +186,37 @@ class DiffusionWizard(LoraPages):
         getattr(self, "page_" + self.page)()
 
     def page_source(self):
+        if self.mode == "edit":
+            ttk.Label(self.body, text="Choose the image to edit. The entire image is used as conditioning, "
+                                     "without a repaint mask or an upscale pass.", wraplength=760).pack(anchor="w", pady=(0, 5))
         ttk.Button(self.body, text="Browse for image…", command=self.browse_source).pack(anchor="w", pady=5)
-        self.source_label = ttk.Label(self.body, text=str(self.source or "No image selected"), wraplength=1000)
+        self.source_label = ttk.Label(self.body, text=self.source_description(), wraplength=760)
         self.source_label.pack(anchor="w")
         self.source_preview = ttk.Label(self.body, anchor="center")
         self.source_preview.pack(fill="both", expand=True, pady=8)
         self.preview_source()
+
+    def source_description(self):
+        if self.source_image is None:
+            return "No image selected"
+        return f"{self.source} · {self.source_image.width} × {self.source_image.height} pixels"
 
     def set_source(self, path):
         path = Path(path).expanduser().resolve()
         with Image.open(path) as opened:
             _check_size(*opened.size)
             color, _, _ = _prepare(opened)
+        _check_size(*color.size)
         self.source, self.source_image = path, color
-        self.mask = Image.new("L", color.size)
+        self.mask = Image.new("L", color.size) if self.mode == "repaint" else None
+        self.output = None
 
     def browse_source(self):
         name = filedialog.askopenfilename(parent=self.root, filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff")])
         if name:
             try:
                 self.set_source(name)
-                self.source_label.configure(text=str(self.source))
+                self.source_label.configure(text=self.source_description())
                 self.preview_source()
             except (OSError, ValueError, UpscaleError) as exc:
                 messagebox.showerror("RasterMoves", str(exc), parent=self.root)
@@ -286,8 +297,12 @@ class DiffusionWizard(LoraPages):
             messagebox.showerror("RasterMoves", str(exc), parent=self.root)
 
     def page_model(self):
-        ttk.Label(self.body, text="Choose a built-in model or start from a local checkpoint.",
-                  wraplength=850).pack(anchor="w", pady=(0, 8))
+        message = ("Choose an img2img-capable base model or a compatible local checkpoint. "
+                   "Dedicated inpainting checkpoints are available only in Repaint."
+                   if self.mode == "edit" else "Choose a built-in model or start from a local checkpoint.")
+        ttk.Label(self.body, text=message, wraplength=760).pack(anchor="w", pady=(0, 8))
+        if self.mode == "edit":
+            ttk.Label(self.body, text=self.source_description(), wraplength=760).pack(anchor="w", pady=(0, 5))
         self.model_selector = ttk.Combobox(self.body, textvariable=self.model, state="readonly", width=75)
         self.model_selector.pack(fill="x", pady=6)
         self.model_selector.bind("<<ComboboxSelected>>", lambda _e: self.model_changed())
@@ -305,14 +320,15 @@ class DiffusionWizard(LoraPages):
             found, skipped = discover_checkpoints(self.cache, mode=self.mode)
         except (OSError, UpscaleError) as exc:
             found, skipped = [], [("Local checkpoint scan", str(exc))]
-        self.local_models = {"local:" + info.name: info for info in found}
-        values = (*MODELS, *self.local_models)
+        builtins = tuple(model for model in MODELS if (model, self.mode) in CLASSES)
+        self.local_models = {"local:" + info.name: info for info in found
+                             if (info.family, self.mode) in CLASSES}
+        values = (*builtins, *self.local_models)
         self.model_selector.configure(values=values)
+        # A removed checkpoint must not silently turn into a base-model download.
         if self.model.get() not in values:
-            self.model.set("sd15")
-            self.model_changed()
-        else:
-            self.describe_model()
+            self.model.set("")
+        self.describe_model()
         text = f"{len(found)} compatible local checkpoint(s). Drop complete .safetensors files into the folder, then refresh."
         if skipped:
             text += f"\n{len(skipped)} incompatible/unreadable checkpoint(s): " + "; ".join(
@@ -325,13 +341,30 @@ class DiffusionWizard(LoraPages):
         selected = self.model.get()
         info = self.local_models.get(selected)
         family = info.family if info else selected
+        if (family, self.mode) not in CLASSES:
+            self.model_description.configure(text="Select a compatible model to continue.")
+            return
         title = "Stable Diffusion 1.5 — native 512 px." if family == "sd15" else "Stable Diffusion XL — native 1024 px."
         if info:
             text = f"Local checkpoint: {info.name}\n{title} Weights load from disk; only required pinned configuration/tokenizers and SD1.5 safety checker may need downloading."
         else:
             text = title + (" Dedicated inpainting checkpoint." if self.mode == "repaint" else " Reuses the existing base model weights.")
             text += " Weights download on first use and are cached in the project."
+        if self.mode == "edit":
+            text += (f"\nImage-to-image pipeline: {CLASSES[family, self.mode]}. "
+                     "Output retains the oriented source dimensions and alpha channel.")
         self.model_description.configure(text=text)
+
+    def selected_model(self):
+        """Revalidate the selection before advancing or starting any inference."""
+        selected = self.model.get()
+        checkpoint = None
+        if selected.startswith("local:"):
+            checkpoint = resolve_checkpoint(selected[len("local:"):], self.cache, mode=self.mode)
+        family = checkpoint.family if checkpoint else selected
+        if (family, self.mode) not in CLASSES:
+            raise UpscaleError(f"Choose a compatible diffusion model for {self.mode}.")
+        return family, checkpoint
 
     def model_changed(self):
         selected = self.model.get()
@@ -343,14 +376,32 @@ class DiffusionWizard(LoraPages):
         self.describe_model()
 
     def page_prompt(self):
-        ttk.Label(self.body, text="Prompt").pack(anchor="w")
-        self.prompt_box = tk.Text(self.body, height=4, wrap="word")
+        # Multiple LoRAs can make this page taller than the minimum window size.
+        # Keep all prompt, inference and output settings reachable by scrolling.
+        canvas = tk.Canvas(self.body, highlightthickness=0,
+                           background=ttk.Style(self.root).lookup("TFrame", "background"))
+        bar = ttk.Scrollbar(self.body, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        content = ttk.Frame(canvas, padding=(0, 0, 12, 4))
+        window = canvas.create_window(0, 0, window=content, anchor="nw")
+        content.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
+        self.prompt_canvas = canvas
+        if self.mode == "edit":
+            ttk.Label(content, text=self.source_description(), wraplength=740).pack(anchor="w", pady=(0, 5))
+            ttk.Label(content, text="Describe the desired edited image. Lower denoise strength retains more "
+                                    "of the source; higher strength allows larger changes.",
+                      wraplength=740).pack(anchor="w", pady=(0, 8))
+        ttk.Label(content, text="Prompt").pack(anchor="w")
+        self.prompt_box = tk.Text(content, height=4, wrap="word")
         self.prompt_box.insert("1.0", self.prompt)
         self.prompt_box.pack(fill="x", pady=(3, 8))
-        ttk.Label(self.body, text="Negative prompt (optional)").pack(anchor="w")
-        ttk.Entry(self.body, textvariable=self.negative).pack(fill="x", pady=(3, 8))
-        self.page_prompt_loras()
-        fields = ttk.Frame(self.body)
+        ttk.Label(content, text="Negative prompt (optional)").pack(anchor="w")
+        ttk.Entry(content, textvariable=self.negative).pack(fill="x", pady=(3, 8))
+        self.page_prompt_loras(parent=content)
+        fields = ttk.Frame(content)
         fields.pack(fill="x")
         fields.columnconfigure(1, weight=1)
         fields.columnconfigure(3, weight=1)
@@ -368,10 +419,10 @@ class DiffusionWizard(LoraPages):
             ttk.Label(fields, text=label).grid(row=row, column=col, sticky="w", padx=(0, 8), pady=3)
             widget = ttk.Combobox(fields, textvariable=var, values=choices, state="readonly") if choices else ttk.Entry(fields, textvariable=var)
             widget.grid(row=row, column=col+1, sticky="ew", padx=(0, 16), pady=3)
-        ttk.Checkbutton(self.body, text="Offline: use cached weights only", variable=self.offline).pack(anchor="w", pady=(8, 0))
-        ttk.Checkbutton(self.body, text="Require verifiable model checksums", variable=self.strict).pack(anchor="w")
-        ttk.Label(self.body, text="Output parent folder (blank = project for generation; beside input otherwise)").pack(anchor="w", pady=(8, 0))
-        row = ttk.Frame(self.body)
+        ttk.Checkbutton(content, text="Offline: use cached weights only", variable=self.offline).pack(anchor="w", pady=(8, 0))
+        ttk.Checkbutton(content, text="Require verifiable model checksums", variable=self.strict).pack(anchor="w")
+        ttk.Label(content, text="Output parent folder (blank = project for generation; beside input otherwise)").pack(anchor="w", pady=(8, 0))
+        row = ttk.Frame(content)
         row.pack(fill="x")
         ttk.Entry(row, textvariable=self.output_parent).pack(side="left", fill="x", expand=True)
         ttk.Button(row, text="Folder…", command=self.choose_output).pack(side="right", padx=5)
@@ -386,11 +437,8 @@ class DiffusionWizard(LoraPages):
             self.prompt = self.prompt_box.get("1.0", "end-1c")
 
     def options(self):
-        selected = self.model.get()
-        checkpoint = None
-        if selected.startswith("local:"):
-            checkpoint = resolve_checkpoint(selected[len("local:"):], self.cache, mode=self.mode)
-        return DiffusionOptions(mode=self.mode, model=checkpoint.family if checkpoint else selected,
+        family, checkpoint = self.selected_model()
+        return DiffusionOptions(mode=self.mode, model=family,
                                 checkpoint=checkpoint.name if checkpoint else None, prompt=self.prompt,
                                 loras=self.selected_loras(),
                                 negative_prompt=self.negative.get(), steps=int(self.steps.get()),
@@ -401,8 +449,28 @@ class DiffusionWizard(LoraPages):
                                 height=int(self.height.get()) if self.mode == "generate" else None).validate()
 
     def page_result(self):
-        self.result_label = ttk.Label(self.body, text="Ready to start inference", anchor="center",
-                                      justify="center", wraplength=850)
+        result_parent = self.body
+        wraplength = 850
+        if self.mode == "edit":
+            comparison = ttk.Frame(self.body)
+            comparison.pack(fill="both", expand=True)
+            comparison.columnconfigure(0, weight=1, uniform="comparison")
+            comparison.columnconfigure(1, weight=1, uniform="comparison")
+            comparison.rowconfigure(0, weight=1)
+            original = ttk.LabelFrame(comparison, text="Original image", padding=6)
+            original.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
+            result_parent = ttk.LabelFrame(comparison, text="Edited image", padding=6)
+            result_parent.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
+            self.original_label = ttk.Label(original, anchor="center")
+            self.original_label.pack(fill="both", expand=True)
+            if self.source_image is not None:
+                preview = ImageOps.contain(self.source_image, (360, 420))
+                self.original_photo = ImageTk.PhotoImage(preview, master=self.root)
+                self.original_label.configure(image=self.original_photo)
+                ttk.Label(original, text=f"{self.source_image.width} × {self.source_image.height}").pack()
+            wraplength = 330
+        self.result_label = ttk.Label(result_parent, text="Ready to start inference", anchor="center",
+                                      justify="center", wraplength=wraplength)
         self.result_label.pack(fill="both", expand=True)
         self.result_path = ttk.Label(self.body, wraplength=960)
         self.result_path.pack(anchor="w")
@@ -415,7 +483,7 @@ class DiffusionWizard(LoraPages):
 
     def display_result(self, path):
         with Image.open(path) as image:
-            preview = ImageOps.contain(image, (920, 485))
+            preview = ImageOps.contain(image, (360, 420) if self.mode == "edit" else (920, 485))
             dimensions = f"{image.width} × {image.height}"
             self.photo = ImageTk.PhotoImage(preview, master=self.root)
         self.result_label.configure(image=self.photo, text="")
@@ -440,6 +508,8 @@ class DiffusionWizard(LoraPages):
                 raise UpscaleError("Choose an image first.")
             if self.page == "mask" and not self.mask.getbbox():
                 raise UpscaleError("Paint or load a nonempty repaint mask.")
+            if self.page == "model":
+                self.selected_model()
             if self.page == "loras":
                 self.save_lora_selection()
             if self.page == "lora_weights":
@@ -458,6 +528,8 @@ class DiffusionWizard(LoraPages):
     def start_run(self):
         from .gui import unique_output_dir
         options = self.options()
+        if self.mode != "generate" and (self.source is None or not self.source.is_file()):
+            raise UpscaleError("Choose an existing input image before running.")
         parent = (Path(self.output_parent.get()).expanduser().resolve() if self.output_parent.get().strip()
                   else self.source.parent if self.source else self.project)
         if not parent.is_dir():

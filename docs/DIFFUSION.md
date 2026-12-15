@@ -136,11 +136,24 @@ filesystem transaction. Inputs are never deliberately overwritten.
 Open `rastermoves-gui` or `rastermoves gui`. The first screen asks **Improve
 existing image or generate a new one**. Improve offers Upscale, Edit and Repaint.
 Upscale guides you through source selection, models and the existing processing
-settings, retaining the comparison view. Edit asks for an image, model and
-prompt/settings. Repaint adds the mask editor before model selection. Generate
-starts directly with model selection. After running, the saved image is shown
-in the result view. Use Back to change settings, Run again for another saved
-attempt, or New workflow to return to the initial chooser.
+settings, retaining the comparison view. Edit follows the full-frame img2img route:
+
+1. Browse for a still image and check its preview and oriented dimensions.
+2. Select the SD1.5 or SDXL img2img model, or a compatible four-channel local
+   checkpoint. Inpainting-only checkpoints are excluded. A removed selection must
+   be explicitly replaced; it never silently falls back to downloading a built-in.
+3. Select any compatible local LoRAs and set each independent weight (or skip).
+4. Enter the desired edited image prompt, optional negative prompt and denoise
+   strength. The shared, scrollable prompt page displays selected LoRA trigger
+   words and settings. Lower strength preserves more of the source; higher strength
+   allows larger changes. Output size and alpha follow the oriented source.
+5. Run and compare the original and the edited image side by side. The original
+   file is not overwritten; the result and provenance are saved to a new folder.
+
+Repaint adds the mask editor before model selection. Generate starts directly with
+model selection. All use the same pipeline, LoRA discovery and loading contracts
+as the CLI. Use Back to change settings, Run again for another saved attempt, or
+New workflow to return to the initial chooser.
 
 ## Progress and cancellation
 

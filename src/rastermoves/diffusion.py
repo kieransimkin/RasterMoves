@@ -69,7 +69,7 @@ class DiffusionOptions:
 
     def validate(self):
         validate_selections(self.loras)
-        if self.mode not in MODES or self.model not in MODELS:
+        if self.mode not in MODES or self.model not in MODELS or (self.model, self.mode) not in CLASSES:
             raise UpscaleError("Choose generate, edit or repaint, and sd15 or sdxl.")
         if not isinstance(self.prompt, str) or not self.prompt.strip():
             raise UpscaleError("Enter a nonempty prompt.")
