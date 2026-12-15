@@ -47,6 +47,9 @@ and prints their sequence and placement. The example is a file receiver,
 not a compositor or an application GUI. Install the updated package first.
 The client explicitly raises its WebSocket receive-size limit for large PNGs.
 
+For graphical image notifications and a persistent history, use `rastermoves-tray`.
+See the [Windows/macOS/Linux tray companion](MOVES_TRAY.md) for setup and limitations.
+
 ## Event contract (schema 1)
 
 The `moves` group receives a Socket.IO event named `moves` with two arguments:

@@ -35,6 +35,20 @@ Windows uses `\\.\pipe\RasterMoves-<PID>`; Linux/macOS use a Unix-domain socket 
 python examples/watch_moves.py live-bitmaps
 ```
 
+### Desktop bitmap notifications (Windows, macOS, Linux)
+
+Install the optional tray companion and run it alongside RasterMoves:
+
+```sh
+python -m pip install -e '.[tray]'
+rastermoves-tray
+```
+
+The tray automatically subscribes to all local RasterMoves instances, displays actual image
+thumbnails as popups, and archives original PNGs plus their metadata for later inspection.
+Choose all images, final images only, or pause notifications without stopping reception.
+See the [tray guide](docs/MOVES_TRAY.md) for the archive, demo, desktop requirements and native builds.
+
 ## Upscale a video
 
 Install the video extra alongside your neural backend. For example, to process a clip with an ONNX model:

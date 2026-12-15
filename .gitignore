@@ -32,6 +32,8 @@ models/
 .desktop-smoke/
 .build-cache/
 native-dist/
+build-tray/
+dist-tray/
 
 # Private, project-local training datasets, captions, logs and learned weights.
 /training/
