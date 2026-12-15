@@ -8,7 +8,7 @@ import sys
 from .errors import UpscaleError
 from .lora import LoraSelection
 from .training import (TRAINABLE, TrainingOptions, create_dataset, dataset_dir, datasets, import_images,
-                       ready_adapter, samples, set_caption, set_trigger, train_dataset, training_runs, resume_dataset,
+                       ready_adapter, samples, set_caption, set_trigger, train_dataset, training_runs, resume_dataset, continue_dataset,
                        IMAGE_SUFFIXES, VIDEO_SUFFIXES)
 
 
@@ -55,6 +55,13 @@ def add_arguments(commands):
     resume.add_argument("name")
     resume.add_argument("run_id")
     resume.add_argument("--offline", action="store_true")
+    cont = sub.add_parser("continue", help="Train a new stage initialized from a completed dataset adapter.")
+    cont.add_argument("name")
+    cont.add_argument("run_id")
+    cont.add_argument("--steps", type=int, required=True, help="Additional optimizer steps in the new run.")
+    cont.add_argument("--learning-rate", type=float, help="Override the parent learning rate for this stage.")
+    cont.add_argument("--checkpoint-every", type=int, help="Override the parent recovery interval (0 disables recovery).")
+    cont.add_argument("--offline", action="store_true")
 
 
 def _progress(percent, message):
@@ -91,6 +98,10 @@ def run_command(args):
         print(json.dumps(training_runs(args.name, cache), indent=2))
     elif command == "resume":
         print(resume_dataset(args.name, args.run_id, cache, offline=args.offline, progress=_progress))
+    elif command == "continue":
+        print(continue_dataset(args.name, args.run_id, cache, steps=args.steps,
+                               learning_rate=args.learning_rate, checkpoint_every=args.checkpoint_every,
+                               offline=args.offline, progress=_progress))
     elif command == "run":
         model = args.model
         if args.checkpoint:

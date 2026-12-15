@@ -260,6 +260,11 @@ with `rastermoves training runs NAME` and continue the same run with
 in the Training dialog. The original dataset, base, options and runtime must
 match; incomplete weights never appear as finished adapters. Recovery caches
 consume additional project-local disk space until a run completes.
+Use `rastermoves training continue NAME RUN_ID --steps 200` or **Continue
+completed adapter…** to refine an already published LoRA in a new run, including
+new or recaptioned dataset material. This inherits the learned matrices, not
+its discarded optimizer state; the parent remains immutable and the exact base,
+model and rank must match. New runs record their parent and cumulative steps.
 See [training workflows](docs/TRAINING.md) for commands, hardware guidance and
 supported model families. Training files are ignored by Git.
 

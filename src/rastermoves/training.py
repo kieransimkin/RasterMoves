@@ -5,7 +5,7 @@ in training/<dataset>/; the inference weight cache is never used for the outputs
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -450,7 +450,12 @@ def training_runs(name, cache_dir=None):
                 continue
             row = {"run_id": run.name, "status": record.get("status"), "model": opts.get("model"),
                    "steps": opts.get("steps"), "checkpoint_step": None, "resumable": False,
-                   "started_at": record.get("started_at", "")}
+                   "continuable": False, "total_optimizer_steps": (record.get("total_optimizer_steps", opts.get("steps"))
+                       if record.get("status") == "complete" else None),
+                   "continuation": record.get("continuation"), "started_at": record.get("started_at", "")}
+            if row["status"] == "complete":
+                adapter = _plain(run / "adapter.safetensors")
+                row["continuable"] = (adapter.is_file() and adapter.stat().st_size == record.get("adapter_size"))
             if row["status"] in {"running", "failed", "cancelled"} and (run / STATE).exists():
                 try:
                     header = peek(run / STATE, binding(record))
@@ -469,14 +474,29 @@ def resume_dataset(name, run_id, cache_dir=None, *, offline=False, progress=None
                          cancelled=cancelled, resume_run=run_id)
 
 
-def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None, cancelled=None, resume_run=None):
-    """Create or resume a run; publish only after successful training and checks."""
+def continue_dataset(name, run_id, cache_dir=None, *, steps, learning_rate=None, checkpoint_every=None,
+                     offline=False, progress=None, cancelled=None):
+    """Start a new stage from a completed adapter, using the current dataset.
+
+    The original optimizer is not retained after completion. Only the trained
+    A/B weights are inherited. Model, base identity, rank and workflow cannot
+    be changed. Other training options are inherited unless explicitly allowed.
+    """
+    return train_dataset(name, None, cache_dir, offline=offline, progress=progress,
+                         cancelled=cancelled, parent_run=run_id, additional_steps=steps,
+                         learning_rate=learning_rate, checkpoint_every=checkpoint_every)
+
+
+def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None, cancelled=None,
+                  resume_run=None, parent_run=None, additional_steps=None, learning_rate=None,
+                  checkpoint_every=None):
+    """Create, resume or warm-start a run; publish only after successful checks."""
     from .training_backend import train_sd_lora
     from .flux_training import train_flux_lora
     from .video_training import train_video_lora
     from .special_training import train_special_lora
     from .lora import inspect_lora
-    from . import training_checkpoint
+    from . import training_checkpoint, training_continuation
     folder = dataset_dir(name, cache_dir)
 
     def cancel():
@@ -485,6 +505,11 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
 
     with _lock(folder):
         resumed = resume_run is not None
+        continuing = parent_run is not None
+        if (resumed and continuing) or (not continuing and any(v is not None for v in
+                (additional_steps, learning_rate, checkpoint_every))):
+            raise UpscaleError("Choose either resume or continuation; continuation settings need a completed parent.")
+        warm_start = lineage = parent_target = None
         if resumed:
             if options is not None:
                 raise UpscaleError("Resume uses the original run settings; overrides are not allowed.")
@@ -503,6 +528,31 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
                 training_checkpoint.peek(run / training_checkpoint.STATE, training_checkpoint.binding(manifest))
             except (KeyError, TypeError, ValueError) as exc:
                 raise UpscaleError("Invalid saved run settings or missing checkpoint identity.") from exc
+        elif continuing:
+            if options is not None or not isinstance(parent_run, str) or not _RUN.fullmatch(parent_run):
+                raise UpscaleError("Choose an exact completed parent run ID from this dataset.")
+            _, source, parent = _adapter_record(f"{TRAINING_PREFIX}{name}/{parent_run}", cache_dir)
+            try:
+                parent_options = TrainingOptions(**parent["options"]).validate()
+                parent_target = parent["target"]
+                previous_steps = parent.get("total_optimizer_steps", parent_options.steps)
+                if type(previous_steps) is not int or previous_steps < parent_options.steps:
+                    raise ValueError("invalid cumulative step count")
+                options = replace(parent_options, steps=additional_steps,
+                                  learning_rate=parent_options.learning_rate if learning_rate is None else learning_rate,
+                                  checkpoint_every=parent_options.checkpoint_every if checkpoint_every is None else checkpoint_every).validate()
+            except (KeyError, TypeError, ValueError) as exc:
+                raise UpscaleError("Invalid completed parent settings or continuation options.") from exc
+            cancel()
+            expected = target_identity(options.model, options.checkpoint, options.mode, cache_dir,
+                                       full=True, cancel=cancel, offline=True)
+            if parent_target != expected:
+                raise UpscaleError("Completed parent's exact base identity changed; continuation is not allowed.")
+            if not inspect_lora(source).supports(options.model, options.mode):
+                raise UpscaleError("Completed parent adapter is incompatible with its recorded model or workflow.")
+            warm_start = training_continuation.read_parent(source, parent, cancel)
+            lineage = {"method": training_continuation.METHOD, "parent_run_id": parent_run,
+                       "parent_adapter_sha256": parent["adapter_sha256"], "prior_optimizer_steps": previous_steps}
         else:
             options.validate()
         is_video = options.model in VIDEO_MODELS
@@ -513,6 +563,8 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             run.mkdir()
             manifest = {"version": 1, "dataset": name, "run_id": run_id, "status": "running",
                         "started_at": _now(), "options": asdict(options)}
+            if continuing:
+                manifest["continuation"] = lineage
             atomic_json(run / "run.json", manifest)
         started = not resumed
         partial = _plain(run / "adapter.partial.safetensors")
@@ -527,7 +579,9 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             report(None, f"Training run {run_id} · fingerprinting captioned dataset and selected base checkpoint")
             stamp = dataset_stamp(folder, include_video=is_video)
             fingerprint = dataset_stamp(folder, full=True, cancel=cancel, include_video=is_video)
-            target = target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel, offline=offline or resumed)
+            target = target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel, offline=offline or resumed or continuing)
+            if continuing and target != parent_target:
+                raise UpscaleError("Pinned base changed after parent validation.")
             trigger = _read_json(folder / "dataset.json")["trigger"]
             if resumed:
                 # Validate before changing the original manifest or deleting any
@@ -548,7 +602,8 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             trainer = (train_special_lora if options.model in SPECIAL_TRAINABLE else
                        train_video_lora if is_video else train_flux_lora if options.model in FLUX_MODELS else train_sd_lora)
             with training_checkpoint.scope(run, training_checkpoint.binding(manifest),
-                                           options.checkpoint_every, resumed=resumed):
+                                           options.checkpoint_every, resumed=resumed, warm_start=warm_start):
+                warm_start = None  # Scope owns the source tensors until initialization.
                 inventory = trainer(options, items, partial, trigger=trigger, cache_dir=cache_dir,
                                     offline=offline, progress=report, cancel=cancel)
             cancel()
@@ -562,8 +617,10 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             digest = sha256_file(partial, progress=lambda *_: cancel())
             cancel()
             os.replace(partial, final)
+            prior = manifest.get("continuation", {}).get("prior_optimizer_steps", 0)
             manifest.update(status="complete", completed_at=_now(), adapter_sha256=digest,
-                            adapter_size=final.stat().st_size, base_inventory=inventory)
+                            adapter_size=final.stat().st_size, base_inventory=inventory,
+                            total_optimizer_steps=prior + options.steps)
             atomic_json(run / "run.json", manifest)
         except BaseException as exc:
             if not started:

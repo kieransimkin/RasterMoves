@@ -278,6 +278,49 @@ checkpoint. Large datasets can consume significant host RAM and disk space
 for the encoded cache and atomic replacement. A corrupt checkpoint fails
 closed; it is not automatically interpreted as an inference adapter.
 
+## Continue training a completed adapter
+
+Use this workflow to refine a finished LoRA, including after adding or
+recaptioning images or clips in the same dataset. It works with all existing
+training recipes, including streamed and resident denoisers. It is distinct
+from `training resume`, which restores the exact optimizer state of an
+interrupted run.
+
+```sh
+rastermoves training runs portraits
+rastermoves training continue portraits RUN_ID --steps 200 --learning-rate 0.00005
+```
+
+The desktop Training dialog has **Continue completed adapter…**; select a
+completed run and the number of additional steps. The CLI optionally overrides
+the learning rate and recovery interval; model, base revision/checkpoint,
+workflow, rank, resolution, video clip length, seed and placement settings are
+inherited. The current dataset is fingerprinted and encoded anew. Revisions
+and adapter SHA-256/size are verified before loading; a mismatched base,
+missing tensor, different rank or incompatible projection inventory fails
+closed. SD's exported Diffusers down/up names and the other trainers' A/B
+names are mapped onto the existing trainable PEFT or residual parameters.
+No weights are merged into the frozen denoiser.
+
+The child has its own new run ID, fresh AdamW moments, original seed setting
+and fresh sample order/noise sequence. The completed parent is never modified;
+its original adapter reference remains usable. The child records the parent's
+run ID, adapter SHA-256, inherited step count and method, and records the new
+cumulative optimizer step count on completion. A continuation of a continuation
+inherits the cumulative count. The usual private recovery snapshots (including
+step zero after warm initialization) let you resume the child without reading
+the parent again; the recovery identity includes its lineage. Set
+`--checkpoint-every 0` to disable recovery for the new stage only. A failed or
+cancelled child is never published. Completed runs from earlier versions can
+be continued if their original adapter and exact base identity still validate.
+
+Optimizer/RNG continuity across **completed** runs is intentionally not claimed:
+those recovery files were deleted on successful publication. New training uses
+fresh optimization, not an exact extension of the old optimizer trajectory.
+The latest compatible completed run remains the default automatic dataset
+selection; explicit older run references preserve reproducibility. Compare
+held-out prompts before choosing a continuation over its parent.
+
 ## Dataset storage
 
 ```

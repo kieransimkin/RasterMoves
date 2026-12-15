@@ -12,7 +12,7 @@ from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import DownloadCancelled, UpscaleError
 from .training import (TRAINABLE, TrainingOptions, create_dataset, dataset_dir, datasets,
                        import_images, require_captioned, samples, set_caption, set_trigger,
-                       train_dataset, training_supported, training_resolution, training_runs, resume_dataset,
+                       train_dataset, training_supported, training_resolution, training_runs, resume_dataset, continue_dataset,
                        VIDEO_SUFFIXES, _read_json)
 from .video_generation import VIDEO_MODELS
 
@@ -116,6 +116,7 @@ class TrainingDialog:
         ttk.Button(self.body, text="Import images / clips and adjacent captions…", command=lambda: self.guarded(self.import_files)).pack(anchor="w", pady=5)
         if not self.target:
             ttk.Button(self.body, text="Resume interrupted run…", command=lambda: self.guarded(self.choose_resume)).pack(anchor="w", pady=2)
+            ttk.Button(self.body, text="Continue completed adapter…", command=lambda: self.guarded(self.choose_continue)).pack(anchor="w", pady=2)
         panes = ttk.Panedwindow(self.body, orient="horizontal")
         panes.pack(fill="both", expand=True, pady=4)
         left, right = ttk.Frame(panes), ttk.Frame(panes)
@@ -155,6 +156,27 @@ class TrainingDialog:
             if run_id not in {row["run_id"] for row in runs}:
                 raise UpscaleError("Select one of the listed resumable runs.")
             self.start(resume_run=run_id)
+
+    def choose_continue(self):
+        self.save_current()
+        if not self.dataset.get():
+            raise UpscaleError("Select a dataset first.")
+        runs = [row for row in training_runs(self.dataset.get(), self.cache) if row["continuable"]]
+        if not runs:
+            raise UpscaleError("No completed adapters available to continue in this dataset.")
+        details = "\n".join(f"{row['run_id']} · {row['model']} · {row['total_optimizer_steps']} total steps" for row in runs)
+        run_id = simpledialog.askstring("Continue completed adapter",
+            "Choose a completed run ID. Its learned weights will initialize a new run with a fresh optimizer; the original is preserved.\n\n" + details,
+            parent=self.window, initialvalue=runs[-1]["run_id"])
+        if not run_id:
+            return
+        run_id = run_id.strip()
+        if run_id not in {row["run_id"] for row in runs}:
+            raise UpscaleError("Select one of the listed completed runs.")
+        steps = simpledialog.askinteger("Additional training", "Number of additional optimizer steps (original settings otherwise inherited):",
+                                        parent=self.window, initialvalue=200, minvalue=1, maxvalue=100000)
+        if steps is not None:
+            self.start(parent_run=run_id, additional_steps=steps)
 
     def new_dataset(self):
         self.save_current()
@@ -347,8 +369,8 @@ class TrainingDialog:
         if not self.busy:
             self.show_dataset()
 
-    def start(self, resume_run=None):
-        options = self.options() if resume_run is None else None
+    def start(self, resume_run=None, parent_run=None, additional_steps=None):
+        options = self.options() if resume_run is None and parent_run is None else None
         name, offline = self.dataset.get(), self.offline.get()
         if options is not None:
             require_captioned(dataset_dir(name, self.cache), include_video=options.model in VIDEO_MODELS)
@@ -368,10 +390,12 @@ class TrainingDialog:
             try:
                 kwargs = dict(offline=offline, progress=lambda pct, text: self.events.put(("progress", pct, text)),
                               cancelled=self.stop.is_set)
-                if resume_run is None:
-                    ref = train_dataset(name, options, self.cache, **kwargs)
-                else:
+                if parent_run is not None:
+                    ref = continue_dataset(name, parent_run, self.cache, steps=additional_steps, **kwargs)
+                elif resume_run is not None:
                     ref = resume_dataset(name, resume_run, self.cache, **kwargs)
+                else:
+                    ref = train_dataset(name, options, self.cache, **kwargs)
                 self.events.put(("success", ref))
             except DownloadCancelled as exc:
                 self.events.put(("cancelled", str(exc)))

@@ -33,6 +33,8 @@ def _json(value):
 def binding(manifest):
     # Do not bind mutable timestamps/status or the quick mtime-based stamp.
     identity = {key: manifest[key] for key in ("dataset", "run_id", "dataset_sha256", "target", "options")}
+    if "continuation" in manifest:
+        identity["continuation"] = manifest["continuation"]
     return hashlib.sha256(_json(identity).encode()).hexdigest()
 
 
@@ -172,15 +174,20 @@ class _Scope:
     every: int
     resumed: bool
     cache_digest: str | None = None
+    warm_start: dict | None = None
 
 
 @contextmanager
-def scope(run, identity, every, *, resumed=False):
-    if resumed and not every:
-        raise UpscaleError("Recovery is disabled for this run.")
-    token = _ACTIVE.set(_Scope(Path(run), identity, every, resumed) if every else None)
+def scope(run, identity, every, *, resumed=False, warm_start=None):
+    if resumed and (not every or warm_start is not None):
+        raise UpscaleError("Resume must restore its own optimizer checkpoint, not a parent adapter.")
+    active = (_Scope(Path(run), identity, every, resumed, warm_start=warm_start)
+              if every or warm_start is not None else None)
+    token = _ACTIVE.set(active)
     try:
         yield
+        if active is not None and active.warm_start is not None:
+            raise UpscaleError("Trainer did not initialize from the completed parent adapter.")
     finally:
         _ACTIVE.reset(token)
 
@@ -188,7 +195,7 @@ def scope(run, identity, every, *, resumed=False):
 def prepare_data(encode, torch, progress, cancel):
     """Use the exact original encoded tensors; do not resample a stochastic VAE."""
     active = _ACTIVE.get()
-    if active is None:
+    if active is None or not active.every:
         return encode()
     path = active.run / CACHE
     cancel()
@@ -346,6 +353,15 @@ def begin(model, optimizer, parameters, options, rng, order, generator, torch, d
           objective, progress, *, scaler=None):
     active = _ACTIVE.get()
     if active is None:
+        return _Disabled()
+    if active.warm_start is not None:
+        from .training_continuation import initialize
+        if optimizer.state:
+            raise UpscaleError("Continuation requires a fresh optimizer.")
+        initialize(model, parameters, active.warm_start, options, torch)
+        active.warm_start = None
+        progress(None, "Initialized learned A/B matrices from completed parent; starting fresh optimizer")
+    if not active.every:
         return _Disabled()
     return _Recovery(active, model, optimizer, parameters, options, rng, order, generator,
                      torch, device, dtype, objective, progress, scaler)
