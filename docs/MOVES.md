@@ -1,6 +1,6 @@
 # Live bitmap pub/sub (`moves`)
 
-RasterMoves starts one Socket.IO 5 (Socket.IO protocol v5 / Engine.IO v4)
+RasterMoves delegates the service to its pinned release of [VibeFlow](https://github.com/kieransimkin/VibeFlow). It starts one Socket.IO 5 (Socket.IO protocol v5 / Engine.IO v4)
 server per process, not per model or job. The CLI and desktop start it at entry;
 Python callers start it on their first bitmap-producing operation. It listens
 only on local IPC, never on a TCP port. A failure to start is logged and does
@@ -47,7 +47,7 @@ and prints their sequence and placement. The example is a file receiver,
 not a compositor or an application GUI. Install the updated package first.
 The client explicitly raises its WebSocket receive-size limit for large PNGs.
 
-For graphical image notifications and a persistent history, use `rastermoves-tray`.
+For graphical image notifications and a persistent history, use `vibeflow` (the legacy `rastermoves-tray` command is an alias).
 See the [Windows/macOS/Linux tray companion](MOVES_TRAY.md) for setup and limitations.
 
 ## Event contract (schema 1)

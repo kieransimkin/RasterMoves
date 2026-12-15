@@ -22,6 +22,8 @@ for distribution in importlib.metadata.distributions():
         datas += copy_metadata(name)
 hidden = collect_submodules("rastermoves") + collect_submodules("spandrel") + collect_submodules("av")
 hidden += collect_submodules("peft") + collect_submodules("gguf")
+# Freeze the installed released dependency, not a vendored tray implementation.
+hidden += collect_submodules("danceflow_vibeflow")
 hidden += ["engineio.async_drivers.aiohttp"]
 hidden += ["diffusers.pipelines.wan.pipeline_wan", "diffusers.pipelines.ltx.pipeline_ltx",
            "diffusers.pipelines.ltx.pipeline_ltx_image2video", "diffusers.pipelines.animatediff.pipeline_animatediff",

@@ -37,13 +37,13 @@ python examples/watch_moves.py live-bitmaps
 
 ### Desktop bitmap notifications (Windows, macOS, Linux)
 
-The tray starts automatically when a RasterMoves instance starts and no account-wide tray
-is registered. Install the optional tray dependencies (included in the GUI extra), or launch
-the tray manually before your first render:
+The desktop monitor is now [VibeFlow](https://github.com/kieransimkin/VibeFlow), an independent
+[DanceFlow](https://kieransimkin.co.uk/danceflow/) application. RasterMoves imports the exact
+released `danceflow-vibeflow==0.1.0` package and starts the account-wide tray automatically.
+Install the verified release before migrating RasterMoves. To start it manually:
 
 ```sh
-python -m pip install -e '.[tray]'
-rastermoves-tray
+vibeflow
 ```
 
 The tray automatically subscribes to all local RasterMoves instances, displays actual image
@@ -57,7 +57,7 @@ A shared `tray.pid` and interprocess election lock prevent duplicate trays. Rend
 tray's own authenticated IPC heartbeat and replace it only if no new heartbeat arrives for
 over 60 seconds and the recorded owner process is gone. Set `RASTERMOVES_TRAY_AUTOSTART=0`
 on headless machines to disable auto-launch while retaining the bitmap service.
-See the [tray guide](docs/MOVES_TRAY.md) for the archive, demo, desktop requirements and native builds.
+See the [migration and compatibility guide](docs/MOVES_TRAY.md) and [VibeFlow releases](https://github.com/kieransimkin/VibeFlow/releases) for the archive, demo, desktop requirements and independent native builds.
 
 ## Upscale a video
 

@@ -13,7 +13,7 @@ authors = [{name = "Kieran Simkin"}]
 dependencies = [
   "numpy>=1.24,<3", "Pillow>=10.4", "requests>=2.32.3",
   "filelock>=3.15", "platformdirs>=4.2", "huggingface-hub>=0.27,<3",
-  "aiohttp>=3.10,<4", "python-socketio>=5.12,<6", "psutil>=5.9.8,<8",
+  "danceflow-vibeflow==0.1.0", "psutil>=5.9.8,<8",
 ]
 
 [project.optional-dependencies]
@@ -24,8 +24,8 @@ refine = ["torch>=2.6", "diffusers==0.38.0", "transformers>=4.57.1,<5", "acceler
 trace = ["psutil>=5.9.8,<8"]
 gdrive = ["gdown>=5.2,<6"]
 video = ["av>=16,<17"]
-gui = ["av>=16,<17", "tkinterdnd2>=0.4.2,<1", "PySide6-Essentials>=6.7,<7"]
-tray = ["PySide6-Essentials>=6.7,<7"]
+gui = ["av>=16,<17", "tkinterdnd2>=0.4.2,<1"]
+tray = []  # compatibility: VibeFlow is a required released dependency
 extra-arches = ["spandrel-extra-arches>=0.2"]
 all = ["av>=16,<17", "psutil>=5.9.8,<8", "torch>=2.6", "torchvision>=0.21", "spandrel>=0.4.2,<0.5", "safetensors>=0.4.5", "onnxruntime>=1.20", "gdown>=5.2,<6"]
 dev = ["av>=16,<17", "psutil>=5.9.8,<8", "pytest>=8", "build>=1.2", "ruff>=0.9", "twine>=6", "PyYAML>=6", "tomli>=2; python_version < '3.11'"]

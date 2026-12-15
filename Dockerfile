@@ -16,7 +16,8 @@ ENV PYTHONUNBUFFERED=1 \
     RASTERMOVES_CACHE=/cache \
     HF_HOME=/cache/huggingface \
     OMP_NUM_THREADS=2 \
-    MKL_NUM_THREADS=2
+    MKL_NUM_THREADS=2 \
+    VIBEFLOW_AUTOSTART=0
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 COPY dist/*.whl /tmp/wheels/
