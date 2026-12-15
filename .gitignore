@@ -6,7 +6,6 @@ __pycache__/
 *.egg-info/
 build/
 dist/
-/models/
 model-cache/
 *.pth
 *.pt
@@ -17,8 +16,13 @@ model-cache/
 *.lock
 .env
 
-# Project-local model weights and caches
+# Project-local model weights and caches; only the root checkpoint guide is tracked.
 models/
+!/models/
+/models/*
+!/models/checkpoints/
+/models/checkpoints/*
+!/models/checkpoints/README.md
 
 # Local test scratch is never source or release evidence.
 .pytest_cache/

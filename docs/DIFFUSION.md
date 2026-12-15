@@ -29,6 +29,26 @@ No downloaded Python, pickle checkpoint fallback or cloud inference is used.
 The base model safety checker, where provided, remains active. Model component
 terms apply separately from RasterMoves' own licence.
 
+## Local checkpoints
+
+Put complete SD1.5/SDXL `.safetensors` checkpoints in the active project's
+`models/checkpoints/` directory (`--cache-dir` changes the parent). The wizard
+lists compatible local models beside the built-ins, and its Refresh button rescans
+without loading the weights. Four-channel checkpoints are offered for Generate/Edit;
+nine-channel inpainting models are offered for Repaint. The CLI accepts
+`--checkpoint "filename.safetensors"` or a relative path within that directory.
+The model family is inferred; an explicit `--model` must match it.
+
+The loader uses Diffusers `from_single_file` with standard pinned local config,
+not a downloaded Python pipeline. It obtains only configuration/tokenizer files
+and the pinned SD1.5 safety checker if missing; no built-in UNet, VAE or text
+encoder weights are downloaded for the local model. Incomplete or incompatible
+files fail rather than silently falling back. Offline mode requires those
+ancillary files to be cached. Local checkpoint SHA-256, architecture, size and
+config revision are recorded in output provenance. Strict checksum mode rejects
+unmanifested local checkpoints. See [the checkpoint guide](../models/checkpoints/README.md)
+for supported formats and examples.
+
 ## Examples
 
 ```sh

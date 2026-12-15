@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageOps, ImageTk
 
 from . import __version__
 from .diffusion import DiffusionOptions, MODELS, run_diffusion, _check_size
+from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import UpscaleError, DownloadCancelled
 from .paths import cache_dir, project_root
 from .pipeline import _prepare
@@ -107,6 +108,7 @@ class DiffusionWizard:
         self.mask = None
         self.output = None
         self.model = tk.StringVar(root, "sd15")
+        self.local_models = {}
         self.prompt = ""
         self.negative = tk.StringVar(root)
         self.width = tk.StringVar(root, "512")
@@ -280,19 +282,61 @@ class DiffusionWizard:
             messagebox.showerror("RasterMoves", str(exc), parent=self.root)
 
     def page_model(self):
-        details = {"sd15": "Stable Diffusion 1.5 — lighter, native 512 px.",
-                   "sdxl": "Stable Diffusion XL — larger, native 1024 px."}
-        for model in MODELS:
-            suffix = " Dedicated inpainting checkpoint." if self.mode == "repaint" else " Reuses the existing base model weights."
-            ttk.Radiobutton(self.body, text=details[model] + suffix, variable=self.model, value=model,
-                            command=self.model_changed).pack(anchor="w", pady=12)
-        ttk.Label(self.body, text="Weights are downloaded on first use and cached in the project. All inference is local.",
-                  wraplength=850).pack(anchor="w", pady=12)
+        ttk.Label(self.body, text="Choose a built-in model or start from a local checkpoint.",
+                  wraplength=850).pack(anchor="w", pady=(0, 8))
+        self.model_selector = ttk.Combobox(self.body, textvariable=self.model, state="readonly", width=75)
+        self.model_selector.pack(fill="x", pady=6)
+        self.model_selector.bind("<<ComboboxSelected>>", lambda _e: self.model_changed())
+        self.model_description = ttk.Label(self.body, wraplength=850, justify="left")
+        self.model_description.pack(anchor="w", pady=6)
+        ttk.Label(self.body, text=f"Local checkpoint folder: {self.cache / 'checkpoints'}",
+                  wraplength=850).pack(anchor="w", pady=(10, 3))
+        ttk.Button(self.body, text="Refresh local checkpoints", command=self.refresh_checkpoints).pack(anchor="w")
+        self.checkpoint_status = ttk.Label(self.body, wraplength=850, justify="left")
+        self.checkpoint_status.pack(anchor="w", pady=6)
+        self.refresh_checkpoints()
+
+    def refresh_checkpoints(self):
+        try:
+            found, skipped = discover_checkpoints(self.cache, mode=self.mode)
+        except (OSError, UpscaleError) as exc:
+            found, skipped = [], [("Local checkpoint scan", str(exc))]
+        self.local_models = {"local:" + info.name: info for info in found}
+        values = (*MODELS, *self.local_models)
+        self.model_selector.configure(values=values)
+        if self.model.get() not in values:
+            self.model.set("sd15")
+            self.model_changed()
+        else:
+            self.describe_model()
+        text = f"{len(found)} compatible local checkpoint(s). Drop complete .safetensors files into the folder, then refresh."
+        if skipped:
+            text += f"\n{len(skipped)} incompatible/unreadable checkpoint(s): " + "; ".join(
+                f"{name}: {reason}" for name, reason in skipped[:3])
+            if len(skipped) > 3:
+                text += f"; and {len(skipped) - 3} more"
+        self.checkpoint_status.configure(text=text)
+
+    def describe_model(self):
+        selected = self.model.get()
+        info = self.local_models.get(selected)
+        family = info.family if info else selected
+        title = "Stable Diffusion 1.5 — native 512 px." if family == "sd15" else "Stable Diffusion XL — native 1024 px."
+        if info:
+            text = f"Local checkpoint: {info.name}\n{title} Weights load from disk; only required pinned configuration/tokenizers and SD1.5 safety checker may need downloading."
+        else:
+            text = title + (" Dedicated inpainting checkpoint." if self.mode == "repaint" else " Reuses the existing base model weights.")
+            text += " Weights download on first use and are cached in the project."
+        self.model_description.configure(text=text)
 
     def model_changed(self):
-        default = "512" if self.model.get() == "sd15" else "1024"
+        selected = self.model.get()
+        info = self.local_models.get(selected)
+        family = info.family if info else selected
+        default = "512" if family == "sd15" else "1024"
         self.width.set(default)
         self.height.set(default)
+        self.describe_model()
 
     def page_prompt(self):
         ttk.Label(self.body, text="Prompt").pack(anchor="w")
@@ -337,7 +381,12 @@ class DiffusionWizard:
             self.prompt = self.prompt_box.get("1.0", "end-1c")
 
     def options(self):
-        return DiffusionOptions(mode=self.mode, model=self.model.get(), prompt=self.prompt,
+        selected = self.model.get()
+        checkpoint = None
+        if selected.startswith("local:"):
+            checkpoint = resolve_checkpoint(selected[len("local:"):], self.cache, mode=self.mode)
+        return DiffusionOptions(mode=self.mode, model=checkpoint.family if checkpoint else selected,
+                                checkpoint=checkpoint.name if checkpoint else None, prompt=self.prompt,
                                 negative_prompt=self.negative.get(), steps=int(self.steps.get()),
                                 guidance=float(self.guidance.get()), seed=int(self.seed.get()),
                                 strength=float(self.strength.get()), device=self.device.get(),

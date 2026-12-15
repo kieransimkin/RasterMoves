@@ -1,0 +1,32 @@
+# Local diffusion checkpoints
+
+Put your downloaded, complete **Stable Diffusion 1.5 or SDXL single-file
+`.safetensors` checkpoints** here (subdirectories are supported). RasterMoves
+inspects tensor names and shapes without loading weights when opening or refreshing
+the diffusion model selector. Compatible files appear as `local:<filename>`.
+
+- **Generate / Edit:** four-channel base model checkpoints.
+- **Repaint:** dedicated nine-channel inpainting checkpoints.
+- **Not supported:** LoRA/adapters, standalone VAEs, partial checkpoints, SD2,
+  FLUX, SD3, pickle-based `.ckpt` files, or symlinks. Architecture detection is
+  preliminary; a file may still fail to load if it is incomplete or nonstandard.
+
+In a project selected through the GUI, use that project's `models/checkpoints/`
+folder. With the CLI, `--cache-dir` overrides the `models/` root:
+
+```sh
+rastermoves generate --checkpoint "my-model.safetensors" --prompt "A glass garden" -o garden.png
+rastermoves --cache-dir ./models edit input.png --checkpoint "my-model.safetensors" --prompt "A snowy landscape" -o edited.png
+rastermoves repaint input.png --mask mask.png --checkpoint "my-inpaint.safetensors" --prompt "A blue door" -o repainted.png
+```
+
+The local model weights are never replaced by a built-in model. Standard pinned
+configuration/tokenizer files and, for SD1.5, its safety checker may be downloaded
+if not already cached. `--offline` requires those dependencies to be cached.
+Standalone checkpoints are hashed for provenance, but not authenticated against a
+publisher manifest, so strict checksum mode rejects them. Only use checkpoints
+from trusted sources and review their licence.
+
+**This README is the only tracked file under `models/`.** All downloaded weights,
+partial transfers, auxiliary files, caches and additional directories remain
+ignored by Git, including anything else under `checkpoints/`.

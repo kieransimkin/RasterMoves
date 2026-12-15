@@ -168,6 +168,15 @@ cache checks, per-file downloads and checksum verification, model loading, devic
 placement, actual denoising steps, and output saving. The wizard shows the current
 stage and elapsed time; percentages describe the named operation, not total runtime.
 
+To use a downloaded model, place a complete SD1.5 or SDXL `.safetensors` file in
+`models/checkpoints/` in the active project. The Generate, Edit and Repaint
+model selectors discover compatible checkpoints and offer them as local choices;
+use Refresh local checkpoints after adding a file. On the CLI, select one with
+`rastermoves generate --checkpoint "my-model.safetensors" --prompt "A glass garden" -o garden.png`.
+Local weights are reused; pinned configuration/tokenizer files and the SD1.5
+safety checker may still need downloading. Only the [checkpoint guide](models/checkpoints/README.md)
+is tracked under `models/`; all other model files remain ignored.
+
 ## Desktop GUI
 
 The desktop opens a wizard asking **Improve existing image or generate a new one**.

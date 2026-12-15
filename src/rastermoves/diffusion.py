@@ -12,6 +12,7 @@ import json
 import math
 from pathlib import Path, PurePosixPath
 import os
+import shutil
 import tempfile
 import time
 
@@ -19,6 +20,7 @@ from PIL import Image, ImageOps
 from filelock import FileLock
 
 from . import __version__
+from .checkpoints import resolve_checkpoint
 from .downloads import Downloader, sha256_file
 from .errors import UpscaleError, DownloadCancelled
 from .network import atomic_json
@@ -61,6 +63,7 @@ class DiffusionOptions:
     device: str = "auto"
     precision: str = "auto"
     offload: str = "none"
+    checkpoint: str | None = None
 
     def validate(self):
         if self.mode not in MODES or self.model not in MODELS:
@@ -228,12 +231,14 @@ def _hub_progress_class(update):
 
 
 def download_pipeline(options, *, cache_dir=None, offline=False, strict_checksums=False,
-                      progress=None, cancelled=None):
-    """Download only the pinned base/inpaint weights, not ControlNet or repo Python."""
+                      progress=None, cancelled=None, config_only=False):
+    """Download pinned files, or only config/tokenizers and SD1.5 safety checker."""
     from huggingface_hub import hf_hub_download, try_to_load_from_cache
     component = model_component(options)
     dl = Downloader(cache_dir, offline=offline)
     names = _files(options, component)
+    if config_only:
+        names = [n for n in names if not n.endswith(".safetensors") or n.startswith("safety_checker/")]
     names = ["model_index.json", "unet/config.json"] + [
         n for n in names if n not in {"model_index.json", "unet/config.json"}]
     hub_cache = str(dl.root / "diffusion-hub")
@@ -331,6 +336,57 @@ def prepare_inputs(options, source=None, mask=None):
     return color, alpha, binary, size, padded
 
 
+def _load_local_checkpoint(cls, options, kwargs, *, cache_dir, offline, strict_checksums,
+                           progress, cancelled):
+    if strict_checksums:
+        raise UpscaleError("A standalone local checkpoint has no pinned publisher checksum. Disable strict checksums for a trusted local file.")
+    checkpoint = resolve_checkpoint(options.checkpoint, cache_dir, mode=options.mode)
+    if checkpoint.family != options.model:
+        raise UpscaleError("Selected model family does not match the local checkpoint architecture.")
+    path = checkpoint.path
+    before = path.stat()
+    _status(progress, f"Local checkpoint selected · {checkpoint.name} · {checkpoint.family}")
+    report_bytes = _byte_progress(progress, f"Hashing local checkpoint · {checkpoint.name}")
+
+    def hash_progress(done, total):
+        _cancel(cancelled)
+        report_bytes(done, total)
+
+    digest = sha256_file(path, progress=hash_progress)
+    _cancel(cancelled)
+    _status(progress, "Preparing pinned configuration/tokenizers (not base model weights)")
+    root, config = download_pipeline(options, cache_dir=cache_dir, offline=offline,
+                                     progress=progress, cancelled=cancelled, config_only=True)
+    # Keep the checkpoint loader isolated from any previously cached base UNet,
+    # VAE or CLIP weights: an incomplete checkpoint must fail, not silently mix models.
+    with tempfile.TemporaryDirectory(prefix="checkpoint-config-", dir=Downloader(cache_dir, offline=offline).root) as temp:
+        config_root = Path(temp)
+        for record in config["files"]:
+            name = record["filename"]
+            if name.endswith(".safetensors"):
+                continue
+            dest = config_root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(root / name, dest)
+        if options.model == "sd15":
+            from diffusers.pipelines.stable_diffusion.safety_checker import StableDiffusionSafetyChecker
+            _status(progress, "Loading pinned SD1.5 safety checker")
+            checker_args = dict(kwargs, use_safetensors=True)
+            if _variant(options):
+                checker_args["variant"] = _variant(options)
+            kwargs = dict(kwargs, safety_checker=StableDiffusionSafetyChecker.from_pretrained(
+                str(root / "safety_checker"), **checker_args))
+        _cancel(cancelled)
+        _status(progress, f"Loading local checkpoint · {checkpoint.name} · {cls.__name__}")
+        pipe = cls.from_single_file(str(path), config=str(config_root), **kwargs)
+    after = path.stat()
+    if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+        raise UpscaleError("Local checkpoint changed during loading; retry after it finishes downloading.")
+    return pipe, {"source": "local-checkpoint", "checkpoint": checkpoint.name,
+                  "family": checkpoint.family, "sha256": digest, "size": before.st_size,
+                  "content_address_verified": False, "configuration": config}
+
+
 def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, cancelled):
     _status(progress, "Importing PyTorch and Diffusers (first startup may take a while)")
     try:
@@ -345,14 +401,20 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
     _cancel(cancelled)
     if options.offload != "none" and not device.startswith("cuda"):
         raise UpscaleError("CPU offload requires CUDA; select offload=none otherwise.")
-    root, inventory = download_pipeline(options, cache_dir=cache_dir, offline=offline,
-                                        strict_checksums=strict_checksums, progress=progress, cancelled=cancelled)
-    _status(progress, f"Loading {cls.__name__} from verified local weights into memory · {precision}")
     kwargs = {"torch_dtype": torch.float16 if precision == "fp16" else torch.float32,
-              "use_safetensors": True, "local_files_only": True}
-    if _variant(options):
-        kwargs["variant"] = _variant(options)
-    pipe = cls.from_pretrained(str(root), **kwargs)
+              "local_files_only": True}
+    if options.checkpoint is not None:
+        pipe, inventory = _load_local_checkpoint(cls, options, kwargs, cache_dir=cache_dir,
+                                                 offline=offline, strict_checksums=strict_checksums,
+                                                 progress=progress, cancelled=cancelled)
+    else:
+        root, inventory = download_pipeline(options, cache_dir=cache_dir, offline=offline,
+                                            strict_checksums=strict_checksums, progress=progress, cancelled=cancelled)
+        _status(progress, f"Loading {cls.__name__} from verified local weights into memory · {precision}")
+        kwargs["use_safetensors"] = True
+        if _variant(options):
+            kwargs["variant"] = _variant(options)
+        pipe = cls.from_pretrained(str(root), **kwargs)
     try:
         _cancel(cancelled)
         _status(progress, "Configuring VAE tiling and inference memory settings")
@@ -512,7 +574,8 @@ def add_arguments(commands):
         if mode == "repaint":
             p.add_argument("--mask", type=Path, required=True, help="White = repaint; black = preserve.")
         p.add_argument("-o", "--output", type=Path, required=True)
-        p.add_argument("-m", "--model", choices=MODELS, default="sd15")
+        p.add_argument("-m", "--model", choices=MODELS, help="Built-in model family (default sd15; inferred for local checkpoints).")
+        p.add_argument("--checkpoint", help="Relative .safetensors filename in the active cache/checkpoints folder.")
         p.add_argument("--prompt", required=True)
         p.add_argument("--negative-prompt", default="")
         if mode == "generate":
@@ -533,8 +596,15 @@ def add_arguments(commands):
 
 def run_command(args):
     import sys
-    options = DiffusionOptions(mode=args.command, **{key: getattr(args, key) for key in (
-        "model", "prompt", "negative_prompt", "steps", "guidance", "seed", "device", "precision", "offload")},
+    checkpoint = getattr(args, "checkpoint", None)
+    model = args.model
+    if checkpoint is not None:
+        local = resolve_checkpoint(checkpoint, args.cache_dir, mode=args.command)
+        if model is not None and model != local.family:
+            raise UpscaleError("--model does not match the local checkpoint architecture.")
+        model = local.family
+    options = DiffusionOptions(mode=args.command, model=model or "sd15", checkpoint=checkpoint, **{key: getattr(args, key) for key in (
+        "prompt", "negative_prompt", "steps", "guidance", "seed", "device", "precision", "offload")},
         width=getattr(args, "width", None), height=getattr(args, "height", None),
         strength=getattr(args, "strength", 0.65))
     def progress(percent, message):
