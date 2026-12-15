@@ -374,6 +374,54 @@ The latest compatible completed run remains the default automatic dataset
 selection; explicit older run references preserve reproducibility. Compare
 held-out prompts before choosing a continuation over its parent.
 
+## Reusable encoded training data
+
+All current training recipes cache frozen caption embeddings, image/video latents
+and any associated masks or conditioning in `training/<dataset>/encoded-cache/`.
+This disposable, content-addressed cache is independent of `runs/` and remains
+available after a completed adapter is published. New and continued training runs
+reuse it by default, even when optimizer recovery is disabled.
+
+```sh
+rastermoves training run portraits -m sana-0.6b-512 --steps 600
+rastermoves training run portraits -m sana-0.6b-512 --steps 300 --rank 4 --learning-rate 0.00005
+rastermoves training cache-info portraits
+rastermoves training cache-clear portraits
+```
+
+`--encoded-cache reuse` is the default; `refresh` explicitly rebuilds the current
+entry atomically, and `off` skips shared caching entirely. The Training dialog
+has the same selector. Resume and preview reload always use their exact private
+per-run recovery cache, never the shared cache. Clearing shared data does not
+remove recovery checkpoints, previews, images or published adapters.
+
+Keys include the full dataset content/caption/trigger fingerprint, exact model
+identity, model and workflow, resolution, video frame count, seed, initial VAE
+random generator state, actual compute device/dtype and runtime versions, plus
+an explicit encoding recipe version. LoRA rank, learning rate, optimizer steps,
+preview settings and parent run ID are not encoding inputs. Changing any encoding
+input produces a separate entry. A new or recaptioned sample invalidates the
+whole dataset entry; this version does not incrementally reuse individual samples
+or share latents between different model identities. The cache rechecks the
+sources and base before publishing a new entry. Changes in the encoder/preprocessing
+implementation require a recipe/schema version bump.
+
+Encoding uses an isolated deterministic global RNG scope and the explicit VAE
+generator. Its post-encoding generator state is saved with the encoded data and
+restored on a hit, so skipping encoding does not change the training noise stream.
+The files contain only safetensors and JSON metadata, with per-tensor checksums;
+corrupt entries are rebuilt and invalid paths are rejected. The cache is written
+atomically and the dataset lock serializes writers and cache deletion. A failure
+writing disposable cache files need not discard in-memory samples; private
+optimizer recovery retains its original stricter checks. Identical GPU numerical
+results across different kernels/hardware or encoding placements are not promised.
+
+Cached representations are private dataset-derived data. They can consume substantial
+RAM/disk space, especially for video. The cache may duplicate per-run recovery data.
+No network upload, automatic eviction or model download is performed by cache-info
+or cache-clear. A hit skips encoder/VAE compute, not base-model loading or adapter
+initialization. Keep the cache under the owning ignored training dataset directory.
+
 ## Dataset storage
 
 ```

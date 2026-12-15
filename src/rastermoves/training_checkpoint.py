@@ -194,11 +194,17 @@ def scope(run, identity, every, *, resumed=False, warm_start=None):
         _ACTIVE.reset(token)
 
 
-def prepare_data(encode, torch, progress, cancel):
-    """Use the exact original encoded tensors; do not resample a stochastic VAE."""
+def prepare_data(encode, torch, progress, cancel, *, generator=None, device=None, dtype=None, recipe=None):
+    """Recovery takes priority over the disposable shared encoded cache."""
+    from . import training_cache
+
+    def prepare():
+        return training_cache.prepare(encode, torch, progress, cancel, generator=generator,
+                                      device=device, dtype=dtype, recipe=recipe)
+
     active = _ACTIVE.get()
     if active is None or not active.every:
-        return encode()
+        return prepare()
     path = active.run / CACHE
     cancel()
     if active.resumed:
@@ -210,7 +216,7 @@ def prepare_data(encode, torch, progress, cancel):
             raise UpscaleError("Recovery cache checksum changed; start a new training run.")
         data, _ = _read(path, "cache", active.identity, torch)
     else:
-        data = encode()
+        data = prepare()
         cancel()
         if not isinstance(data, list) or not data:
             raise UpscaleError("No encoded training samples to checkpoint.")

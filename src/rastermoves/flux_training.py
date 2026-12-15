@@ -365,7 +365,8 @@ def train_flux_lora(options, items, output, *, trigger, cache_dir, offline, prog
             torch.random.default_generator.manual_seed(options.seed)
             data = training_checkpoint.prepare_data(
                 lambda: _encode_samples(pipe, options, items, torch, device, dtype, generator, progress, cancel, trigger),
-                torch, progress, cancel)
+                torch, progress, cancel, generator=generator, device=device, dtype=dtype,
+                recipe="flux-packed-image-v1")
             transformer = pipe.transformer
             # Release the auxiliary modules before allocating the training base.
             del pipe

@@ -271,6 +271,11 @@ PNG/short MP4 samples and receipts are saved under each run’s `previews/` and
 labelled thumbnails are published through VibeFlow. The trainer pauses at a
 saved optimizer boundary, releases its GPU memory and restores after preview
 inference; this costs model reload time but never publishes unfinished LoRAs.
+Frozen caption embeddings and image/video latents are reused across new runs
+of the same dataset and exact encoding configuration by default. The shared
+`encoded-cache/` is separate from private recovery data; use `--encoded-cache
+refresh` or `off` on new/continued runs, `rastermoves training cache-info NAME`
+to inspect sizes, and `rastermoves training cache-clear NAME` to reclaim disk.
 See [training workflows](docs/TRAINING.md) for commands, hardware guidance and
 supported model families. Training files are ignored by Git.
 

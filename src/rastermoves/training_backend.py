@@ -203,7 +203,8 @@ def train_sd_lora(options, items, output, *, trigger, cache_dir, offline, progre
             torch.random.default_generator.manual_seed(options.seed)
             data = training_checkpoint.prepare_data(
                 lambda: _encode_samples(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger),
-                torch, progress, cancel)
+                torch, progress, cancel, generator=generator, device=device, dtype=dtype,
+                recipe="sd-image-v1")
             unet = pipe.unet
             unet.requires_grad_(False)
             unet.add_adapter(LoraConfig(r=options.rank, lora_alpha=options.rank,

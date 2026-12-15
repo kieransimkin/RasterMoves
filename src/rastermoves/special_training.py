@@ -416,7 +416,8 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
                      f"{memory['streamed_projections']} frozen projections streamed from host")
             data = training_checkpoint.prepare_data(
                 lambda: encode_samples(pipe, items, options, torch, device, dtype, progress, cancel, trigger),
-                torch, progress, cancel)
+                torch, progress, cancel, generator=generator, device=device, dtype=dtype,
+                recipe="special-image-v1")
             cancel()
             use_residuals = bool(stream_names) or options.model in RESIDUAL_MODELS
             if stream_names:

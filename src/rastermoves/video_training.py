@@ -353,7 +353,8 @@ def train_video_lora(options, items, output, *, trigger, cache_dir, offline, pro
                      f"{memory['streamed_projections']} streamed projections")
             data = training_checkpoint.prepare_data(
                 lambda: _encode_dataset(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger),
-                torch, progress, cancel)
+                torch, progress, cancel, generator=generator, device=device, dtype=dtype,
+                recipe="video-clip-v1")
             # A recovered cache bypasses the encoder staging and cleanup.
             pipe.text_encoder = None
             pipe.vae = None

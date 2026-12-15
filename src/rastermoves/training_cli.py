@@ -51,6 +51,8 @@ def add_arguments(commands):
     train.add_argument("--preview-every", type=int, default=0,
                        help="Generate fixed-seed validation samples every N steps and at completion (0 disables).")
     train.add_argument("--preview-prompt", help="Fixed validation prompt; defaults to the first caption with trigger.")
+    train.add_argument("--encoded-cache", choices=("reuse", "refresh", "off"), default="reuse",
+                       help="Reuse dataset-local encoded samples, rebuild them, or disable shared caching.")
     train.add_argument("--offline", action="store_true")
     runs = sub.add_parser("runs", help="List training runs and recoverable optimizer checkpoints.")
     runs.add_argument("name")
@@ -66,7 +68,13 @@ def add_arguments(commands):
     cont.add_argument("--checkpoint-every", type=int, help="Override the parent recovery interval (0 disables recovery).")
     cont.add_argument("--preview-every", type=int, default=0, help="Validation preview interval for the new stage.")
     cont.add_argument("--preview-prompt", help="Fixed validation prompt for the new stage.")
+    cont.add_argument("--encoded-cache", choices=("reuse", "refresh", "off"), default="reuse",
+                      help="Shared encoded data policy for the new stage.")
     cont.add_argument("--offline", action="store_true")
+    cache_info = sub.add_parser("cache-info", help="List disposable dataset-local encoded caches and sizes.")
+    cache_info.add_argument("name")
+    cache_clear = sub.add_parser("cache-clear", help="Remove shared encoded caches (not recovery or adapter files).")
+    cache_clear.add_argument("name")
 
 
 def _progress(percent, message):
@@ -99,6 +107,15 @@ def run_command(args):
         set_caption(args.name, args.image, args.caption, cache)
     elif command == "trigger":
         set_trigger(args.name, args.phrase, cache)
+    elif command in {"cache-info", "cache-clear"}:
+        from .training import _lock
+        from . import training_cache
+        folder = dataset_dir(args.name, cache)
+        with _lock(folder):
+            if command == "cache-info":
+                print(json.dumps(training_cache.cache_info(folder), indent=2))
+            else:
+                print(f"Removed {training_cache.clear_cache(folder)} shared encoded cache entries.")
     elif command == "runs":
         print(json.dumps(training_runs(args.name, cache), indent=2))
     elif command == "resume":
@@ -108,6 +125,7 @@ def run_command(args):
                                learning_rate=args.learning_rate, checkpoint_every=args.checkpoint_every,
                                preview_every=getattr(args, "preview_every", 0),
                                preview_prompt=getattr(args, "preview_prompt", None),
+                               encoded_cache=getattr(args, "encoded_cache", "reuse"),
                                offline=args.offline, progress=_progress))
     elif command == "run":
         model = args.model
@@ -124,7 +142,8 @@ def run_command(args):
             checkpoint_every=getattr(args, "checkpoint_every", 25))
         print(train_dataset(args.name, options, cache, offline=args.offline, progress=_progress,
                             preview_every=getattr(args, "preview_every", 0),
-                            preview_prompt=getattr(args, "preview_prompt", None)))
+                            preview_prompt=getattr(args, "preview_prompt", None),
+                            encoded_cache=getattr(args, "encoded_cache", "reuse")))
     return 0
 
 

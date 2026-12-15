@@ -48,6 +48,7 @@ class TrainingDialog:
         self.checkpoint_every = tk.StringVar(self.window, "25")
         self.preview_every = tk.StringVar(self.window, "0")
         self.preview_prompt = tk.StringVar(self.window, "")
+        self.encoded_cache = tk.StringVar(self.window, "reuse")
         self.events = queue.Queue()
         self.stop = threading.Event()
         self.worker = None
@@ -302,6 +303,7 @@ class TrainingDialog:
                                     ("Seed", self.seed, None), ("CUDA device", self.device, None),
                                     ("Precision", self.precision, ("auto", "bf16", "fp16", "fp32")),
                                     ("Training weight offload", self.training_offload, ("auto", "none", "linear")),
+                                    ("Shared encoded cache", self.encoded_cache, ("reuse", "refresh", "off")),
                                     ("Recovery interval (0 = off)", self.checkpoint_every, None),
                                     ("Preview interval (0 = off)", self.preview_every, None),
                                     ("Fixed preview prompt (optional)", self.preview_prompt, None)]:
@@ -385,6 +387,7 @@ class TrainingDialog:
     def start(self, resume_run=None, parent_run=None, additional_steps=None, preview_every=0, preview_prompt=None):
         options = self.options() if resume_run is None and parent_run is None else None
         name, offline = self.dataset.get(), self.offline.get()
+        encoded_cache = self.encoded_cache.get()
         if options is not None:
             preview_every = int(self.preview_every.get())
             preview_prompt = self.preview_prompt.get().strip() or None
@@ -408,12 +411,13 @@ class TrainingDialog:
                               cancelled=self.stop.is_set)
                 if parent_run is not None:
                     ref = continue_dataset(name, parent_run, self.cache, steps=additional_steps,
-                                           preview_every=preview_every, preview_prompt=preview_prompt, **kwargs)
+                                           preview_every=preview_every, preview_prompt=preview_prompt,
+                                           encoded_cache=encoded_cache, **kwargs)
                 elif resume_run is not None:
                     ref = resume_dataset(name, resume_run, self.cache, **kwargs)
                 else:
                     ref = train_dataset(name, options, self.cache, preview_every=preview_every,
-                                        preview_prompt=preview_prompt, **kwargs)
+                                        preview_prompt=preview_prompt, encoded_cache=encoded_cache, **kwargs)
                 self.events.put(("success", ref))
             except DownloadCancelled as exc:
                 self.events.put(("cancelled", str(exc)))
