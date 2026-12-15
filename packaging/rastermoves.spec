@@ -44,6 +44,10 @@ hidden += ["diffusers.pipelines.z_image.pipeline_z_image", "diffusers.pipelines.
            "diffusers.models.transformers.sana_transformer", "diffusers.models.autoencoders.autoencoder_dc",
            "diffusers.schedulers.scheduling_scm", "transformers.models.gemma2.modeling_gemma2",
            "transformers.models.gemma.tokenization_gemma_fast"]
+hidden += ["diffusers.pipelines.pixart_alpha.pipeline_pixart_alpha",
+           "diffusers.pipelines.pixart_alpha.pipeline_pixart_sigma",
+           "diffusers.models.transformers.pixart_transformer_2d",
+           "diffusers.schedulers.scheduling_dpmsolver_multistep", "diffusers.schedulers.scheduling_ddpm"]
 hidden += ["diffusers.loaders.lora_pipeline", "diffusers.loaders.lora_base", "diffusers.loaders.peft",
            "diffusers.pipelines.controlnet.pipeline_controlnet_img2img",
            "diffusers.pipelines.controlnet.pipeline_controlnet_sd_xl_img2img",

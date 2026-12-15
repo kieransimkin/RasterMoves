@@ -272,7 +272,7 @@ def target_identity(model, checkpoint, mode, cache_dir=None, *, full=False, canc
     route = training_route(model, mode)
     if model in SPECIAL_TRAINABLE:
         if checkpoint:
-            raise UpscaleError("SANA/Z-Image training requires the pinned catalogued base.")
+            raise UpscaleError("SANA/Z-Image/PixArt training requires the pinned catalogued base.")
         from .special_training import special_identity
         return special_identity(model, cache_dir, offline=offline or not full, cancel=cancel)
     if model in VIDEO_MODELS:
@@ -396,7 +396,7 @@ class TrainingOptions:
             raise UpscaleError("No supported LoRA training recipe for this model/workflow.")
         if self.model in SPECIAL_TRAINABLE:
             if self.checkpoint or self.precision not in {"auto", "bf16"}:
-                raise UpscaleError("SANA/Z-Image training requires the pinned base and BF16-capable CUDA.")
+                raise UpscaleError("SANA/Z-Image/PixArt training requires the pinned base and BF16-capable CUDA.")
         if self.model in VIDEO_MODELS:
             spec = VIDEO_MODELS[self.model]
             if self.checkpoint or self.precision not in {"auto", "bf16"}:

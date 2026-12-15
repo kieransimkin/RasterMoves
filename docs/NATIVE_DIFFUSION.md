@@ -2,7 +2,7 @@
 
 RasterMoves prefers an installed compatible native engine in **Auto** mode. It
 continues to use Diffusers for SD and dataset-trained FLUX LoRAs, existing dedicated SD inpainting, Klein KV,
-and the explicit SANA/Z-Image Diffusers variants. If a native run fails, it reports
+and the explicit SANA/Z-Image/PixArt Diffusers variants. If a native run fails, it reports
 that failure instead of silently starting an alternative multi-GB download.
 Only image-output recipes are exposed. Language/vision encoders are components,
 not additional model-picker entries. Existing upscaling and refinement routes are unchanged.
@@ -67,7 +67,8 @@ required. GPU budget estimates assume sufficient system RAM and disk space;
 SANA/Z-Image checkpoints and 20B models may need more. Native SD1.5 does not
 include the Diffusers safety checker; choose Diffusers for that existing pipeline.
 Native LoRA support is not yet integrated; SD and dataset-trained FLUX LoRA workflows stay on
-Diffusers. Native Qwen 2.1 generation preserves alpha if the engine returns RGBA;
+Diffusers. PixArt Alpha/Sigma dataset training uses separate explicit Diffusers
+recipes; the native PixArt Sigma recipe remains unchanged. Native Qwen 2.1 generation preserves alpha if the engine returns RGBA;
 editing preserves the input alpha, consistent with the current wizard.
 
 ## Model catalogue

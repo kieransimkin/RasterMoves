@@ -167,6 +167,8 @@ class DiffusionOptions:
             raise UpscaleError(f"This distilled FLUX model uses fixed guidance {flux_spec(self.model).guidance:g}.")
         if type(self.steps) is not int or not 1 <= self.steps <= 1000:
             raise UpscaleError("Steps must be an integer from 1 to 1000.")
+        if self.model == "pixart-alpha-512-diffusers" and self.steps < 2:
+            raise UpscaleError("PixArt Alpha with DPM-Solver requires at least two inference steps.")
         if self.model == "sd-turbo" and self.steps > 4:
             raise UpscaleError("SD-Turbo supports one to four sampling steps.")
         if type(self.seed) is not int or not 0 <= self.seed < 2**63:
@@ -729,6 +731,14 @@ def _render_prepared(options, color, alpha, binary, size, padded, *, cache_dir=N
             if binary is not None:
                 kwargs.update(mask_image=_pad(binary, padded), width=padded[0], height=padded[1])
         if options.model in SPECIAL:
+            if options.model.startswith("pixart-"):
+                # PixArt 0.38 uses the legacy callback (step, timestep, latents),
+                # not callback_on_step_end. Keep cancellation/progress and exact size.
+                kwargs.pop("callback_on_step_end")
+                def pixart_callback(index, timestep, latents):
+                    callback(pipe, index, timestep, {})
+                kwargs.update(callback=pixart_callback, callback_steps=1,
+                              use_resolution_binning=False, clean_caption=False)
             if options.model.startswith("sana-"):
                 kwargs["use_resolution_binning"] = False
             if options.model.startswith("sana-sprint-"):

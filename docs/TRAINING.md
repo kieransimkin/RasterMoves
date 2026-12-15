@@ -16,7 +16,9 @@ Choose Generate in Training; these reuse the exact same dataset folders. See
 SANA 600M (512px), SANA 1.5 1.6B/4.8B and Z-Image Base (Diffusers) also have
 captioned attention LoRA training. Z-Image reuses its concept/style adapter in
 Generate, Edit and Repaint; this is not paired-edit or mask-specific training.
-SANA supports Generate. Distilled SANA Sprint and Z-Image Turbo, FLUX.3, FLUX Fill,
+SANA supports Generate. PixArt Alpha 512 and Sigma 1024 now also support Generate
+with captioned LoRAs on the explicit Diffusers recipes. Distilled SANA Sprint and
+Z-Image Turbo, FLUX.3, FLUX Fill,
 native-only recipes and restoration models still need appropriate trainers or
 compatible adapter routes.
 Full-weight fine-tuning and other methods are not implemented in this milestone.
@@ -55,6 +57,36 @@ variants); model files remain in `models/`. All training outputs remain in
 [SANA example](https://github.com/huggingface/diffusers/blob/v0.38.0/examples/dreambooth/train_dreambooth_lora_sana.py)
 and [Z-Image example](https://github.com/huggingface/diffusers/blob/v0.38.0/examples/dreambooth/train_dreambooth_lora_z_image.py).
 Full pretrained CUDA training and inference quality require target hardware validation.
+
+## PixArt training
+
+Two compact PixArt text-to-image denoisers are available: Alpha 512 and Sigma 1024.
+They are distinct from the native `pixart-sigma` recipe. Use the same dataset:
+
+```sh
+rastermoves training run portraits -m pixart-alpha-512-diffusers --steps 10 --rank 8 --resolution 512
+rastermoves generate -m pixart-alpha-512-diffusers --dataset portraits 0.8 --prompt "myportrait in a garden" -o pixart.png
+rastermoves training run portraits -m pixart-sigma-diffusers --steps 600 --rank 8 --resolution 512
+rastermoves generate -m pixart-sigma-diffusers --dataset portraits 0.8 --prompt "myportrait in a garden" -o sigma.png
+```
+
+The official [Alpha](https://huggingface.co/PixArt-alpha/PixArt-XL-2-512x512) and
+[Sigma](https://huggingface.co/PixArt-alpha/PixArt-Sigma-XL-2-1024-MS) snapshots use
+DPM-Solver epsilon prediction with four-channel latents and eight output channels.
+Training reconstructs the DDPM noise schedule from the pinned scheduler; only
+its epsilon half is optimized. Variance channels are not trained to predict noise.
+Frozen T5 captions and VAE latents are cached on host, and rank=alpha attention
+residuals are trained with AdamW, BF16 compute and gradient checkpointing.
+The same weighted residual implementation used for video models loads adapters
+before inference offload. No full base weight changes or PEFT pipeline loader
+are required for PixArt. The exact model revision and adapter checksum must match.
+
+The T5 encoder dominates download and host memory. Default snapshots omit duplicate
+precision variants; inference defaults to sequential CPU offload on CUDA because
+BF16 T5-XXL is too large for 8 GB. Expect CPU caption preparation and offloading to
+be slow. Start with 512px/rank 8 and a ten-step smoke test; smaller 256px training
+is an option. 1024px activation memory, actual speed and quality remain unqualified
+on 8 GB. Existing image/video datasets and previously trained weights are unchanged.
 
 ## Dataset storage
 

@@ -1,4 +1,4 @@
-"""Explicit image-only Diffusers recipes for Z-Image and SANA.
+"""Explicit image-only Diffusers recipes for Z-Image, SANA and PixArt.
 
 Resolve and persist an immutable snapshot manifest before downloading. The
 allowlist contains only data files and only known pipeline components.
@@ -41,6 +41,14 @@ class Special:
 
 
 SPECIAL = {
+    "pixart-alpha-512-diffusers": Special("PixArt-alpha/PixArt-XL-2-512x512", "PixArt Alpha · 512px",
+        ("generate",), "Compact 600M denoiser; captioned appearance LoRAs and low-resolution iteration.",
+        "Large T5 text encoder, sequential CPU offload is slower.", "8 GB candidate; training VRAM unqualified.",
+        20, 4.5, 16, resolution=512, default_weights_only=True),
+    "pixart-sigma-diffusers": Special("PixArt-alpha/PixArt-Sigma-XL-2-1024-MS", "PixArt Sigma · 1024px",
+        ("generate",), "Compact denoiser with higher-resolution composition and captioned LoRAs.",
+        "Large T5 encoder; 1024px training activations can exceed 8 GB.", "Start training at 512px; VRAM unqualified.",
+        20, 4.5, 16, default_weights_only=True),
     "sana-0.6b-512": Special("Efficient-Large-Model/Sana_600M_512px_diffusers", "SANA 600M · 512px",
         ("generate",), "Compact non-distilled generator; small attention LoRAs and quick iteration.",
         "Lower native resolution; less capable on complex scenes and text.",
@@ -69,6 +77,8 @@ for size in ("1.6", "4.8"):
 
 
 def pipeline_name(model, mode):
+    if model.startswith("pixart-"):
+        return "PixArtAlphaPipeline" if model == "pixart-alpha-512-diffusers" else "PixArtSigmaPipeline"
     if model.startswith("z-image-"):
         return {"generate": "ZImagePipeline", "edit": "ZImageImg2ImgPipeline", "repaint": "ZImageInpaintPipeline"}[mode]
     return "SanaSprintPipeline" if model.startswith("sana-sprint-") else "SanaPipeline"
@@ -129,6 +139,20 @@ def _validate_manifest(spec, record):
 
 def validate_index(model, root):
     index = json.loads((root / "model_index.json").read_text(encoding="utf-8"))
+    if model.startswith("pixart-"):
+        expected = {"scheduler": ["diffusers", "DPMSolverMultistepScheduler"],
+                    "text_encoder": ["transformers", "T5EncoderModel"],
+                    "tokenizer": ["transformers", "T5Tokenizer"],
+                    "vae": ["diffusers", "AutoencoderKL"],
+                    "transformer": ["diffusers", "Transformer2DModel"]}
+        # Official older checkpoints identify the original class by its legacy name.
+        if index.get("transformer") == ["diffusers", "PixArtTransformer2DModel"]:
+            expected["transformer"] = index["transformer"]
+        if (index.get("_class_name") != pipeline_name(model, "generate")
+                or any(index.get(k) != v for k, v in expected.items())
+                or any(k not in expected and not k.startswith("_") for k in index)):
+            raise UpscaleError("Unexpected PixArt pipeline or components in model_index.json.")
+        return
     z = model.startswith("z-image-")
     sprint = model.startswith("sana-sprint-")
     expected = {"scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler" if z else "SCMScheduler" if sprint else "DPMSolverMultistepScheduler"],
@@ -182,6 +206,24 @@ def acquire_data_snapshot(spec, cache_dir, offline, *, validate, status, byte_pr
     return root, {"repo_id": spec.repo, "revision": receipt["revision"], "files": inventory}
 
 
+def load_snapshot_pipeline(model, mode, root, dtype, diffusers):
+    cls = getattr(diffusers, pipeline_name(model, mode))
+    kwargs = dict(torch_dtype=dtype, local_files_only=True, use_safetensors=True, low_cpu_mem_usage=True)
+    if model.startswith("pixart-"):
+        # The publisher index uses legacy Transformer2DModel. Instantiate the
+        # known PixArt class explicitly, with the expected conditioning contract.
+        cfg = json.loads((root / "transformer/config.json").read_text(encoding="utf-8"))
+        sample_size = 64 if model == "pixart-alpha-512-diffusers" else 128
+        if (cfg.get("_class_name") not in {"Transformer2DModel", "PixArtTransformer2DModel"}
+                or cfg.get("sample_size") != sample_size or cfg.get("in_channels") != 4
+                or cfg.get("out_channels") != 8 or cfg.get("patch_size") != 2
+                or cfg.get("use_additional_conditions", False) is not False):
+            raise UpscaleError("Unexpected PixArt latent, prediction or conditioning configuration.")
+        kwargs["transformer"] = diffusers.PixArtTransformer2DModel.from_pretrained(
+            str(root / "transformer"), **kwargs)
+    return cls.from_pretrained(str(root), **kwargs)
+
+
 def load_special(options, *, cache_dir, offline, strict_checksums, progress, cancelled):
     from .diffusion import _status, _byte_progress, _hub_progress_class, _cancel
     from .refinement.diffusers_backend import select_device
@@ -190,7 +232,6 @@ def load_special(options, *, cache_dir, offline, strict_checksums, progress, can
     prepare_loras(options, cache_dir, strict_checksums=strict_checksums)
     import torch
     import diffusers
-    cls = getattr(diffusers, pipeline_name(options.model, options.mode))
     status = lambda s: _status(progress, s)
     cancel = lambda: _cancel(cancelled)
     device, _ = select_device(torch, options.device, "fp32")
@@ -201,14 +242,17 @@ def load_special(options, *, cache_dir, offline, strict_checksums, progress, can
                 raise UpscaleError("BF16-capable CUDA required; select FP32 with sufficient RAM.")
     if precision not in ("bf16", "fp32"):
         raise UpscaleError("Use BF16 or FP32 for this image model.")
-    offload = options.offload if options.offload != "auto" else "model" if device.startswith("cuda") else "none"
+    # T5-XXL alone exceeds an 8GB card in BF16. Do not move the whole encoder
+    # into VRAM by default; sequential offload is slower but much less demanding.
+    automatic = ("sequential" if options.model.startswith("pixart-") else "model") if device.startswith("cuda") else "none"
+    offload = options.offload if options.offload != "auto" else automatic
     if offload not in ("none", "model", "sequential") or (offload != "none" and not device.startswith("cuda")):
         raise UpscaleError("This image model supports CUDA model/sequential offload or no offload.")
     root, inventory = acquire_snapshot(options.model, cache_dir, offline, status=status,
         byte_progress=lambda label, **kw: _byte_progress(progress, label, **kw), tqdm_class=_hub_progress_class, cancel=cancel)
     status(f"Loading {SPECIAL[options.model].label} · {precision}")
-    pipe = cls.from_pretrained(str(root), torch_dtype=getattr(torch, "bfloat16" if precision == "bf16" else "float32"),
-                               local_files_only=True, use_safetensors=True, low_cpu_mem_usage=True)
+    pipe = load_snapshot_pipeline(options.model, options.mode, root,
+                                  torch.bfloat16 if precision == "bf16" else torch.float32, diffusers)
     if options.loras:
         inventory["loras"] = load_special_adapters(pipe, options.model, options.loras, cache_dir,
             progress=progress, cancel=cancel, torch=torch, dtype=pipe.transformer.dtype)

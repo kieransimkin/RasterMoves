@@ -229,6 +229,10 @@ training requires more VRAM than inference. SANA 600M (512px), SANA 1.5 1.6B/4.8
 and Z-Image Base also support captioned concept/style LoRAs using their official
 Diffusers checkpoints. The new 600M model is the smallest SANA training option;
 4.8B and Z-Image Base require more VRAM for training than an 8 GB card normally provides.
+PixArt Alpha 512 and PixArt Sigma 1024 also offer captioned dataset LoRAs on
+separate Diffusers recipes with compact denoisers and CPU caption encoding.
+Start with Alpha at 512px/rank 8; actual training VRAM remains unqualified.
+The native `pixart-sigma` recipe is unchanged and cannot load these adapters.
 Select a dataset on the inference LoRA page
 (or `--dataset NAME WEIGHT`): a missing or stale adapter opens the training flow;
 completed weights are reused from their dataset, never copied into `models/lora/`.
