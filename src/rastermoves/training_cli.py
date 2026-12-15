@@ -8,7 +8,7 @@ import sys
 from .errors import UpscaleError
 from .lora import LoraSelection
 from .training import (TRAINABLE, TrainingOptions, create_dataset, dataset_dir, datasets, import_images,
-                       ready_adapter, samples, set_caption, set_trigger, train_dataset, IMAGE_SUFFIXES)
+                       ready_adapter, samples, set_caption, set_trigger, train_dataset, IMAGE_SUFFIXES, VIDEO_SUFFIXES)
 
 
 def add_arguments(commands):
@@ -18,7 +18,7 @@ def add_arguments(commands):
     create = sub.add_parser("create", help="Create training/NAME.")
     create.add_argument("name")
     create.add_argument("--trigger", default="", help="Optional activation phrase, prefixed to each caption during training.")
-    imp = sub.add_parser("import", help="Copy still images and adjacent UTF-8 .txt captions into a dataset.")
+    imp = sub.add_parser("import", help="Copy images, video clips and adjacent UTF-8 .txt captions into a dataset.")
     imp.add_argument("name")
     imp.add_argument("paths", type=Path, nargs="+")
     show = sub.add_parser("show", help="List imported image filenames and captions.")
@@ -30,7 +30,7 @@ def add_arguments(commands):
     trigger = sub.add_parser("trigger", help="Set the dataset activation phrase (invalidates old automatic selections).")
     trigger.add_argument("name")
     trigger.add_argument("phrase")
-    train = sub.add_parser("run", help="Train a model-specific SD or FLUX LoRA; retain output inside the dataset.")
+    train = sub.add_parser("run", help="Train an SD, FLUX or video LoRA; retain output inside the dataset.")
     train.add_argument("name")
     train.add_argument("-m", "--model", choices=TRAINABLE)
     train.add_argument("--checkpoint", help="Relative local SD checkpoint in models/checkpoints.")
@@ -38,6 +38,7 @@ def add_arguments(commands):
     train.add_argument("--steps", type=int, default=600)
     train.add_argument("--rank", type=int, default=8)
     train.add_argument("--resolution", type=int)
+    train.add_argument("--video-frames", type=int, help="Frames sampled from real clips (default 9); still images use one frame.")
     train.add_argument("--learning-rate", type=float, default=1e-4)
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--device", default="cuda")
@@ -53,22 +54,24 @@ def _progress(percent, message):
 def run_command(args):
     command, cache = args.training_command, args.cache_dir
     if command == "list":
-        print(json.dumps([{"dataset": name, "images": len(items), "captioned": sum(bool(s.caption) for s in items)}
-                          for name in datasets(cache) for items in [samples(dataset_dir(name, cache))]], indent=2))
+        print(json.dumps([{"dataset": name, "images": sum(s.path.suffix.lower() in IMAGE_SUFFIXES for s in items),
+                           "videos": sum(s.path.suffix.lower() in VIDEO_SUFFIXES for s in items),
+                           "captioned": sum(bool(s.caption) for s in items)}
+                          for name in datasets(cache) for items in [samples(dataset_dir(name, cache), include_video=True)]], indent=2))
     elif command == "create":
         print(create_dataset(args.name, cache, trigger=args.trigger))
     elif command == "import":
         files = []
         for path in args.paths:
             if path.is_dir():
-                files.extend(p for p in sorted(path.iterdir()) if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
+                files.extend(p for p in sorted(path.iterdir()) if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES | VIDEO_SUFFIXES)
             else:
                 files.append(path)
         if not files:
-            raise UpscaleError("No training images found.")
+            raise UpscaleError("No training images or video clips found.")
         print(json.dumps(import_images(args.name, files, cache), indent=2))
     elif command == "show":
-        print(json.dumps([{"image": s.path.name, "caption": s.caption} for s in samples(dataset_dir(args.name, cache))], indent=2))
+        print(json.dumps([{"image": s.path.name, "caption": s.caption} for s in samples(dataset_dir(args.name, cache), include_video=True)], indent=2))
     elif command == "caption":
         set_caption(args.name, args.image, args.caption, cache)
     elif command == "trigger":
@@ -82,7 +85,8 @@ def run_command(args):
                 raise UpscaleError("--model does not match the selected checkpoint.")
             model = family
         options = TrainingOptions(model=model or "sd15", **{key: getattr(args, key) for key in
-            ("checkpoint", "mode", "steps", "rank", "resolution", "learning_rate", "seed", "device", "precision")})
+            ("checkpoint", "mode", "steps", "rank", "resolution", "learning_rate", "seed", "device", "precision")},
+            video_frames=getattr(args, "video_frames", None))
         print(train_dataset(args.name, options, cache, offline=args.offline, progress=_progress))
     return 0
 

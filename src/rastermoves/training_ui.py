@@ -12,7 +12,8 @@ from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import DownloadCancelled, UpscaleError
 from .training import (TRAINABLE, TrainingOptions, create_dataset, dataset_dir, datasets,
                        import_images, require_captioned, samples, set_caption, set_trigger,
-                       train_dataset, training_supported, training_resolution, _read_json)
+                       train_dataset, training_supported, training_resolution, VIDEO_SUFFIXES, _read_json)
+from .video_generation import VIDEO_MODELS
 
 
 class TrainingDialog:
@@ -37,6 +38,7 @@ class TrainingDialog:
         self.steps = tk.StringVar(self.window, "600")
         self.rank = tk.StringVar(self.window, "8")
         self.resolution = tk.StringVar(self.window, "512")
+        self.video_frames = tk.StringVar(self.window, "9")
         self.rate = tk.StringVar(self.window, "0.0001")
         self.seed = tk.StringVar(self.window, "42")
         self.device = tk.StringVar(self.window, "cuda")
@@ -95,7 +97,7 @@ class TrainingDialog:
         self.replace_body("1 / 2 — Dataset and captions", "dataset")
         self.back_button.configure(state="disabled")
         self.next_button.configure(text="Training settings →", state="normal")
-        ttk.Label(self.body, text="Every image needs a meaningful caption. Describe its subject, style, viewpoint and details; don't use a filename as a caption.", wraplength=740).pack(anchor="w", pady=(0, 8))
+        ttk.Label(self.body, text="Every image or clip needs a meaningful caption. Describe the subject, style, viewpoint and (for clips) motion.", wraplength=740).pack(anchor="w", pady=(0, 8))
         bar = ttk.Frame(self.body)
         bar.pack(fill="x", pady=4)
         self.dataset_picker = ttk.Combobox(bar, textvariable=self.dataset, state="disabled" if self.locked_dataset else "readonly")
@@ -108,7 +110,7 @@ class TrainingDialog:
         ttk.Label(row, text="Trigger phrase (optional)").pack(side="left")
         ttk.Entry(row, textvariable=self.trigger).pack(side="left", fill="x", expand=True, padx=6)
         ttk.Button(row, text="Save trigger", command=lambda: self.guarded(self.save_trigger)).pack(side="right")
-        ttk.Button(self.body, text="Import images and adjacent captions…", command=lambda: self.guarded(self.import_files)).pack(anchor="w", pady=5)
+        ttk.Button(self.body, text="Import images / clips and adjacent captions…", command=lambda: self.guarded(self.import_files)).pack(anchor="w", pady=5)
         panes = ttk.Panedwindow(self.body, orient="horizontal")
         panes.pack(fill="both", expand=True, pady=4)
         left, right = ttk.Frame(panes), ttk.Frame(panes)
@@ -162,7 +164,7 @@ class TrainingDialog:
         self.reload_images()
 
     def reload_images(self, select=None):
-        self.items = samples(dataset_dir(self.active_dataset, self.cache)) if self.active_dataset else []
+        self.items = samples(dataset_dir(self.active_dataset, self.cache), include_video=True) if self.active_dataset else []
         self.image_list.delete(0, tk.END)
         self.caption.delete("1.0", tk.END)
         self.current = None
@@ -172,7 +174,7 @@ class TrainingDialog:
             self.image_list.insert(tk.END, ("✓ " if sample.caption else "! ") + sample.path.name)
             if sample.path.name == select:
                 self.image_list.selection_set(i)
-        self.status.set(f"{sum(bool(s.caption) for s in self.items)} / {len(self.items)} images captioned · {self.active_dataset or 'Create a dataset'}")
+        self.status.set(f"{sum(bool(s.caption) for s in self.items)} / {len(self.items)} media captioned · {self.active_dataset or 'Create a dataset'}")
         if select is not None:
             self.select_image()
 
@@ -180,7 +182,7 @@ class TrainingDialog:
         if not self.active_dataset:
             raise UpscaleError("Create or select a dataset first.")
         self.save_current()
-        paths = filedialog.askopenfilenames(parent=self.window, filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff")])
+        paths = filedialog.askopenfilenames(parent=self.window, filetypes=[("Images and clips", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff *.mp4 *.mkv *.mov *.avi *.m4v *.webm")])
         if paths:
             names = import_images(self.active_dataset, paths, self.cache)
             self.reload_images(names[0])
@@ -207,7 +209,7 @@ class TrainingDialog:
             return
         self.save_caption(refresh=False)
         # Refresh completion markers without losing the requested selection.
-        self.items = samples(dataset_dir(self.active_dataset, self.cache))
+        self.items = samples(dataset_dir(self.active_dataset, self.cache), include_video=True)
         for i, item in enumerate(self.items):
             self.image_list.delete(i)
             self.image_list.insert(i, ("✓ " if item.caption else "! ") + item.path.name)
@@ -216,18 +218,22 @@ class TrainingDialog:
         self.current = self.items[index]
         self.caption.delete("1.0", tk.END)
         self.caption.insert("1.0", self.current.caption)
-        with Image.open(self.current.path) as image:
-            thumbnail = ImageOps.contain(ImageOps.exif_transpose(image).convert("RGB"), (390, 260))
-            self.photo = ImageTk.PhotoImage(thumbnail, master=self.window)
+        if self.current.path.suffix.lower() in VIDEO_SUFFIXES:
+            from .video import poster
+            thumbnail = ImageOps.contain(poster(self.current.path).convert("RGB"), (390, 260))
+        else:
+            with Image.open(self.current.path) as image:
+                thumbnail = ImageOps.contain(ImageOps.exif_transpose(image).convert("RGB"), (390, 260))
+        self.photo = ImageTk.PhotoImage(thumbnail, master=self.window)
         self.preview.configure(image=self.photo, text="")
-        self.status.set(f"{sum(bool(s.caption) for s in self.items)} / {len(self.items)} images captioned")
+        self.status.set(f"{sum(bool(s.caption) for s in self.items)} / {len(self.items)} media captioned")
 
     def show_settings(self):
         self.replace_body("2 / 2 — Model and training settings", "settings")
         self.back_button.configure(state="normal")
         self.next_button.configure(text="Train!", state="normal")
         ttk.Label(self.body, text=f"Dataset: {self.dataset.get()} · outputs remain inside its runs/ folder", wraplength=740).pack(anchor="w", pady=4)
-        ttk.Label(self.body, text="Train SD UNet or FLUX transformer attention LoRAs. CUDA required. For FLUX, start with Klein Base 4B, 512px or lower, rank 8; the full frozen GGUF base must fit in VRAM for backpropagation. FLUX learns subjects/styles from captions, not paired edits or masks. Distilled models may lose few-step quality.", wraplength=740).pack(anchor="w", pady=(0, 8))
+        ttk.Label(self.body, text="Train SD, FLUX or video attention LoRAs on CUDA. For video, choose Generate, start at 256px / 9 clip frames / rank 8. Stills learn appearance; real clips provide motion. AnimateDiff adapts spatial attention only; distilled models may lose few-step quality. Full frozen denoisers must fit in VRAM.", wraplength=740).pack(anchor="w", pady=(0, 8))
         fields = ttk.Frame(self.body)
         fields.pack(fill="x")
         fields.columnconfigure(1, weight=1)
@@ -237,13 +243,16 @@ class TrainingDialog:
         self.model_picker.bind("<<ComboboxSelected>>", lambda _e: self.guarded(self.model_defaults))
         rows = [("Workflow", self.mode_picker), ("Base model", self.model_picker)]
         for label, var, choices in [("Optimizer steps", self.steps, None), ("LoRA rank", self.rank, None),
-                                    ("Square training resolution", self.resolution, None), ("Learning rate", self.rate, None),
+                                    ("Square training resolution", self.resolution, None), ("Video clip frames", self.video_frames, None),
+                                    ("Learning rate", self.rate, None),
                                     ("Seed", self.seed, None), ("CUDA device", self.device, None),
                                     ("Precision", self.precision, ("auto", "bf16", "fp16", "fp32"))]:
             widget = (ttk.Entry(fields, textvariable=var) if choices is None else
                       ttk.Combobox(fields, textvariable=var, values=choices, state="readonly"))
             if label == "Precision":
                 self.precision_picker = widget
+            elif label == "Video clip frames":
+                self.video_frames_entry = widget
             rows.append((label, widget))
         for i, (label, widget) in enumerate(rows):
             ttk.Label(fields, text=label).grid(row=i, column=0, sticky="w", padx=(0, 8), pady=4)
@@ -263,7 +272,9 @@ class TrainingDialog:
 
     def update_precision_choices(self):
         from .flux import FLUX_MODELS
-        choices = ("auto", "bf16", "fp32") if self.model.get() in FLUX_MODELS else ("auto", "bf16", "fp16", "fp32")
+        is_video = self.model.get() in VIDEO_MODELS
+        choices = ("auto", "bf16") if is_video else ("auto", "bf16", "fp32") if self.model.get() in FLUX_MODELS else ("auto", "bf16", "fp16", "fp32")
+        self.video_frames_entry.configure(state="normal" if is_video else "disabled")
         self.precision_picker.configure(values=choices)
         if self.precision.get() not in choices:
             self.precision.set("auto")
@@ -282,7 +293,8 @@ class TrainingDialog:
             family = resolve_checkpoint(checkpoint, self.cache, mode=mode).family
         return TrainingOptions(model=family, checkpoint=checkpoint, mode=mode, steps=int(self.steps.get()), rank=int(self.rank.get()),
                                resolution=int(self.resolution.get()), learning_rate=float(self.rate.get()), seed=int(self.seed.get()),
-                               device=self.device.get(), precision=self.precision.get()).validate()
+                               device=self.device.get(), precision=self.precision.get(),
+                               video_frames=int(self.video_frames.get()) if family in VIDEO_MODELS else None).validate()
 
     def next(self):
         if self.busy:
@@ -290,7 +302,8 @@ class TrainingDialog:
         if self.page == "dataset":
             def advance():
                 self.save_current()
-                require_captioned(dataset_dir(self.dataset.get(), self.cache))
+                if not samples(dataset_dir(self.dataset.get(), self.cache), include_video=True):
+                    raise UpscaleError("Import at least one training image or clip first.")
                 self.show_settings()
             self.guarded(advance)
         elif self.page == "settings":
@@ -305,7 +318,7 @@ class TrainingDialog:
     def start(self):
         options = self.options()
         name, offline = self.dataset.get(), self.offline.get()
-        require_captioned(dataset_dir(name, self.cache))
+        require_captioned(dataset_dir(name, self.cache), include_video=options.model in VIDEO_MODELS)
         self.replace_body("Training — learned weights will stay in the dataset", "running")
         self.busy = True
         self.stop.clear()

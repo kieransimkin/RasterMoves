@@ -87,3 +87,80 @@ Offline tests cover settings, pipeline argument construction, verified component
 allowlisting, encoded frames, cancellation and output guards using synthetic
 inputs; real pretrained CUDA inference requires explicit validation on target
 hardware. No model downloads or video inference run automatically in tests.
+
+## Train from an existing dataset
+
+Use the same **Training** chooser, dataset name, trigger phrase and captions as
+for SD/FLUX. Choose Generate and one of the video model IDs. No dataset migration
+or re-import is required. Each model receives independent run records and learned
+weights under `training/<dataset>/runs/<run-id>/adapter.safetensors`. Existing
+image-model adapters cannot be substituted for video-model adapters.
+
+```sh
+# Reuse a captioned image dataset already named portraits.
+rastermoves training run portraits -m wan21-1.3b --steps 10 --rank 8 --resolution 256
+rastermoves training run portraits -m ltx-2b-095 --steps 10 --rank 8 --resolution 256
+rastermoves training run portraits -m animatediff-lightning-4step --steps 10 --rank 4 --resolution 256 --learning-rate 0.00001
+rastermoves generate-video -m wan21-1.3b --dataset portraits 0.8 --prompt "myportrait walking through a park" -o walking.mp4
+rastermoves generate-video -m ltx-2b-095 --image portrait.png --dataset portraits 0.7 --prompt "myportrait turns towards the camera" -o turn.mp4
+```
+
+The ten-step run is a smoke test, not a quality training recipe. Increase steps
+only after validating memory and output on the target hardware. Start with rank
+4–8 and 256px. BF16-capable CUDA is required for all video training, including
+Lightning. The text encoder is frozen, caption embeddings and VAE latents are
+cached in host RAM, and only FP32 attention LoRA matrices are optimized. The
+frozen BF16 denoiser is resident on the GPU during backpropagation, with gradient
+checkpointing. The inference offload modes are not used for denoiser training.
+Wan and LTX use rectified flow matching; Lightning uses the SD noise prediction
+objective with spatial attention projections only (the motion modules remain
+frozen). Lightning is not re-distilled, so even a learned appearance adapter may
+reduce four-step quality; use a low learning rate and modest inference weight.
+LTX adapters are trained in the text-conditioned route and can be reused with
+first-image conditioning, not trained as paired instruction edits.
+
+### Optional real motion clips
+
+Still images are encoded as single frames, learning subjects and styles without
+inventing motion. For temporal learning with Wan/LTX, import short MP4, MKV, MOV,
+AVI, M4V or WebM clips with adjacent UTF-8 captions (e.g. `walk.mp4.txt`). They
+are copied unchanged into the same dataset `images/` directory and caption
+editor; the preview shows the first frame. Image trainers ignore clips, including
+in their fingerprints. Video trainers include both images and clips; captions
+are required for all selected media. A video-only collection can train a video
+model but cannot train an image model.
+
+```sh
+rastermoves training import portraits ./walk.mp4 ./turn.mp4
+rastermoves training show portraits
+rastermoves training run portraits -m wan21-1.3b --video-frames 9 --rank 8 --resolution 256 --steps 600
+```
+
+The trainer samples the beginning of each real clip at the recipe FPS (Wan 16,
+LTX 24, Lightning 8), without generating artificial frames. Clips must contain
+sufficient increasing-timestamp progressive frames after that sampling. Set
+`--video-frames` to 9–33 with `4n+1` for Wan or `8n+1` for LTX; Lightning permits
+9–16 frames. Start at 9; higher lengths and resolution increase VRAM. Audio is
+ignored. This first implementation uses one fixed crop and clip segment per item
+and captions truncated to 128 tokens on the video transformers. It does not
+train audio, paired edits, camera control or a separate temporal Lightning adapter.
+
+### Reuse and selection
+
+`generate-video --dataset NAME WEIGHT` is repeatable; selected adapters have
+independent weights. Use `--train-missing` to explicitly authorize training with
+default settings if a current matching adapter is absent, or use the desktop
+Generate video dialog's dataset selector and confirmation. The desktop supports
+one dataset at a time; CLI supports multiple. For exact reproducibility,
+`--lora training:NAME/RUN_ID WEIGHT` loads a particular successful run. Adapters
+are safe tensor A/B residual pairs with RasterMoves video format metadata. They
+are bound to the pinned base revision (and Lightning motion-adapter revision
+and SHA-256); they are not advertised as a general external LoRA import format.
+Changed captions or source bytes invalidate auto-selection; successful past
+runs remain selectable by exact reference if their base and checksum still match.
+The output sidecar records selected adapter references, digests and weights.
+
+CPU tests exercise actual small Torch optimization, format and weighted-residual
+validation, captioned datasets and run publication, and mocked model integration.
+Real pretrained CUDA training, inference with loaded adapters, and peak VRAM on
+8 GB hardware require separate qualification. No model downloads run in these tests.

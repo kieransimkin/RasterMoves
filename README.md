@@ -202,6 +202,11 @@ preview). The default presets target short clips on 8 GB CUDA GPUs using CPU
 offload, but actual VRAM and speed require qualification. Run
 `rastermoves video-models` for defaults and see [video generation](docs/VIDEO_GENERATION.md)
 for setup and CLI examples. Existing `rastermoves video` still upscales footage.
+Train Wan/LTX video LoRAs or AnimateDiff-Lightning appearance LoRAs from the same
+captioned datasets in **Training**, including optional captioned video clips.
+Use `rastermoves generate-video --dataset NAME WEIGHT` to reuse matching weights.
+Video training starts at 256px / 9 clip frames / rank 8 on BF16-capable CUDA;
+8 GB training is a target, not a guaranteed memory bound.
 
 SD-Turbo adds native one-to-four-step generation and editing. **Restore / generative
 upscale** offers SeedVR2 3B/7B Sharp INT8 through stable-diffusion.cpp DGL and
@@ -210,7 +215,7 @@ adds the Real-ESRGAN x2plus, anime, RealESRNet and compact WDN/AnimeVideo
 variants, retaining x4plus and General x4v3. See [restoration models, strengths, limitations and
 setup](docs/RESTORATION.md), including estimated hardware targets and SUPIR licensing.
 
-**Training:** create or import captioned image collections using the Training wizard
+**Training:** create or import captioned image and video collections using the Training wizard
 or `rastermoves training`. Every dataset is self-contained under
 `training/<name>/`, including original images, captions, run manifests, logs and
 learned `.safetensors` weights. SD1.5/SDXL LoRA training supports base, local and

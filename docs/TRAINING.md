@@ -9,6 +9,10 @@ FLUX.1 Dev, Schnell and Kontext, plus FLUX.2 Klein 4B/9B, Base 4B/9B and
 9B KV have a separate frozen-GGUF attention LoRA trainer. Kontext supports
 Edit only; other FLUX.1/2 entries support Generate and Edit. These train concepts
 and styles from captioned images, not paired instruction edits or masks.
+Wan 2.1 1.3B and LTX 2B v0.9.5 use video flow-matching LoRAs; AnimateDiff-Lightning
+uses a spatial appearance LoRA on the frozen SD1.5 + Lightning motion model.
+Choose Generate in Training; these reuse the exact same dataset folders. See
+[video training and generation](VIDEO_GENERATION.md#train-from-an-existing-dataset).
 FLUX.3, FLUX Fill, Z-Image, SANA and restoration models still need compatible
 trainers and inference adapters.
 Full-weight fine-tuning and other methods are not implemented in this milestone.
@@ -23,6 +27,8 @@ RasterMoves/
       images/
         portrait-<unique-id>.png
         portrait-<unique-id>.png.txt
+        motion-<unique-id>.mp4          # optional video source
+        motion-<unique-id>.mp4.txt      # motion caption
       runs/
         <run-id>/
           run.json
@@ -31,7 +37,9 @@ RasterMoves/
           adapter.safetensors
 ```
 
-Every imported source is copied byte-for-byte, never moved. A UTF-8 caption
+Every imported source is copied byte-for-byte, never moved. Video training includes
+both stills and clips; image trainers ignore clips and keep their existing image-only
+fingerprints. Clip originals and captions remain in the existing `images/` folder. A UTF-8 caption
 adjacent to the original (`portrait.txt` or `portrait.png.txt`) is imported if
 present; otherwise the caption is blank until reviewed. Every image must have a
 nonempty caption before training. The editor shows each image and its caption;

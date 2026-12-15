@@ -1,5 +1,6 @@
 """Tk frontend for the small video recipes; inference stays on a worker thread."""
 from pathlib import Path
+from dataclasses import replace
 import queue
 import threading
 import tkinter as tk
@@ -17,7 +18,7 @@ class VideoGenerationDialog:
         self.window.title("RasterMoves · Generate video")
         self.window.transient(parent)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
-        self.window.geometry("830x740")
+        self.window.geometry("830x790")
         self.window.minsize(700, 630)
         # Modal while open: the existing workflow must not start a second GPU job.
         self.window.grab_set()
@@ -37,6 +38,8 @@ class VideoGenerationDialog:
         self.source = tk.StringVar(self.window, source)
         self.output = tk.StringVar(self.window)
         self.offline = tk.BooleanVar(self.window, False)
+        self.dataset = tk.StringVar(self.window)
+        self.dataset_weight = tk.StringVar(self.window, "0.8")
         self.status = tk.StringVar(self.window, "Ready")
         self.description = tk.StringVar(self.window)
         self._build()
@@ -69,6 +72,16 @@ class VideoGenerationDialog:
             ttk.Label(row, text=label, width=30).pack(side="left")
             self._track(ttk.Entry(row, textvariable=var)).pack(side="left", fill="x", expand=True)
             self._track(ttk.Button(row, text="Browse…", command=browse)).pack(side="right", padx=(6, 0))
+        from .training import datasets
+        adapters = ttk.Frame(frame)
+        adapters.pack(fill="x", pady=4)
+        ttk.Label(adapters, text="Training dataset (optional)", width=30).pack(side="left")
+        self.dataset_picker = self._track(ttk.Combobox(adapters, textvariable=self.dataset,
+                                                       values=("", *datasets(self.cache)), state="readonly"))
+        self.dataset_picker.pack(side="left", fill="x", expand=True)
+        self._track(ttk.Entry(adapters, textvariable=self.dataset_weight, width=6)).pack(side="left", padx=5)
+        self._track(ttk.Button(adapters, text="Refresh", command=lambda: self.dataset_picker.configure(
+            values=("", *datasets(self.cache))))).pack(side="left")
         settings = ttk.Frame(frame)
         settings.pack(fill="x", pady=5)
         for index, (key, label) in enumerate((("width", "Width"), ("height", "Height"), ("frames", "Frames"),
@@ -125,6 +138,8 @@ class VideoGenerationDialog:
             if not self.output.get().strip():
                 raise UpscaleError("Choose an MP4 output file.")
             output = Path(self.output.get())
+            if output.suffix.lower() != ".mp4" or output.is_symlink() or output.with_suffix(output.suffix + ".json").is_symlink():
+                raise UpscaleError("Choose a regular .mp4 output and sidecar location.")
             options = VideoGenerationOptions(model=self.model.get(), prompt=self.prompt.get("1.0", "end-1c"),
                                              negative_prompt=self.negative.get(),
                                              **{k: int(v.get()) for k, v in self.fields.items()
@@ -135,6 +150,22 @@ class VideoGenerationDialog:
             if overwrite and not messagebox.askyesno("Overwrite?", "Replace existing video and its report?", parent=self.window):
                 return
             offline = self.offline.get()
+            requests, train_missing = (), False
+            if self.dataset.get():
+                from .training import ready_adapter, dataset_dir, require_captioned, TrainingOptions
+                from .lora import LoraSelection
+                selection = LoraSelection(self.dataset.get(), float(self.dataset_weight.get())).validate()
+                require_captioned(dataset_dir(selection.name, self.cache), include_video=True)
+                requests = ((selection.name, selection.weight),)
+                if not ready_adapter(selection.name, options.model, None, "generate", self.cache):
+                    defaults = TrainingOptions(model=options.model, device=options.device)
+                    train_missing = messagebox.askyesno("Train video dataset?",
+                        f"{selection.name} has no matching video adapter. Train now with {defaults.steps} steps, "
+                        f"{defaults.resolution}px, rank {defaults.rank}, {defaults.video_frames} clip frames? "
+                        "Use Training on the main menu to customize these settings. Training may take considerable time.",
+                        parent=self.window)
+                    if not train_missing:
+                        return
         except (ValueError, OSError, UpscaleError) as exc:
             messagebox.showerror("RasterMoves", str(exc), parent=self.window)
             return
@@ -148,7 +179,11 @@ class VideoGenerationDialog:
 
         def work():
             try:
-                result = generate_video(options, output, source=source, cache_dir=self.cache,
+                from .video_training import select_video_datasets
+                selected = select_video_datasets(requests, options.model, self.cache, train_missing=train_missing,
+                    offline=offline, device=options.device, progress=lambda pct, msg: self.events.put(("progress", pct, msg)),
+                    cancelled=self.stop.is_set)
+                result = generate_video(replace(options, loras=selected), output, source=source, cache_dir=self.cache,
                                         offline=offline, overwrite=overwrite,
                                         progress=lambda pct, msg: self.events.put(("progress", pct, msg)),
                                         cancelled=self.stop.is_set)

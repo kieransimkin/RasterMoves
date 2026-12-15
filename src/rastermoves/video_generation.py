@@ -72,6 +72,7 @@ class VideoGenerationOptions:
     seed: int = 0
     device: str = "cuda"
     offload: str = "auto"
+    loras: tuple = ()  # LoraSelection records referencing completed dataset runs
 
     def __post_init__(self):
         spec = VIDEO_MODELS.get(self.model)
@@ -93,6 +94,12 @@ class VideoGenerationOptions:
 
     def validate(self, source=None):
         spec = self.spec
+        if self.loras:
+            from .lora import validate_selections
+            from .training import TRAINING_PREFIX
+            validate_selections(self.loras)
+            if any(not item.name.startswith(TRAINING_PREFIX) for item in self.loras):
+                raise UpscaleError("Video LoRAs must reference RasterMoves training runs.")
         if not isinstance(self.prompt, str) or not self.prompt.strip():
             raise UpscaleError("Enter a video prompt.")
         if not isinstance(self.negative_prompt, str):
@@ -147,13 +154,9 @@ def _validate_index(model, root):
         raise UpscaleError("Unexpected video model pipeline or component configuration.")
 
 
-def _motion_adapter(cache, offline, progress, cancel, dtype, diffusers):
+def _motion_manifest(cache, offline, cancel):
     from filelock import FileLock
-    from huggingface_hub import HfApi, hf_hub_download
-    from safetensors.torch import load_file
-    from .downloads import sha256_file
     from .network import atomic_json
-    from .diffusion import _byte_progress, _hub_progress_class
 
     repo = VIDEO_MODELS[LIGHTNING].repo
     pin = cache / "native-manifests" / "animatediff-lightning-4step.json"
@@ -165,6 +168,7 @@ def _motion_adapter(cache, offline, progress, cancel, dtype, diffusers):
         elif offline:
             raise UpscaleError("Offline: no pinned AnimateDiff motion adapter. Download once online.")
         else:
+            from huggingface_hub import HfApi
             info = HfApi().model_info(repo, files_metadata=True)
             file = next((s for s in info.siblings if s.rfilename == MOTION_FILE), None)
             if file is None or file.lfs is None:
@@ -178,6 +182,16 @@ def _motion_adapter(cache, offline, progress, cancel, dtype, diffusers):
             raise UpscaleError("Invalid pinned motion adapter manifest.")
         if not pin.exists():
             atomic_json(pin, record)
+    return record
+
+
+def _motion_adapter(cache, offline, progress, cancel, dtype, diffusers):
+    from huggingface_hub import hf_hub_download
+    from safetensors.torch import load_file
+    from .downloads import sha256_file
+    from .diffusion import _byte_progress, _hub_progress_class
+    record = _motion_manifest(cache, offline, cancel)
+    repo = record["repo"]
     if progress:
         progress(None, "Checking/downloading AnimateDiff-Lightning motion adapter")
     kwargs = dict(revision=record["revision"], cache_dir=str(cache / "diffusion-hub"), local_files_only=offline)
@@ -193,7 +207,7 @@ def _motion_adapter(cache, offline, progress, cancel, dtype, diffusers):
     return adapter, record
 
 
-def _load_pipeline(options, source, cache, offline, progress, cancelled, torch):
+def _load_pipeline(options, source, cache, offline, progress, cancelled, torch, *, training=False):
     from .diffusion import DiffusionOptions, download_pipeline, _byte_progress, _hub_progress_class
     from .refinement.diffusers_backend import select_device
     from .special_diffusion import acquire_data_snapshot
@@ -211,9 +225,9 @@ def _load_pipeline(options, source, cache, offline, progress, cancelled, torch):
     if not device.startswith("cuda:"):
         raise UpscaleError("CUDA is required for the current video recipes.")
     with torch.cuda.device(device):
-        if options.model != LIGHTNING and not torch.cuda.is_bf16_supported():
-            raise UpscaleError("Wan and LTX require BF16-capable CUDA in this integration.")
-    dtype = torch.float16 if options.model == LIGHTNING else torch.bfloat16
+        if (training or options.model != LIGHTNING) and not torch.cuda.is_bf16_supported():
+            raise UpscaleError("Video training, Wan and LTX require BF16-capable CUDA.")
+    dtype = torch.float16 if options.model == LIGHTNING and not training else torch.bfloat16
     kwargs = dict(torch_dtype=dtype, local_files_only=True, use_safetensors=True, low_cpu_mem_usage=True)
     try:
         cls = getattr(diffusers, options.spec.image_pipeline if source is not None else options.spec.pipeline)
@@ -244,6 +258,16 @@ def _load_pipeline(options, source, cache, offline, progress, cancelled, torch):
             fn = getattr(pipe.vae, method, None)
             if callable(fn):
                 fn()
+        if training:
+            # Training stages its own frozen encoder/VAE and does not install
+            # inference offload hooks on the differentiable denoiser.
+            if options.loras:
+                raise UpscaleError("Video training starts from the pinned unadapted base.")
+            return pipe, inventory, device, str(dtype)
+        if options.loras:
+            from .video_training import load_video_adapters
+            inventory["loras"] = load_video_adapters(pipe, options.model, options.loras, cache,
+                                                    torch=torch, dtype=dtype, cancel=cancel, progress=progress)
         offload = options.effective_offload
         status(f"Configuring {device} · {dtype} · {offload} offload")
         gpu_id = int(device.split(":")[1])
@@ -346,6 +370,10 @@ def generate_video(options, output, *, source=None, cache_dir=None, offline=Fals
     except Exception as exc:
         raise UpscaleError("Install a working CUDA rastermoves[refine,video] runtime.") from exc
     dl = Downloader(cache_dir, offline=offline)
+    if options.loras:
+        from .training import resolve_trained_adapter
+        for selection in options.loras:
+            resolve_trained_adapter(selection.name, dl.root, family=options.model, mode="generate", verify_target=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     # Probe the actual destination before starting costly downloads/inference.
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".rastermoves-probe-") as probe:
@@ -421,15 +449,47 @@ def add_arguments(commands):
     p.add_argument("--offload", choices=("auto", "group", "model", "sequential", "none"), default="auto")
     p.add_argument("--offline", action="store_true")
     p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--dataset", action="append", nargs=2, default=[], metavar=("NAME", "WEIGHT"),
+                   help="Use a matching trained video dataset adapter; repeat to combine.")
+    p.add_argument("--lora", action="append", nargs=2, default=[], metavar=("TRAINING_REF", "WEIGHT"),
+                   help="Use an exact training:NAME/RUN_ID reference; repeat to combine.")
+    p.add_argument("--train-missing", action="store_true", help="Explicitly authorize training missing video adapters.")
 
 
 def run_command(args: argparse.Namespace):
     if args.command == "video-models":
         print(json.dumps([{"id": name, **asdict(spec)} for name, spec in VIDEO_MODELS.items()], indent=2))
         return 0
-    options = VideoGenerationOptions(**{k: getattr(args, k) for k in VideoGenerationOptions.__dataclass_fields__})
+    from dataclasses import replace
+    explicit = ()
+    if args.lora:
+        from .lora import LoraSelection
+        try:
+            explicit = tuple(LoraSelection(name, float(weight)).validate() for name, weight in args.lora)
+        except ValueError as exc:
+            raise UpscaleError("Video LoRA weights must be finite numbers.") from exc
+    options = VideoGenerationOptions(**{k: getattr(args, k) for k in VideoGenerationOptions.__dataclass_fields__
+                                        if k != "loras"}, loras=explicit).validate(args.image)
     def progress(pct, message):
         print((f"[{pct:5.1f}%] " if pct is not None else "") + message, file=sys.stderr, flush=True)
+    # Guard output before an explicitly authorized but expensive train-if-missing.
+    if not args.overwrite and (args.output.exists() or args.output.with_suffix(args.output.suffix + ".json").exists()):
+        raise UpscaleError(f"Output or its report already exists: {args.output}")
+    if args.dataset and args.image is not None and not args.image.is_file():
+        raise UpscaleError("Choose an existing first image.")
+    if explicit:
+        from .training import resolve_trained_adapter
+        for selection in explicit:
+            resolve_trained_adapter(selection.name, args.cache_dir, family=options.model, mode="generate", verify_target=True)
+    selected = ()
+    if args.dataset:
+        if args.output.suffix.lower() != ".mp4" or args.output.is_symlink() or args.output.with_suffix(args.output.suffix + ".json").is_symlink():
+            raise UpscaleError("Choose a regular .mp4 output and sidecar location.")
+        from .video_training import select_video_datasets
+        selected = select_video_datasets(args.dataset, options.model, args.cache_dir,
+                                         train_missing=args.train_missing, offline=args.offline, device=options.device,
+                                         progress=progress)
+    options = replace(options, loras=explicit + selected).validate(args.image)
     print(generate_video(options, args.output, source=args.image, cache_dir=args.cache_dir,
                          offline=args.offline, overwrite=args.overwrite, progress=progress))
     return 0

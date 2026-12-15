@@ -27,9 +27,11 @@ from .network import atomic_json
 from .paths import cache_dir as resolve_cache
 
 from .flux import FLUX_MODELS, KONTEXT_MODEL, flux_spec, resolve_flux_component
+from .video_generation import VIDEO_MODELS, LIGHTNING
 
-TRAINABLE = ("sd15", "sdxl", *FLUX_MODELS)
+TRAINABLE = ("sd15", "sdxl", *FLUX_MODELS, *VIDEO_MODELS)
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+VIDEO_SUFFIXES = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
 TRAINING_PREFIX = "training:"
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
 _RUN = re.compile(r"[0-9a-f]{32}\Z")
@@ -140,10 +142,11 @@ class Sample:
         return self.path.with_name(self.path.name + ".txt")
 
 
-def samples(folder):
+def samples(folder, *, include_video=False):
+    allowed = IMAGE_SUFFIXES | VIDEO_SUFFIXES if include_video else IMAGE_SUFFIXES
     result = []
     for path in sorted(_plain(folder / "images").iterdir(), key=lambda p: p.name.casefold()):
-        if path.suffix.lower() not in IMAGE_SUFFIXES:
+        if path.suffix.lower() not in allowed:
             continue
         if not _plain(path).is_file():
             raise UpscaleError(f"Invalid training image: {path.name}")
@@ -161,15 +164,19 @@ def import_images(name, paths, cache_dir=None):
     imported = []
     with _lock(folder):
         for path in map(Path, paths):
-            if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
-                raise UpscaleError(f"Choose a supported still image: {path.name}")
+            if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES | VIDEO_SUFFIXES:
+                raise UpscaleError(f"Choose a supported image or video: {path.name}")
             try:
-                with Image.open(path) as image:
-                    if getattr(image, "n_frames", 1) != 1:
-                        raise UpscaleError(f"Training requires a still image: {path.name}")
-                    image.verify()
+                if path.suffix.lower() in VIDEO_SUFFIXES:
+                    from .video import poster
+                    poster(path)  # verify a decodable video track before copying
+                else:
+                    with Image.open(path) as image:
+                        if getattr(image, "n_frames", 1) != 1:
+                            raise UpscaleError(f"Training requires a still image or video file: {path.name}")
+                        image.verify()
             except (OSError, ValueError) as exc:
-                raise UpscaleError(f"Cannot read training image: {path.name}") from exc
+                raise UpscaleError(f"Cannot read training media: {path.name}") from exc
             caption = ""
             for candidate in (path.with_name(path.name + ".txt"), path.with_suffix(".txt")):
                 if candidate.is_file():
@@ -194,7 +201,7 @@ def import_images(name, paths, cache_dir=None):
 def set_caption(name, image, caption, cache_dir=None):
     folder = dataset_dir(name, cache_dir)
     with _lock(folder):
-        sample = next((s for s in samples(folder) if s.path.name == image), None)
+        sample = next((s for s in samples(folder, include_video=True) if s.path.name == image), None)
         if sample is None:
             raise UpscaleError(f"No such image in dataset: {image}")
         _write_text(sample.caption_path, caption)
@@ -208,11 +215,11 @@ def set_trigger(name, trigger, cache_dir=None):
         atomic_json(folder / "dataset.json", manifest)
 
 
-def dataset_stamp(folder, *, full=False, cancel=lambda: None):
+def dataset_stamp(folder, *, full=False, cancel=lambda: None, include_video=False):
     """Fast scan for UI; cryptographic image fingerprint for training/publication."""
     trigger = _read_json(folder / "dataset.json")["trigger"]
     digest = hashlib.sha256()
-    for sample in samples(folder):
+    for sample in samples(folder, include_video=include_video):
         cancel()
         stat = sample.path.stat()
         image = sha256_file(sample.path, progress=lambda *_: cancel()) if full else [stat.st_size, stat.st_mtime_ns]
@@ -222,18 +229,20 @@ def dataset_stamp(folder, *, full=False, cancel=lambda: None):
     return digest.hexdigest()
 
 
-def require_captioned(folder):
-    items = samples(folder)
+def require_captioned(folder, *, include_video=False):
+    items = samples(folder, include_video=include_video)
     if not items:
-        raise UpscaleError("Import at least one training image first.")
+        raise UpscaleError("Import at least one training image or clip first." if include_video else "Import at least one training image first.")
     missing = [s.path.name for s in items if not s.caption]
     if missing:
-        raise UpscaleError(f"Caption every image before training ({len(missing)} missing): {', '.join(missing[:3])}")
+        raise UpscaleError(f"Caption every {'image/clip' if include_video else 'image'} before training ({len(missing)} missing): {', '.join(missing[:3])}")
     return items
 
 
 def training_supported(model, mode="generate"):
     # Only recipes with both a trainer and a compatible inference loader.
+    if model in VIDEO_MODELS:
+        return mode == "generate"
     if model in FLUX_MODELS:
         return mode == "edit" or (mode == "generate" and model != KONTEXT_MODEL)
     return model in {"sd15", "sdxl"} and mode in {"generate", "edit", "repaint"}
@@ -245,6 +254,8 @@ def training_route(model, mode):
 
 def training_resolution(model):
     # Keep training at a conservative starting size on consumer GPUs.
+    if model in VIDEO_MODELS:
+        return 256
     return 512 if model == "sd15" or model in FLUX_MODELS else 768
 
 
@@ -252,6 +263,11 @@ def target_identity(model, checkpoint, mode, cache_dir=None, *, full=False, canc
     if not training_supported(model, mode):
         raise UpscaleError(f"No training provider and compatible adapter loader for {model} / {mode} yet.")
     route = training_route(model, mode)
+    if model in VIDEO_MODELS:
+        if checkpoint:
+            raise UpscaleError("Video training requires the pinned catalogued recipe.")
+        from .video_training import video_identity
+        return video_identity(model, cache_dir, offline=offline or not full, cancel=cancel)
     if model in FLUX_MODELS:
         if checkpoint:
             raise UpscaleError("FLUX training uses the exact catalogued GGUF transformer, not a local SD checkpoint.")
@@ -324,8 +340,10 @@ def ready_adapter(name, model, checkpoint, mode, cache_dir=None):
     except UpscaleError:
         if model in FLUX_MODELS and flux_spec(model).component is None:
             return None  # KV's auxiliary pin can be established by training.
+        if model in VIDEO_MODELS:
+            return None  # No usable pinned identity; training must resolve/validate it.
         raise
-    stamp = dataset_stamp(folder)
+    stamp = dataset_stamp(folder, include_video=model in VIDEO_MODELS)
     ready = []
     for run in runs:
         if run.is_symlink() or not run.is_dir() or not _RUN.fullmatch(run.name):
@@ -353,14 +371,28 @@ class TrainingOptions:
     seed: int = 42
     device: str = "cuda"
     precision: str = "auto"
+    video_frames: int | None = None
 
     def __post_init__(self):
+        if self.model in VIDEO_MODELS and self.video_frames is None:
+            object.__setattr__(self, "video_frames", 9)
         if self.resolution is None:
             object.__setattr__(self, "resolution", training_resolution(self.model))
 
     def validate(self):
         if not training_supported(self.model, self.mode):
             raise UpscaleError("No supported LoRA training recipe for this model/workflow. FLUX supports captioned subject/style training, not masked repaint.")
+        if self.model in VIDEO_MODELS:
+            spec = VIDEO_MODELS[self.model]
+            if self.checkpoint or self.precision not in {"auto", "bf16"}:
+                raise UpscaleError("Video training requires the pinned base and BF16-capable CUDA.")
+            maximum = 16 if self.model == LIGHTNING else 33
+            if type(self.video_frames) is not int or not 9 <= self.video_frames <= maximum or (self.video_frames - 1) % spec.frame_stride:
+                raise UpscaleError(f"Video training clip frames must be 9–{maximum}, of the form 1 + n×{spec.frame_stride}.")
+            if type(self.resolution) is not int or not 256 <= self.resolution <= 512:
+                raise UpscaleError("Video training uses 256–512px square crops; start at 256px on 8 GB.")
+        elif self.video_frames is not None:
+            raise UpscaleError("--video-frames applies only to video training recipes.")
         if self.model in FLUX_MODELS and (self.checkpoint or self.precision == "fp16"):
             raise UpscaleError("FLUX GGUF training uses the exact catalogued base and auto/BF16/FP32 precision.")
         if type(self.steps) is not int or not 1 <= self.steps <= 100000:
@@ -382,6 +414,7 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
     """Create a new run; publish an adapter only after successful training and checks."""
     from .training_backend import train_sd_lora
     from .flux_training import train_flux_lora
+    from .video_training import train_video_lora
     from .lora import inspect_lora
     options.validate()
     folder = dataset_dir(name, cache_dir)
@@ -391,7 +424,8 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             raise DownloadCancelled("Training cancelled. No adapter was published.")
 
     with _lock(folder):
-        items = require_captioned(folder)
+        is_video = options.model in VIDEO_MODELS
+        items = require_captioned(folder, include_video=is_video)
         run_id = uuid.uuid4().hex
         run = folder / "runs" / run_id
         run.mkdir()
@@ -408,22 +442,23 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
         try:
             cancel()
             report(None, "Fingerprinting captioned dataset and selected base checkpoint")
-            stamp = dataset_stamp(folder)
-            fingerprint = dataset_stamp(folder, full=True, cancel=cancel)
+            stamp = dataset_stamp(folder, include_video=is_video)
+            fingerprint = dataset_stamp(folder, full=True, cancel=cancel, include_video=is_video)
             target = target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel, offline=offline)
             trigger = _read_json(folder / "dataset.json")["trigger"]
             manifest.update(target=target, dataset_stamp=stamp, dataset_sha256=fingerprint,
-                            image_count=len(items), trigger=trigger)
+                            image_count=sum(s.path.suffix.lower() in IMAGE_SUFFIXES for s in items),
+                            video_count=sum(s.path.suffix.lower() in VIDEO_SUFFIXES for s in items), trigger=trigger)
             atomic_json(run / "run.json", manifest)
             # Snapshot the exact caption set for audit/reproduction; originals
             # remain in images/ (no copies of trained weights outside this run).
             atomic_json(run / "captions.json", [{"image": s.path.name, "caption": s.caption} for s in items])
-            trainer = train_flux_lora if options.model in FLUX_MODELS else train_sd_lora
+            trainer = train_video_lora if is_video else train_flux_lora if options.model in FLUX_MODELS else train_sd_lora
             inventory = trainer(options, items, partial, trigger=trigger, cache_dir=cache_dir,
                                 offline=offline, progress=report, cancel=cancel)
             cancel()
             report(None, "Validating trained adapter and dataset identity")
-            if (dataset_stamp(folder) != stamp or dataset_stamp(folder, full=True, cancel=cancel) != fingerprint
+            if (dataset_stamp(folder, include_video=is_video) != stamp or dataset_stamp(folder, full=True, cancel=cancel, include_video=is_video) != fingerprint
                     or target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel, offline=True) != target):
                 raise UpscaleError("Training data or base weights changed during the run; train again.")
             info = inspect_lora(partial)
