@@ -22,6 +22,19 @@ It is an independent implementation, not an official OpenModelDB product.
 seed is still `--seed`. Built-in ONNX/Spandrel adapters report that the
 upscaler seed does not apply. See the [backend seed contract](docs/PLUGINS.md#per-call-seed-support-for-upscalers).
 
+## Live bitmap pub/sub
+
+Every running CLI or desktop instance exposes a PID-specific local IPC endpoint by default.
+Python library operations start the same process-wide service on first use. Subscribe to the
+Socket.IO `moves` group to receive full binary PNG attachments from inference, tiles, stitched
+canvases and final outputs as they are generated. There is no TCP listener or model download.
+Windows uses `\\.\pipe\RasterMoves-<PID>`; Linux/macOS use a Unix-domain socket in
+`/tmp/rastermoves-<UID>/`. See the [wire protocol and discovery guide](docs/MOVES.md).
+
+```sh
+python examples/watch_moves.py live-bitmaps
+```
+
 ## Upscale a video
 
 Install the video extra alongside your neural backend. For example, to process a clip with an ONNX model:

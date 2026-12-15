@@ -21,6 +21,7 @@ from .errors import UpscaleError
 from .native_catalog import Asset, UPSTREAM_COMMIT
 from .native_backend import acquire_asset, find_executable, inspect_runtime, run_process, _stamp
 from .pipeline import _prepare
+from .moves import bitmap_job, publish_bitmap
 
 SUPIR_REVISION = "bda91af2000042f8bedfec8897d92917e67c1d88"
 SUPIR_TEST_BLOB = "2ff3b1e11c0db7222d22b3b0ab458ce4ce0c25bc"
@@ -262,6 +263,7 @@ def supir_command(python, script, source_dir, output_dir, options):
             "--use_tile_vae", "--ae_dtype", "bf16", "--diff_dtype", "fp16"]
 
 
+@bitmap_job("restoration")
 def render_restoration(options, *, source=None, mask=None, cache_dir=None, offline=False,
                        strict_checksums=False, progress=None, cancelled=None):
     from .diffusion import _status, _cancel, _byte_progress, _hub_progress_class
@@ -344,11 +346,13 @@ def render_restoration(options, *, source=None, mask=None, cache_dir=None, offli
             if result.size != target or getattr(result, "n_frames", 1) != 1:
                 raise UpscaleError(f"Unexpected restoration dimensions {result.size}; expected {target}.")
             image = result.convert("RGB")
+            publish_bitmap(image, "inference", phase="restoration", model_id=options.model)
         if alpha is not None:
             image.putalpha(alpha.resize(target, Image.Resampling.LANCZOS))
         if icc:
             image.info["icc_profile"] = icc
         cancel()
+    publish_bitmap(image, "final", phase="restoration", model_id=options.model)
     return image, {"software": "RasterMoves", "software_version": __version__, "options": asdict(options),
                    "backend": recipe.backend, "runtime_versions": {recipe.backend: version}, "device": device,
                    "precision": precision, "pipeline": "seedvr2-image-dgl" if recipe.backend == "sd.cpp" else "SUPIR-test.py",

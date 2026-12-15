@@ -23,6 +23,7 @@ except ImportError:
 from . import __version__
 from .downloads import Downloader
 from .errors import DownloadCancelled, UpscaleError
+from .moves import ensure_service
 from .paths import cache_dir, project_root
 from .pipeline import DEFAULT_MODEL, Upscaler
 from .video import VIDEO_SUFFIXES, poster, upscale_video
@@ -773,6 +774,7 @@ def main(argv=None, *, require_project=False) -> int:
     parser.add_argument("--project-dir", type=Path, help="Project root; weights and provider caches use its models/ folder.")
     parser.add_argument("--version", action="version", version=f"RasterMoves {__version__}")
     args = parser.parse_args(argv)
+    ensure_service()
     if tk is None:
         parser.error("Tkinter is required for the desktop window. Install Python's Tk support (python3-tk on Linux).")
     try:

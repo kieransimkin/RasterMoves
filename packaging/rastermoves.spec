@@ -22,6 +22,7 @@ for distribution in importlib.metadata.distributions():
         datas += copy_metadata(name)
 hidden = collect_submodules("rastermoves") + collect_submodules("spandrel") + collect_submodules("av")
 hidden += collect_submodules("peft") + collect_submodules("gguf")
+hidden += ["engineio.async_drivers.aiohttp"]
 hidden += ["diffusers.pipelines.flux.pipeline_flux", "diffusers.pipelines.flux.pipeline_flux_img2img",
            "diffusers.pipelines.flux.pipeline_flux_kontext",
            "diffusers.pipelines.flux2.pipeline_flux2_klein", "diffusers.pipelines.flux2.pipeline_flux2_klein_kv",

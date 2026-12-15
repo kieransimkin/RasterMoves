@@ -33,6 +33,7 @@ from .native_catalog import NATIVE, NATIVE_ONLY
 from .native_backend import ENGINES, choose_engine, render_native
 from .special_diffusion import SPECIAL, pipeline_name, load_special
 from .pipeline import _prepare
+from .moves import bitmap_job, publish_bitmap
 from .resolution import (check_source_size, plan_resolution, restore_resolution,
                          validate_working_edge, working_images)
 from .refinement.diffusers_backend import component_files, _verify_hub_file, select_device, runtime_versions
@@ -620,6 +621,7 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
     return torch, pipe, device, precision, inventory
 
 
+@bitmap_job("diffusion")
 def render(options, *, source=None, mask=None, cache_dir=None, offline=False, strict_checksums=False,
            progress=None, cancelled=None):
     """Plan a bounded canvas before either backend loads any model weights."""
@@ -646,6 +648,7 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
                                     cancelled=cancelled)
     _cancel(cancelled)
     if transformed:
+        publish_bitmap(image, "working", phase=options.mode, model_id=options.model)
         _status(progress, "Restoring requested output size and exact unselected source pixels")
         image = restore_resolution(plan, image, original, alpha, full_mask)
     _cancel(cancelled)
@@ -657,6 +660,7 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
                   working_edge=plan.edge, resized_for_inference=plan.resized,
                   output_resampling="lanczos" if plan.resized else "none",
                   source_alpha_preserved=alpha is not None)
+    publish_bitmap(image, "final", phase=options.mode, model_id=options.model)
     return image, report
 
 
@@ -746,6 +750,7 @@ def _render_prepared(options, color, alpha, binary, size, padded, *, cache_dir=N
         image = result.images[0].convert("RGB")
         if image.size != padded:
             raise UpscaleError(f"Unexpected diffusion output size {image.size}; expected {padded}.")
+        publish_bitmap(image, "inference", phase=options.mode, model_id=options.model, backend="diffusers")
         image = image.crop((0, 0, *size))
         if binary is not None:
             # Exact preservation outside the white repaint mask, even if VAE changes it.

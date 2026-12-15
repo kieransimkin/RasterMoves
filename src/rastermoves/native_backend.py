@@ -30,6 +30,7 @@ from .errors import UpscaleError
 from .flux import FLUX_MODELS, acquire_gguf
 from .native_catalog import NATIVE, NATIVE_ONLY, UPSTREAM_COMMIT
 from .network import atomic_json
+from .moves import publish_bitmap
 from .paths import project_root
 
 
@@ -435,7 +436,9 @@ def render_native(options, exe, *, color, alpha, binary, size, padded, cache_dir
         with Image.open(output) as result:
             if result.size != padded or getattr(result, "n_frames", 1) != 1:
                 raise UpscaleError(f"Unexpected native output dimensions {result.size}; expected {padded}.")
-            image = result.convert("RGBA" if options.mode == "generate" and "A" in result.getbands() else "RGB").crop((0, 0, *size))
+            image = result.convert("RGBA" if options.mode == "generate" and "A" in result.getbands() else "RGB")
+            publish_bitmap(image, "inference", phase=options.mode, model_id=options.model, backend="sd.cpp")
+            image = image.crop((0, 0, *size))
         if binary is not None:
             image = Image.composite(image, color, binary)
         if alpha is not None:

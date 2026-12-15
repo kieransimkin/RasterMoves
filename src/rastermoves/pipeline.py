@@ -23,6 +23,7 @@ from .specs import ModelSpec
 from .tiling import upscale_array
 from .randomness import validate_seed, seed_behavior
 from .tracing import current_trace, span, traced
+from .moves import bitmap_job, publish_bitmap
 
 DEFAULT_MODEL = "4x-realesr-general-x4v3"
 log = logging.getLogger(__name__)
@@ -165,6 +166,7 @@ class Upscaler:
         return self.loaded
 
     @traced("upscale_image")
+    @bitmap_job("upscale")
     def upscale_image(self, image: Image.Image, *, tile=256, overlap=32, tile_pad=16,
                       scale=None, width=None, height=None, long_edge=None, alpha="lanczos",
                       max_output_mp=64, force_tiling=False, progress=None, record_report=True, seed=None) -> Image.Image:
@@ -208,7 +210,7 @@ class Upscaler:
                     a = np.asarray(alpha_channel, dtype=np.float32)[..., None] / 255.0
                     if loaded.input_channels == 3:
                         a = np.repeat(a, 3, axis=2)
-                    alpha_opts = {**opts, "seed_stream": "alpha"} if seeded == "local-generator" else opts
+                    alpha_opts = {**opts, "seed_stream": "alpha"}
                     a = upscale_array(a, loaded, **alpha_opts)
                     a = np.mean(a, axis=2)
                     alpha_channel = Image.fromarray(np.rint(np.clip(a, 0, 1) * 255).astype(np.uint8))
@@ -217,6 +219,7 @@ class Upscaler:
             if icc and loaded.output_channels == 3:
                 output.info["icc_profile"] = icc
         # EXIF is intentionally not copied: orientation is applied; stale dimensions/GPS are omitted.
+        publish_bitmap(output, "final", phase="upscale", model_id=self.spec.id)
         if not record_report:
             self.last_report = None
             return output

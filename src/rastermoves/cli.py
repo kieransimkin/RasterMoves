@@ -15,6 +15,7 @@ from .paths import cache_dir
 from .pipeline import DEFAULT_MODEL, SUPPORTED_IMAGES, Upscaler
 from .registry import Registry
 from .tracing import TraceRecorder, current_trace, span
+from .moves import ensure_service
 
 
 def parser():
@@ -395,6 +396,7 @@ def main(argv=None) -> int:
     p = parser()
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s: %(message)s")
+    ensure_service()
     try:
         return _run_with_trace(args)
     except (UpscaleError, OSError, ValueError) as e:

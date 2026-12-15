@@ -20,6 +20,7 @@ from ..errors import UpscaleError
 from ..network import atomic_json
 from ..pipeline import Upscaler, _prepare
 from ..tracing import current_trace, event, span
+from ..moves import bitmap_job, publish_bitmap
 from .diffusers_backend import runtime_versions
 from .specs import RefineOptions, get_spec
 from .tiles import protection_mask, refine_tiles
@@ -130,6 +131,7 @@ class Refiner:
             self.loaded = (self.factory or DiffusersTileBackend)(self.spec, **self.runtime)
         return self.loaded.predict(image, **kwargs)
 
+    @bitmap_job("refinement")
     def refine_image(self, image: Image.Image, *, protect_mask: Image.Image | None = None) -> Image.Image:
         started = time.perf_counter()
         with span("refine_prepare"):
@@ -151,6 +153,7 @@ class Refiner:
                 output.putalpha(alpha)
             if icc:
                 output.info["icc_profile"] = icc
+            publish_bitmap(output, "final", phase="refinement", model_id=self.spec.id)
             self.last_report = {
                 "kind": "same-size-generative-refinement", "generative": not bool(stats.get("skipped")),
                 "warning": "Generated detail is plausible synthesis, not verified recovered information.",
@@ -205,6 +208,7 @@ def _check_artifact(path: Path, record: dict | None) -> bool:
     return bool(isinstance(record, dict) and path.is_file() and sha256_file(path) == record.get("sha256"))
 
 
+@bitmap_job("refinement_workflow")
 def run_workflow(source, output, refiner: Refiner, *, upscaler: Upscaler | None = None,
                  image_options: dict | None = None, protect_mask=None, overwrite=False, resume=False) -> Path:
     """Save a lossless baseline before refinement; journal failures and resume safely.

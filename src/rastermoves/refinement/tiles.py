@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 from collections.abc import Callable
 
 import numpy as np
@@ -9,6 +10,7 @@ from PIL import Image, ImageFilter
 
 from ..errors import UpscaleError
 from ..tracing import span
+from ..moves import bitmap_job, publish_bitmap
 from .specs import RefineOptions
 
 
@@ -54,6 +56,7 @@ def _weight(length: int, start: int, extent: int, overlap: int) -> np.ndarray:
     return weight
 
 
+@bitmap_job("refine_tiles")
 def refine_tiles(image: Image.Image, predict: Callable, options: RefineOptions, *, tile: int,
                  protection: np.ndarray | None = None) -> tuple[Image.Image, dict]:
     """Process stable crops from the baseline, blend spatial overlap, then composite.
@@ -69,8 +72,10 @@ def refine_tiles(image: Image.Image, predict: Callable, options: RefineOptions, 
     acc = np.zeros((h, w, 3), dtype=np.float32)
     weights = np.zeros((h, w), dtype=np.float32)
     rows = []
-    for y in positions(h, tile, options.overlap):
-        for x in positions(w, tile, options.overlap):
+    ys, xs = positions(h, tile, options.overlap), positions(w, tile, options.overlap)
+    info = dict(pass_id=uuid.uuid4().hex, attempt=1, stream="refinement", canvas=[w, h])
+    for y in ys:
+        for x in xs:
             ch, cw = min(tile, h - y), min(tile, w - x)
             seed = tile_seed(options.seed, x, y)
             src = base[y:y + ch, x:x + cw]
@@ -87,6 +92,8 @@ def refine_tiles(image: Image.Image, predict: Callable, options: RefineOptions, 
                         generated, stats = predict(padded, options=options, seed=seed)
                     if not isinstance(generated, Image.Image) or generated.mode != "RGB" or generated.size != padded.size:
                         raise UpscaleError("Refiner returned invalid tile geometry/mode; expected same-size RGB.")
+                    publish_bitmap(generated, "tile", **info, tile_index=len(rows) + 1,
+                                   tile_count=len(ys) * len(xs), rect=[x, y, pw, ph], core=[x, y, cw, ch])
                     out = np.array(generated, dtype=np.float32)[:ch, :cw].copy()
                     row.update(stats)
                 finally:
@@ -110,5 +117,6 @@ def refine_tiles(image: Image.Image, predict: Callable, options: RefineOptions, 
         output = np.rint(np.clip(acc, 0, 255)).astype(np.uint8)
         if protection is not None:
             output[protection == 1] = base[protection == 1]
+    publish_bitmap(output, "stitched", **info)
     return Image.fromarray(output), {"tiles": rows, "tile_count": len(rows),
                                      "executed_denoising_steps": sum(r.get("executed_denoising_steps", 0) for r in rows)}

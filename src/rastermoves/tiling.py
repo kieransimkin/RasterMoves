@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import logging
 import math
+import uuid
 import numpy as np
 
 from .errors import BackendOOM, UpscaleError
 from .randomness import seed_behavior, tile_seed
 from .tracing import event, span, traced
+from .moves import bitmap_job, publish_bitmap
 
 log = logging.getLogger(__name__)
 
@@ -44,11 +46,13 @@ def _predict(model, tile: np.ndarray, seed=None) -> np.ndarray:
     return np.asarray(output, dtype=np.float32)
 
 
-def _once(image, model, tile, overlap, pad, progress, seed, stream):
+def _once(image, model, tile, overlap, pad, progress, seed, stream, attempt):
     h, w, _ = image.shape
     s = model.scale
+    info = dict(pass_id=uuid.uuid4().hex, attempt=attempt, stream=stream, canvas=[w * s, h * s])
     if tile == 0 or (h <= tile and w <= tile):
         result = _predict(model, image, tile_seed(seed, 0, 0, stream) if seed is not None else None)
+        publish_bitmap(result, "inference", **info)
         if progress:
             progress(1, 1)
         return np.clip(result, 0, 1)
@@ -64,6 +68,9 @@ def _once(image, model, tile, overlap, pad, progress, seed, stream):
             py2, px2 = min(h, y2 + pad), min(w, x2 + pad)
             sub_seed = tile_seed(seed, x, y, stream) if seed is not None else None
             prediction = _predict(model, image[py:py2, px:px2], sub_seed)
+            publish_bitmap(prediction, "tile", **info, tile_index=completed + 1, tile_count=total,
+                           rect=[px * s, py * s, (px2 - px) * s, (py2 - py) * s],
+                           core=[x * s, y * s, (x2 - x) * s, (y2 - y) * s])
             core = prediction[(y - py) * s:(y2 - py) * s, (x - px) * s:(x2 - px) * s]
             fy = feather((y2 - y) * s, overlap * s, y == 0, y2 == h)
             fx = feather((x2 - x) * s, overlap * s, x == 0, x2 == w)
@@ -77,10 +84,12 @@ def _once(image, model, tile, overlap, pad, progress, seed, stream):
         raise UpscaleError("Tiling left uncovered pixels.")
     np.divide(accumulator, weights, out=accumulator)
     np.clip(accumulator, 0, 1, out=accumulator)
+    publish_bitmap(accumulator, "stitched", **info)
     return accumulator
 
 
 @traced("inference")
+@bitmap_job("upscale_array")
 def upscale_array(image: np.ndarray, model, *, tile=256, overlap=32, pad=16,
                   max_output_pixels=64_000_000, force_tiling=False, progress=None, seed=None, seed_stream="rgb") -> np.ndarray:
     if seed_behavior(model, seed) != "local-generator":
@@ -104,10 +113,12 @@ def upscale_array(image: np.ndarray, model, *, tile=256, overlap=32, pad=16,
         if tile:
             log.warning("Model tiling is %s; using a whole-image pass. --force-tiling overrides this guidance.", model.tiling)
         tile = 0
+    attempt = 0
     while True:
+        attempt += 1
         try:
             with span("inference_attempt", tile=tile, overlap=overlap, tile_pad=pad):
-                return _once(image, model, tile, overlap, pad, progress, seed, seed_stream)
+                return _once(image, model, tile, overlap, pad, progress, seed, seed_stream, attempt)
         except BackendOOM:
             # Leave the exception scope before retrying so failed tensor/array frames are released.
             if (model.tiling != "supported" and not force_tiling) or (tile and tile <= 16):
