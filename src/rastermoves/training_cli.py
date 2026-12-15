@@ -8,7 +8,8 @@ import sys
 from .errors import UpscaleError
 from .lora import LoraSelection
 from .training import (TRAINABLE, TrainingOptions, create_dataset, dataset_dir, datasets, import_images,
-                       ready_adapter, samples, set_caption, set_trigger, train_dataset, IMAGE_SUFFIXES, VIDEO_SUFFIXES)
+                       ready_adapter, samples, set_caption, set_trigger, train_dataset, training_runs, resume_dataset,
+                       IMAGE_SUFFIXES, VIDEO_SUFFIXES)
 
 
 def add_arguments(commands):
@@ -45,7 +46,15 @@ def add_arguments(commands):
     train.add_argument("--precision", choices=["auto", "bf16", "fp16", "fp32"], default="auto")
     train.add_argument("--training-offload", choices=("auto", "none", "linear"), default="auto",
                        help="Frozen-weight training placement for SANA/Z-Image/PixArt/FLUX GGUF and video models (default: auto).")
+    train.add_argument("--checkpoint-every", type=int, default=25,
+                       help="Save recovery state every N successful optimizer steps (0 disables recovery).")
     train.add_argument("--offline", action="store_true")
+    runs = sub.add_parser("runs", help="List training runs and recoverable optimizer checkpoints.")
+    runs.add_argument("name")
+    resume = sub.add_parser("resume", help="Resume an interrupted run with its original options.")
+    resume.add_argument("name")
+    resume.add_argument("run_id")
+    resume.add_argument("--offline", action="store_true")
 
 
 def _progress(percent, message):
@@ -78,6 +87,10 @@ def run_command(args):
         set_caption(args.name, args.image, args.caption, cache)
     elif command == "trigger":
         set_trigger(args.name, args.phrase, cache)
+    elif command == "runs":
+        print(json.dumps(training_runs(args.name, cache), indent=2))
+    elif command == "resume":
+        print(resume_dataset(args.name, args.run_id, cache, offline=args.offline, progress=_progress))
     elif command == "run":
         model = args.model
         if args.checkpoint:
@@ -89,7 +102,8 @@ def run_command(args):
         options = TrainingOptions(model=model or "sd15", **{key: getattr(args, key) for key in
             ("checkpoint", "mode", "steps", "rank", "resolution", "learning_rate", "seed", "device", "precision")},
             video_frames=getattr(args, "video_frames", None),
-            training_offload=getattr(args, "training_offload", "auto"))
+            training_offload=getattr(args, "training_offload", "auto"),
+            checkpoint_every=getattr(args, "checkpoint_every", 25))
         print(train_dataset(args.name, options, cache, offline=args.offline, progress=_progress))
     return 0
 

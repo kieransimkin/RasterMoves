@@ -16,6 +16,7 @@ import re
 from PIL import Image, ImageOps
 
 from .errors import UpscaleError
+from . import training_checkpoint
 from .flux import FLUX_MODELS, KLEIN_MODELS, KONTEXT_MODEL, flux_spec
 
 FORMAT = "rastermoves-flux-lora-v1"
@@ -279,7 +280,9 @@ def optimize_flow(transformer, data, parameters, options, torch, device, dtype, 
     order = list(range(len(data)))
     rng = random.Random(options.seed)
     guidance_value = flux_spec(options.model).guidance
-    for step in range(options.steps):
+    resume = training_checkpoint.begin(transformer, optimizer, parameters, options, rng, order, generator,
+        torch, device, dtype, "flux-flow-v1", progress)
+    for step in range(resume.step, options.steps):
         cancel()
         if step % len(order) == 0:
             rng.shuffle(order)
@@ -303,6 +306,7 @@ def optimize_flow(transformer, data, parameters, options, torch, device, dtype, 
         if not torch.isfinite(norm).item():
             raise UpscaleError("Non-finite FLUX training gradients; lower the learning rate.")
         optimizer.step()
+        resume.commit(step + 1, cancel=cancel)
         progress(100 * (step + 1) / options.steps,
                  f"Training FLUX LoRA · {step + 1}/{options.steps} optimizer steps · loss {loss.item():.5f}")
     return options.steps
@@ -359,7 +363,9 @@ def train_flux_lora(options, items, output, *, trigger, cache_dir, offline, prog
         generator = torch.Generator(device=device).manual_seed(options.seed)
         with torch.random.fork_rng(devices=[int(device.split(":")[1])]):
             torch.random.default_generator.manual_seed(options.seed)
-            data = _encode_samples(pipe, options, items, torch, device, dtype, generator, progress, cancel, trigger)
+            data = training_checkpoint.prepare_data(
+                lambda: _encode_samples(pipe, options, items, torch, device, dtype, generator, progress, cancel, trigger),
+                torch, progress, cancel)
             transformer = pipe.transformer
             # Release the auxiliary modules before allocating the training base.
             del pipe

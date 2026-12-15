@@ -11,6 +11,7 @@ import math
 import random
 
 from .errors import UpscaleError
+from . import training_checkpoint
 from .linear_lora import suspend_adapters
 
 SPRINT_MODELS = ("sana-sprint-0.6b", "sana-sprint-1.6b")
@@ -106,7 +107,9 @@ def optimize_sprint(transformer, wrappers, data, parameters, options, torch, dev
     # Frozen model has no dropout in the supported snapshots. Eval keeps the
     # two detached passes deterministic; Diffusers gates checkpointing on grad.
     transformer.eval()
-    for step in range(options.steps):
+    resume = training_checkpoint.begin(transformer, optimizer, parameters, options, rng, order, generator,
+        torch, device, dtype, "sprint-consistency-v1", progress)
+    for step in range(resume.step, options.steps):
         cancel()
         if step % len(order) == 0:
             rng.shuffle(order)
@@ -146,6 +149,7 @@ def optimize_sprint(transformer, wrappers, data, parameters, options, torch, dev
             raise UpscaleError("Non-finite SANA Sprint adapter gradients.")
         cancel()
         optimizer.step()
+        resume.commit(step + 1, cancel=cancel)
         progress(100 * (step + 1) / options.steps,
                  f"Training Sprint LoRA · {step + 1}/{options.steps} · loss {loss.item():.5f} "
                  f"(endpoint {fit.item():.5f}, consistency {consistency.item():.5f}, anchor {anchor.item():.5f})")

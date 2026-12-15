@@ -253,6 +253,13 @@ not qualified. See [training memory](docs/TRAINING.md#low-vram-training).
 Select a dataset on the inference LoRA page
 (or `--dataset NAME WEIGHT`): a missing or stale adapter opens the training flow;
 completed weights are reused from their dataset, never copied into `models/lora/`.
+All trainers save private recovery checkpoints by default (every 25 successful
+optimizer steps, configurable with `--checkpoint-every`). List interrupted runs
+with `rastermoves training runs NAME` and continue the same run with
+`rastermoves training resume NAME RUN_ID`, or use **Resume interrupted run…**
+in the Training dialog. The original dataset, base, options and runtime must
+match; incomplete weights never appear as finished adapters. Recovery caches
+consume additional project-local disk space until a run completes.
 See [training workflows](docs/TRAINING.md) for commands, hardware guidance and
 supported model families. Training files are ignored by Git.
 

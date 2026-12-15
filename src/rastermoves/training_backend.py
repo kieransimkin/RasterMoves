@@ -13,6 +13,7 @@ import random
 from PIL import Image, ImageOps
 
 from .errors import UpscaleError
+from . import training_checkpoint
 
 
 def _encode_samples(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger):
@@ -100,7 +101,9 @@ def optimize_lora(unet, scheduler, data, parameters, options, torch, device, dty
     order = list(range(len(data)))
     rng = random.Random(options.seed)
     rng.shuffle(order)
-    step = attempts = 0
+    resume = training_checkpoint.begin(unet, optimizer, parameters, options, rng, order, generator,
+        torch, device, dtype, "sd-noise-v1", progress, scaler=scaler)
+    step, attempts = resume.step, resume.attempts
     while step < options.steps:
         cancel()
         if attempts and attempts % len(data) == 0:
@@ -143,6 +146,7 @@ def optimize_lora(unet, scheduler, data, parameters, options, torch, device, dty
             progress(100 * step / options.steps, "FP16 gradient overflow; retrying with reduced loss scale")
             continue
         step += 1
+        resume.commit(step, attempts=attempts, cancel=cancel)
         progress(100 * step / options.steps, f"Training LoRA · {step}/{options.steps} optimizer steps · loss {loss.item():.5f}")
     return step
 
@@ -197,7 +201,9 @@ def train_sd_lora(options, items, output, *, trigger, cache_dir, offline, progre
             # Reproducible adapter initialisation without changing the caller's
             # CPU RNG. No global inference RNG is relied on for sample noise.
             torch.random.default_generator.manual_seed(options.seed)
-            data = _encode_samples(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger)
+            data = training_checkpoint.prepare_data(
+                lambda: _encode_samples(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger),
+                torch, progress, cancel)
             unet = pipe.unet
             unet.requires_grad_(False)
             unet.add_adapter(LoraConfig(r=options.rank, lora_alpha=options.rank,

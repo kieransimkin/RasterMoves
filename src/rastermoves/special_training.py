@@ -17,6 +17,7 @@ import re
 from PIL import Image, ImageOps
 
 from .errors import UpscaleError
+from . import training_checkpoint
 from . import linear_lora, sprint_training, turbo_training, training_memory
 
 SANA_MODELS = ("sana-0.6b-512", "sana-1-5-1.6b", "sana-1-5-4.8b")
@@ -259,7 +260,9 @@ def optimize_special(transformer, data, parameters, options, torch, device, dtyp
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     order = list(range(len(data)))
     rng = random.Random(options.seed)
-    for step in range(options.steps):
+    resume = training_checkpoint.begin(transformer, optimizer, parameters, options, rng, order, generator,
+        torch, device, dtype, "special-flow-v1", progress)
+    for step in range(resume.step, options.steps):
         cancel()
         if step % len(order) == 0:
             rng.shuffle(order)
@@ -287,6 +290,7 @@ def optimize_special(transformer, data, parameters, options, torch, device, dtyp
         if not torch.isfinite(grad).item():
             raise UpscaleError("Non-finite special image training gradients.")
         optimizer.step()
+        resume.commit(step + 1, cancel=cancel)
         progress(100 * (step + 1) / options.steps, f"Training LoRA · {step + 1}/{options.steps} · loss {loss.item():.5f}")
     return options.steps
 
@@ -314,7 +318,9 @@ def optimize_pixart(transformer, scheduler, data, parameters, options, torch, de
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     order = list(range(len(data)))
     rng = random.Random(options.seed)
-    for step in range(options.steps):
+    resume = training_checkpoint.begin(transformer, optimizer, parameters, options, rng, order, generator,
+        torch, device, dtype, "pixart-epsilon-v1", progress)
+    for step in range(resume.step, options.steps):
         cancel()
         if step % len(order) == 0:
             rng.shuffle(order)
@@ -338,6 +344,7 @@ def optimize_pixart(transformer, scheduler, data, parameters, options, torch, de
         if not torch.isfinite(grad).item():
             raise UpscaleError("Non-finite PixArt LoRA gradients.")
         optimizer.step()
+        resume.commit(step + 1, cancel=cancel)
         progress(100 * (step + 1) / options.steps, f"Training PixArt LoRA · {step + 1}/{options.steps} · loss {loss.item():.5f}")
     return options.steps
 
@@ -407,7 +414,9 @@ def train_special_lora(options, items, output, *, trigger, cache_dir, offline, p
             progress(None, f"Training memory: {memory['training_offload']} · static lower bound "
                      f"{memory['minimum_static_bytes'] / 2**30:.2f} GiB plus activations; "
                      f"{memory['streamed_projections']} frozen projections streamed from host")
-            data = encode_samples(pipe, items, options, torch, device, dtype, progress, cancel, trigger)
+            data = training_checkpoint.prepare_data(
+                lambda: encode_samples(pipe, items, options, torch, device, dtype, progress, cancel, trigger),
+                torch, progress, cancel)
             cancel()
             use_residuals = bool(stream_names) or options.model in RESIDUAL_MODELS
             if stream_names:

@@ -230,6 +230,54 @@ be slow. Start with 512px/rank 8 and a ten-step smoke test; smaller 256px traini
 is an option. 1024px activation memory, actual speed and quality remain unqualified
 on 8 GB. Existing image/video datasets and previously trained weights are unchanged.
 
+## Resumable training checkpoints
+
+SD1.5/SDXL, FLUX GGUF, SANA, SANA Sprint, Z-Image Base/Turbo, PixArt and all
+three video trainers share a private optimizer recovery mechanism. It is on by
+default: save at step zero (after encoding and adapter initialization), the
+first successful optimizer step, every 25 steps and the final step. Use
+`--checkpoint-every N` to change the interval, or `0` to disable recovery.
+
+```sh
+rastermoves training run portraits -m sana-0.6b-512 --steps 600 --checkpoint-every 10
+rastermoves training runs portraits
+rastermoves training resume portraits RUN_ID --offline
+```
+
+The desktop Training dialog exposes the interval and **Resume interrupted
+run…**. Choose an incomplete run ID. Resume uses the original options, not
+new hyperparameters or a new run ID. A dataset lock prevents overlapping
+training and caption edits. A crash during a step can lose work since the
+last committed optimizer boundary; cancellation during a completed step
+saves that boundary when possible. An interruption before the initial
+checkpoint has no resumable optimizer state.
+
+Each recoverable run contains `checkpoint-state.safetensors` and
+`checkpoint-cache.safetensors`. The cache stores the exact original encoded
+latents, conditioning and masks. State stores named trainable parameters,
+AdamW moments, completed steps, SD overflow attempts and GradScaler state,
+sample order and local/global Python, Torch CPU, selected CUDA and explicit
+Torch generator RNG state. The files use safetensors and JSON metadata, not
+pickle. Writes replace the previous checkpoint atomically; tensor checksums
+and the cache file digest detect corruption. They never contain a complete
+pretrained denoiser. A recovery file is not a published LoRA.
+
+Resume checks the full dataset fingerprint, exact pinned model identity,
+original options, objective version, training parameter layout and runtime
+versions/device/precision. Changes to these can require a new run. In
+particular, SANA/Z-Image `auto` offload may select a different adapter layout
+if available VRAM changes; keep the same training placement/environment.
+Identical CPU continuation is tested, but exact reproducibility across GPU
+kernels, driver changes and hardware is not guaranteed. Recovery may require
+reloading base models; encoded samples are reused rather than re-encoded.
+
+Only successful validation publishes `adapter.safetensors` and marks the
+run complete. Private recovery files are removed after successful publication
+(best-effort cleanup). Failed/cancelled/crashed runs retain their last valid
+checkpoint. Large datasets can consume significant host RAM and disk space
+for the encoded cache and atomic replacement. A corrupt checkpoint fails
+closed; it is not automatically interpreted as an inference adapter.
+
 ## Dataset storage
 
 ```
@@ -346,9 +394,10 @@ trainer does not fine-tune text encoders or rewrite original weights. Start at
 rank 8 and 512 pixels for 8 GB GPUs, 768 pixels for SDXL on larger GPUs. 600 steps
 and LR 1e-4 are starting points, not guaranteed quality or VRAM bounds. Larger
 datasets, resolution and rank increase memory requirements. For high-resolution
-images consider curating crops that retain the relevant subject. There is no
-automatic resuming of an interrupted optimizer run or automatic caption model in
-this implementation. Local training adapter hashes are not sent to Civitai.
+images consider curating crops that retain the relevant subject. Interrupted
+optimizer runs can be explicitly resumed as described above. There is no
+automatic caption model in this implementation. Local training adapter hashes
+are not sent to Civitai.
 
 Synthetic dataset, model identity, cancellation and actual small Torch optimizer
 tests exercise the implementation without downloads. Pretrained CUDA training,

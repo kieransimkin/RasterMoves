@@ -385,6 +385,7 @@ class TrainingOptions:
     precision: str = "auto"
     video_frames: int | None = None
     training_offload: str = "auto"
+    checkpoint_every: int = 25  # 0 disables private interruption recovery
 
     def __post_init__(self):
         if self.model in VIDEO_MODELS and self.video_frames is None:
@@ -395,6 +396,8 @@ class TrainingOptions:
     def validate(self):
         if not training_supported(self.model, self.mode):
             raise UpscaleError("No supported LoRA training recipe for this model/workflow.")
+        if type(self.checkpoint_every) is not int or not 0 <= self.checkpoint_every <= 100000:
+            raise UpscaleError("Checkpoint interval must be 0–100000 optimizer steps (0 disables recovery).")
         if self.training_offload not in {"auto", "none", "linear"}:
             raise UpscaleError("Choose training offload auto, none or linear.")
         if self.training_offload == "linear" and self.model not in (*SPECIAL_TRAINABLE, *FLUX_MODELS, *VIDEO_MODELS):
@@ -430,14 +433,50 @@ class TrainingOptions:
         return self
 
 
-def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None, cancelled=None):
-    """Create a new run; publish an adapter only after successful training and checks."""
+def training_runs(name, cache_dir=None):
+    """List run metadata without materializing private checkpoint tensors."""
+    from .training_checkpoint import STATE, CACHE, binding, peek
+    folder = dataset_dir(name, cache_dir)
+    result = []
+    for run in sorted((folder / "runs").iterdir()):
+        if run.is_symlink() or not run.is_dir() or not _RUN.fullmatch(run.name):
+            continue
+        try:
+            record = _read_json(run / "run.json")
+            if record.get("dataset") != name or record.get("run_id") != run.name:
+                continue
+            opts = record.get("options", {})
+            if not isinstance(opts, dict):
+                continue
+            row = {"run_id": run.name, "status": record.get("status"), "model": opts.get("model"),
+                   "steps": opts.get("steps"), "checkpoint_step": None, "resumable": False,
+                   "started_at": record.get("started_at", "")}
+            if row["status"] in {"running", "failed", "cancelled"} and (run / STATE).exists():
+                try:
+                    header = peek(run / STATE, binding(record))
+                    row.update(checkpoint_step=header["step"], resumable=(run / CACHE).is_file() and not (run / CACHE).is_symlink())
+                except (OSError, ValueError, KeyError, UpscaleError) as exc:
+                    row["checkpoint_error"] = str(exc)
+            result.append(row)
+        except (OSError, ValueError, UpscaleError):
+            continue
+    return sorted(result, key=lambda row: row["started_at"])
+
+
+def resume_dataset(name, run_id, cache_dir=None, *, offline=False, progress=None, cancelled=None):
+    """Continue the same incomplete run with its original immutable options."""
+    return train_dataset(name, None, cache_dir, offline=offline, progress=progress,
+                         cancelled=cancelled, resume_run=run_id)
+
+
+def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None, cancelled=None, resume_run=None):
+    """Create or resume a run; publish only after successful training and checks."""
     from .training_backend import train_sd_lora
     from .flux_training import train_flux_lora
     from .video_training import train_video_lora
     from .special_training import train_special_lora
     from .lora import inspect_lora
-    options.validate()
+    from . import training_checkpoint
     folder = dataset_dir(name, cache_dir)
 
     def cancel():
@@ -445,16 +484,39 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             raise DownloadCancelled("Training cancelled. No adapter was published.")
 
     with _lock(folder):
+        resumed = resume_run is not None
+        if resumed:
+            if options is not None:
+                raise UpscaleError("Resume uses the original run settings; overrides are not allowed.")
+            if not isinstance(resume_run, str) or not _RUN.fullmatch(resume_run):
+                raise UpscaleError("Choose an exact training run ID (32 lowercase hexadecimal characters).")
+            run_id = resume_run
+            run = _plain(folder / "runs" / run_id)
+            manifest = _read_json(run / "run.json")
+            if (manifest.get("version") != 1 or manifest.get("dataset") != name
+                    or manifest.get("run_id") != run_id or manifest.get("status") not in {"running", "failed", "cancelled"}):
+                raise UpscaleError("Only incomplete runs belonging to this dataset can be resumed.")
+            try:
+                options = TrainingOptions(**manifest["options"]).validate()
+                if options.checkpoint_every == 0 or manifest["options"] != asdict(options):
+                    raise ValueError("checkpoint settings changed")
+                training_checkpoint.peek(run / training_checkpoint.STATE, training_checkpoint.binding(manifest))
+            except (KeyError, TypeError, ValueError) as exc:
+                raise UpscaleError("Invalid saved run settings or missing checkpoint identity.") from exc
+        else:
+            options.validate()
         is_video = options.model in VIDEO_MODELS
         items = require_captioned(folder, include_video=is_video)
-        run_id = uuid.uuid4().hex
-        run = folder / "runs" / run_id
-        run.mkdir()
-        manifest = {"version": 1, "dataset": name, "run_id": run_id, "status": "running",
-                    "started_at": _now(), "options": asdict(options)}
-        atomic_json(run / "run.json", manifest)
-        partial = run / "adapter.partial.safetensors"
-        final = run / "adapter.safetensors"
+        if not resumed:
+            run_id = uuid.uuid4().hex
+            run = folder / "runs" / run_id
+            run.mkdir()
+            manifest = {"version": 1, "dataset": name, "run_id": run_id, "status": "running",
+                        "started_at": _now(), "options": asdict(options)}
+            atomic_json(run / "run.json", manifest)
+        started = not resumed
+        partial = _plain(run / "adapter.partial.safetensors")
+        final = _plain(run / "adapter.safetensors")
         def report(percent, message):
             with (run / "training.log").open("a", encoding="utf-8") as out:
                 out.write(f"{_now()} {message}\n")
@@ -462,22 +524,33 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
                 progress(percent, message)
         try:
             cancel()
-            report(None, "Fingerprinting captioned dataset and selected base checkpoint")
+            report(None, f"Training run {run_id} · fingerprinting captioned dataset and selected base checkpoint")
             stamp = dataset_stamp(folder, include_video=is_video)
             fingerprint = dataset_stamp(folder, full=True, cancel=cancel, include_video=is_video)
-            target = target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel, offline=offline)
+            target = target_identity(options.model, options.checkpoint, options.mode, cache_dir, full=True, cancel=cancel, offline=offline or resumed)
             trigger = _read_json(folder / "dataset.json")["trigger"]
+            if resumed:
+                # Validate before changing the original manifest or deleting any
+                # unfinished output. Dataset mtimes may differ but content may not.
+                if manifest.get("dataset_sha256") != fingerprint or manifest.get("target") != target:
+                    raise UpscaleError("Training data or pinned base changed; create a new run instead of resuming.")
+                manifest.update(status="running", resumed_at=_now())
+                manifest.pop("ended_at", None)
+                manifest.pop("error", None)
             manifest.update(target=target, dataset_stamp=stamp, dataset_sha256=fingerprint,
                             image_count=sum(s.path.suffix.lower() in IMAGE_SUFFIXES for s in items),
                             video_count=sum(s.path.suffix.lower() in VIDEO_SUFFIXES for s in items), trigger=trigger)
             atomic_json(run / "run.json", manifest)
+            started = True
             # Snapshot the exact caption set for audit/reproduction; originals
             # remain in images/ (no copies of trained weights outside this run).
             atomic_json(run / "captions.json", [{"image": s.path.name, "caption": s.caption} for s in items])
             trainer = (train_special_lora if options.model in SPECIAL_TRAINABLE else
                        train_video_lora if is_video else train_flux_lora if options.model in FLUX_MODELS else train_sd_lora)
-            inventory = trainer(options, items, partial, trigger=trigger, cache_dir=cache_dir,
-                                offline=offline, progress=report, cancel=cancel)
+            with training_checkpoint.scope(run, training_checkpoint.binding(manifest),
+                                           options.checkpoint_every, resumed=resumed):
+                inventory = trainer(options, items, partial, trigger=trigger, cache_dir=cache_dir,
+                                    offline=offline, progress=report, cancel=cancel)
             cancel()
             report(None, "Validating trained adapter and dataset identity")
             if (dataset_stamp(folder, include_video=is_video) != stamp or dataset_stamp(folder, full=True, cancel=cancel, include_video=is_video) != fingerprint
@@ -493,10 +566,18 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
                             adapter_size=final.stat().st_size, base_inventory=inventory)
             atomic_json(run / "run.json", manifest)
         except BaseException as exc:
+            if not started:
+                raise
             partial.unlink(missing_ok=True)
             final.unlink(missing_ok=True)
             manifest.update(status="cancelled" if isinstance(exc, (DownloadCancelled, KeyboardInterrupt)) else "failed",
                             ended_at=_now(), error=str(exc))
             atomic_json(run / "run.json", manifest)
             raise
+        # A committed, complete run must not be downgraded by cleanup failure.
+        for filename in (training_checkpoint.STATE, training_checkpoint.CACHE):
+            try:
+                (run / filename).unlink(missing_ok=True)
+            except OSError:
+                pass
         return f"{TRAINING_PREFIX}{name}/{run_id}"

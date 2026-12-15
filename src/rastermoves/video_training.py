@@ -14,6 +14,7 @@ from rastermoves.temporary import TemporaryDirectory
 from PIL import Image, ImageOps
 
 from .errors import UpscaleError
+from . import training_checkpoint
 from . import linear_lora, training_memory
 from .video_generation import VIDEO_MODELS, LIGHTNING
 
@@ -252,7 +253,9 @@ def optimize_video(denoiser, data, parameters, options, torch, device, dtype, ge
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     rng = random.Random(options.seed)
     order = list(range(len(data)))
-    for step in range(options.steps):
+    resume = training_checkpoint.begin(denoiser, optimizer, parameters, options, rng, order, generator,
+        torch, device, dtype, "video-v1", progress)
+    for step in range(resume.step, options.steps):
         cancel()
         if step % len(data) == 0:
             rng.shuffle(order)
@@ -292,6 +295,7 @@ def optimize_video(denoiser, data, parameters, options, torch, device, dtype, ge
         if not torch.isfinite(grad).item():
             raise UpscaleError("Non-finite video LoRA gradients.")
         optimizer.step()
+        resume.commit(step + 1, cancel=cancel)
         progress(100 * (step + 1) / options.steps, f"Video LoRA · {step + 1}/{options.steps} optimizer steps · loss {loss.item():.5f}")
     return options.steps
 
@@ -347,7 +351,13 @@ def train_video_lora(options, items, output, *, trigger, cache_dir, offline, pro
             progress(None, f"Video training memory: {memory['training_offload']} · static lower bound "
                      f"{memory['minimum_static_bytes'] / 2**30:.2f} GiB plus activations; "
                      f"{memory['streamed_projections']} streamed projections")
-            data = _encode_dataset(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger)
+            data = training_checkpoint.prepare_data(
+                lambda: _encode_dataset(pipe, items, options, torch, device, dtype, generator, progress, cancel, trigger),
+                torch, progress, cancel)
+            # A recovered cache bypasses the encoder staging and cleanup.
+            pipe.text_encoder = None
+            pipe.vae = None
+            gc.collect()
             scheduler = DDPMScheduler.from_config(pipe.scheduler.config) if model == LIGHTNING else None
             rope = ((pipe.vae_temporal_compression_ratio / VIDEO_MODELS[model].fps,
                      pipe.vae_spatial_compression_ratio, pipe.vae_spatial_compression_ratio) if model == LTX else None)

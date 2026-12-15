@@ -12,7 +12,8 @@ from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import DownloadCancelled, UpscaleError
 from .training import (TRAINABLE, TrainingOptions, create_dataset, dataset_dir, datasets,
                        import_images, require_captioned, samples, set_caption, set_trigger,
-                       train_dataset, training_supported, training_resolution, VIDEO_SUFFIXES, _read_json)
+                       train_dataset, training_supported, training_resolution, training_runs, resume_dataset,
+                       VIDEO_SUFFIXES, _read_json)
 from .video_generation import VIDEO_MODELS
 
 
@@ -44,6 +45,7 @@ class TrainingDialog:
         self.device = tk.StringVar(self.window, "cuda")
         self.precision = tk.StringVar(self.window, "auto")
         self.training_offload = tk.StringVar(self.window, "auto")
+        self.checkpoint_every = tk.StringVar(self.window, "25")
         self.events = queue.Queue()
         self.stop = threading.Event()
         self.worker = None
@@ -112,6 +114,8 @@ class TrainingDialog:
         ttk.Entry(row, textvariable=self.trigger).pack(side="left", fill="x", expand=True, padx=6)
         ttk.Button(row, text="Save trigger", command=lambda: self.guarded(self.save_trigger)).pack(side="right")
         ttk.Button(self.body, text="Import images / clips and adjacent captions…", command=lambda: self.guarded(self.import_files)).pack(anchor="w", pady=5)
+        if not self.target:
+            ttk.Button(self.body, text="Resume interrupted run…", command=lambda: self.guarded(self.choose_resume)).pack(anchor="w", pady=2)
         panes = ttk.Panedwindow(self.body, orient="horizontal")
         panes.pack(fill="both", expand=True, pady=4)
         left, right = ttk.Frame(panes), ttk.Frame(panes)
@@ -135,6 +139,22 @@ class TrainingDialog:
         if not self.dataset.get() and self.dataset_picker["values"]:
             self.dataset.set(self.dataset_picker["values"][0])
         self.guarded(self.change_dataset)
+
+    def choose_resume(self):
+        self.save_current()
+        if not self.dataset.get():
+            raise UpscaleError("Select a dataset first.")
+        runs = [row for row in training_runs(self.dataset.get(), self.cache) if row["resumable"]]
+        if not runs:
+            raise UpscaleError("No interrupted runs with a recovery checkpoint for this dataset.")
+        details = "\n".join(f"{row['run_id']} · {row['model']} · {row['checkpoint_step']}/{row['steps']}" for row in runs)
+        run_id = simpledialog.askstring("Resume training", "Enter the run ID to resume with its original settings:\n\n" + details,
+                                        parent=self.window, initialvalue=runs[-1]["run_id"])
+        if run_id:
+            run_id = run_id.strip()
+            if run_id not in {row["run_id"] for row in runs}:
+                raise UpscaleError("Select one of the listed resumable runs.")
+            self.start(resume_run=run_id)
 
     def new_dataset(self):
         self.save_current()
@@ -248,7 +268,8 @@ class TrainingDialog:
                                     ("Learning rate", self.rate, None),
                                     ("Seed", self.seed, None), ("CUDA device", self.device, None),
                                     ("Precision", self.precision, ("auto", "bf16", "fp16", "fp32")),
-                                    ("Training weight offload", self.training_offload, ("auto", "none", "linear"))]:
+                                    ("Training weight offload", self.training_offload, ("auto", "none", "linear")),
+                                    ("Recovery interval (0 = off)", self.checkpoint_every, None)]:
             widget = (ttk.Entry(fields, textvariable=var) if choices is None else
                       ttk.Combobox(fields, textvariable=var, values=choices, state="readonly"))
             if label == "Precision":
@@ -304,7 +325,8 @@ class TrainingDialog:
                                resolution=int(self.resolution.get()), learning_rate=float(self.rate.get()), seed=int(self.seed.get()),
                                device=self.device.get(), precision=self.precision.get(),
                                video_frames=int(self.video_frames.get()) if family in VIDEO_MODELS else None,
-                               training_offload=self.training_offload.get()).validate()
+                               training_offload=self.training_offload.get(),
+                               checkpoint_every=int(self.checkpoint_every.get())).validate()
 
     def next(self):
         if self.busy:
@@ -325,10 +347,11 @@ class TrainingDialog:
         if not self.busy:
             self.show_dataset()
 
-    def start(self):
-        options = self.options()
+    def start(self, resume_run=None):
+        options = self.options() if resume_run is None else None
         name, offline = self.dataset.get(), self.offline.get()
-        require_captioned(dataset_dir(name, self.cache), include_video=options.model in VIDEO_MODELS)
+        if options is not None:
+            require_captioned(dataset_dir(name, self.cache), include_video=options.model in VIDEO_MODELS)
         self.replace_body("Training — learned weights will stay in the dataset", "running")
         self.busy = True
         self.stop.clear()
@@ -343,9 +366,12 @@ class TrainingDialog:
         self.log.pack(fill="both", expand=True)
         def work():
             try:
-                ref = train_dataset(name, options, self.cache, offline=offline,
-                                    progress=lambda pct, text: self.events.put(("progress", pct, text)),
-                                    cancelled=self.stop.is_set)
+                kwargs = dict(offline=offline, progress=lambda pct, text: self.events.put(("progress", pct, text)),
+                              cancelled=self.stop.is_set)
+                if resume_run is None:
+                    ref = train_dataset(name, options, self.cache, **kwargs)
+                else:
+                    ref = resume_dataset(name, resume_run, self.cache, **kwargs)
                 self.events.put(("success", ref))
             except DownloadCancelled as exc:
                 self.events.put(("cancelled", str(exc)))

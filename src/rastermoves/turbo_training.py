@@ -11,6 +11,7 @@ import math
 import random
 
 from .errors import UpscaleError
+from . import training_checkpoint
 from .linear_lora import suspend_adapters
 
 MODEL = "z-image-turbo-diffusers"
@@ -114,7 +115,9 @@ def optimize_turbo(transformer, wrappers, data, parameters, options, transitions
     # Disable dropout for the frozen reference and student. Diffusers gates
     # checkpointing on grad-enabled forward, not the module's training flag.
     transformer.eval()
-    for step in range(options.steps):
+    resume = training_checkpoint.begin(transformer, optimizer, parameters, options, rng, order, generator,
+        torch, device, dtype, "turbo-anchor-v1", progress)
+    for step in range(resume.step, options.steps):
         cancel()
         if step % len(order) == 0:
             rng.shuffle(order)
@@ -149,6 +152,7 @@ def optimize_turbo(transformer, wrappers, data, parameters, options, transitions
             raise UpscaleError("Non-finite Z-Image Turbo adapter gradients.")
         cancel()
         optimizer.step()
+        resume.commit(step + 1, cancel=cancel)
         progress(100 * (step + 1) / options.steps,
                  f"Training Z-Image Turbo LoRA · {step + 1}/{options.steps} · loss {loss.item():.5f} "
                  f"(velocity {fit.item():.5f}, Euler anchor {anchor.item():.5f})")
