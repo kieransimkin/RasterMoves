@@ -4,6 +4,7 @@
 
 - Add local `generate`, `edit` and `repaint` commands using explicit SD1.5/SDXL Diffusers pipelines, with dedicated masked inpainting checkpoints, pinned downloads and provenance.
 - Start the desktop with a workflow wizard; preserve existing upscale/video comparison in guided steps and add generation, whole-image editing, brush-mask repainting and result previews.
+- Discover compatible local SD1.5/SDXL LoRAs from `models/lora/`, select multiple adapters and individual weights in the wizard or CLI, and report adapter loading and provenance.
 
 ## 0.5.0 - 2026-12-11
 

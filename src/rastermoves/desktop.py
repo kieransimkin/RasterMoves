@@ -140,7 +140,7 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
         result["model_manifests"] = len(registry.search())
         result["packages"] = {name: version(name) for name in (
             "rastermoves", "torch", "torchvision", "spandrel", "safetensors", "Pillow",
-            "numpy", "huggingface-hub", "diffusers", "transformers", "accelerate", "gdown", "tkinterdnd2", "av")}
+            "numpy", "huggingface-hub", "diffusers", "transformers", "accelerate", "peft", "gdown", "tkinterdnd2", "av")}
         result["torch_cuda"] = torch.version.cuda
         result["cuda_hardware_available"] = torch.cuda.is_available()
         result["mps_hardware_available"] = torch.backends.mps.is_available()
@@ -171,9 +171,14 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
                    CLIPTextModel, CLIPTextModelWithProjection, CLIPTokenizer))
         result["refinement_imports"] = True
         import diffusers
+        import peft
         from .diffusion import CLASSES
         assert all(callable(getattr(diffusers, name)) for name in CLASSES.values())
+        assert callable(peft.LoraConfig)
+        assert all(callable(getattr(getattr(diffusers, name), "load_lora_weights", None))
+                   and callable(getattr(getattr(diffusers, name), "set_adapters", None)) for name in CLASSES.values())
         result["diffusion_workflow_imports"] = True
+        result["lora_imports"] = True
         image = Image.new("RGB", (48, 36), "#18384c")
         ImageDraw.Draw(image).ellipse((6, 6, 28, 28), fill="#f5ce85")
         source = project / "synthetic-source.png"

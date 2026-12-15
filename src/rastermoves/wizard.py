@@ -14,6 +14,7 @@ from . import __version__
 from .diffusion import DiffusionOptions, MODELS, run_diffusion, _check_size
 from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import UpscaleError, DownloadCancelled
+from .lora_ui import LoraPages
 from .paths import cache_dir, project_root
 from .pipeline import _prepare
 
@@ -94,7 +95,7 @@ class WorkflowWizard:
                 self.show_home()
 
 
-class DiffusionWizard:
+class DiffusionWizard(LoraPages):
     def __init__(self, root, mode, *, project_dir, input_path=None, home):
         self.root, self.mode, self.project, self.home = root, mode, Path(project_dir), home
         self.cache = cache_dir(self.project / "models")
@@ -109,6 +110,7 @@ class DiffusionWizard:
         self.output = None
         self.model = tk.StringVar(root, "sd15")
         self.local_models = {}
+        self.init_loras()
         self.prompt = ""
         self.negative = tk.StringVar(root)
         self.width = tk.StringVar(root, "512")
@@ -133,7 +135,8 @@ class DiffusionWizard:
         self.timer = None
         self.photo = None
         self.last_point = None
-        self.pages = (["source"] if mode != "generate" else []) + (["mask"] if mode == "repaint" else []) + ["model", "prompt", "result"]
+        self.pages = ((["source"] if mode != "generate" else []) + (["mask"] if mode == "repaint" else [])
+                      + ["model", "loras", "lora_weights", "prompt", "result"])
         self.index = 0
         self.frame = ttk.Frame(root, padding=18)
         self.frame.pack(fill="both", expand=True)
@@ -171,7 +174,8 @@ class DiffusionWizard:
         self.body = ttk.Frame(self.frame)
         self.body.pack(fill="both", expand=True)
         titles = {"source": "Choose the source image", "mask": "Paint the area to replace",
-                  "model": "Choose a diffusion model", "prompt": "Describe the image and settings",
+                  "model": "Choose a diffusion model", "loras": "Choose optional LoRA adapters",
+                  "lora_weights": "Set LoRA weights", "prompt": "Describe the image and settings",
                   "result": "Result"}
         self.heading.configure(text=f"{self.mode.title()} — {self.index + 1}/{len(self.pages)} — {titles[self.page]}")
         self.status.set("")
@@ -387,6 +391,7 @@ class DiffusionWizard:
             checkpoint = resolve_checkpoint(selected[len("local:"):], self.cache, mode=self.mode)
         return DiffusionOptions(mode=self.mode, model=checkpoint.family if checkpoint else selected,
                                 checkpoint=checkpoint.name if checkpoint else None, prompt=self.prompt,
+                                loras=self.selected_loras(),
                                 negative_prompt=self.negative.get(), steps=int(self.steps.get()),
                                 guidance=float(self.guidance.get()), seed=int(self.seed.get()),
                                 strength=float(self.strength.get()), device=self.device.get(),
@@ -419,7 +424,11 @@ class DiffusionWizard:
         if self.busy or not self.index:
             return
         self.save_prompt()
+        if self.page == "loras":
+            self.save_lora_selection()
         self.index -= 1
+        if self.page == "lora_weights" and not self.lora_selected:
+            self.index -= 1
         self.show_page()
 
     def next(self):
@@ -430,11 +439,17 @@ class DiffusionWizard:
                 raise UpscaleError("Choose an image first.")
             if self.page == "mask" and not self.mask.getbbox():
                 raise UpscaleError("Paint or load a nonempty repaint mask.")
+            if self.page == "loras":
+                self.save_lora_selection()
+            if self.page == "lora_weights":
+                self.selected_loras()  # validate before proceeding
             if self.page in {"prompt", "result"}:
                 self.save_prompt()
                 self.start_run()
             else:
                 self.index += 1
+                if self.page == "lora_weights" and not self.lora_selected:
+                    self.index += 1
                 self.show_page()
         except (OSError, ValueError, UpscaleError) as exc:
             messagebox.showerror("RasterMoves", str(exc), parent=self.root)

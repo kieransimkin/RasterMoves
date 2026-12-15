@@ -49,6 +49,43 @@ config revision are recorded in output provenance. Strict checksum mode rejects
 unmanifested local checkpoints. See [the checkpoint guide](../models/checkpoints/README.md)
 for supported formats and examples.
 
+## Local LoRA adapters
+
+Use the `refine` extra (including PEFT 0.17.x). Place trusted standard Kohya or
+Diffusers/PEFT SD1.5/SDXL `.safetensors` adapters under `models/lora/` in the active
+project; subfolders are supported. The wizard creates this directory on first scan
+and offers adapters after selecting either a built-in model or a local checkpoint.
+Select multiple adapters in the list, then set each weight on the separate weights
+page. With no selection, the weights page is skipped. Back/Refresh retains still
+compatible selections and weights. Switching families removes incompatible choices.
+No LoRA weights are downloaded or automatically activated.
+
+Discovery examines safetensors headers, matching down/up pairs, cross-attention
+input dimensions, second CLIP encoder targets and recognized architecture metadata.
+An adapter targeting the input convolution must match the four- or nine-channel
+pipeline. Ambiguous, mismatched, unsupported, or malformed files are reported as
+skipped. Header compatibility is not a proof of all tensor shapes or target layers;
+actual loading must succeed. Only standard named A/B or down/up tensor pairs are
+supported; complete checkpoints, LoHa/LoKr/LyCORIS/DoRA, FLUX/SD3 and pickle files
+are not offered. Some adapters without enough architecture evidence will be skipped.
+
+```sh
+rastermoves generate -m sdxl --lora style.safetensors 0.8 --lora lighting.safetensors 0.4 --prompt "A glass garden" -o garden.png
+rastermoves edit input.png --checkpoint custom.safetensors --lora portraits/face.safetensors 0.7 --prompt "Portrait in soft lighting" -o edited.png
+```
+
+Each repeatable `--lora FILE WEIGHT` takes a relative filename and a finite float.
+Default GUI weight is 1.0; weights are independent, not normalized, and zero means
+no contribution. The loader uses Diffusers `load_lora_weights` with unique adapter
+names and `set_adapters` before device placement/offload. It does not merge weights
+into the checkpoint or retain adapters between runs. Selected file hashes, sizes,
+weights, components and PEFT version are recorded in provenance. Existing progress
+reports include validation, hashing, loading and activation. Local adapters require
+no network; base or ancillary downloads retain their existing offline semantics.
+Strict checksum mode rejects local LoRAs without publisher-pinned checksums, just
+as it rejects unmanifested local checkpoints. Review each model's own licence.
+All files under `models/lora/` remain ignored by Git.
+
 ## Examples
 
 ```sh

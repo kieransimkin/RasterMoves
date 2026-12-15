@@ -177,6 +177,22 @@ Local weights are reused; pinned configuration/tokenizer files and the SD1.5
 safety checker may still need downloading. Only the [checkpoint guide](models/checkpoints/README.md)
 is tracked under `models/`; all other model files remain ignored.
 
+Put standard SD1.5/SDXL `.safetensors` LoRA adapters in `models/lora/` (created on
+first scan). After choosing a built-in or local checkpoint, the diffusion wizard
+lists compatible LoRAs. Select any number, then set each weight independently on
+the next page (default 1.0). Continue without selecting any to skip the weights page.
+The CLI takes repeatable `--lora FILE WEIGHT` options, relative to the active cache's
+`lora/` directory, for example:
+
+```sh
+rastermoves generate -m sdxl --lora style.safetensors 0.8 --lora lighting.safetensors 0.4 --prompt "A glass garden" -o garden.png
+```
+
+Adapters remain local; every file in `models/lora/` is Git-ignored. The `refine`
+extra now includes PEFT. Family detection is based on tensor structure and recognized
+metadata, not filenames; loading still checks actual compatibility. Unrecognized or
+nonstandard formats are not offered. See [diffusion workflows](docs/DIFFUSION.md#local-lora-adapters).
+
 ## Desktop GUI
 
 The desktop opens a wizard asking **Improve existing image or generate a new one**.

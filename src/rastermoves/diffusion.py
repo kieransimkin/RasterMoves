@@ -23,6 +23,7 @@ from . import __version__
 from .checkpoints import resolve_checkpoint
 from .downloads import Downloader, sha256_file
 from .errors import UpscaleError, DownloadCancelled
+from .lora import LoraSelection, validate_selections, prepare_loras, load_loras
 from .network import atomic_json
 from .pipeline import _prepare
 from .refinement.diffusers_backend import component_files, _verify_hub_file, select_device, runtime_versions
@@ -64,8 +65,10 @@ class DiffusionOptions:
     precision: str = "auto"
     offload: str = "none"
     checkpoint: str | None = None
+    loras: tuple[LoraSelection, ...] = ()
 
     def validate(self):
+        validate_selections(self.loras)
         if self.mode not in MODES or self.model not in MODELS:
             raise UpscaleError("Choose generate, edit or repaint, and sd15 or sdxl.")
         if not isinstance(self.prompt, str) or not self.prompt.strip():
@@ -388,6 +391,11 @@ def _load_local_checkpoint(cls, options, kwargs, *, cache_dir, offline, strict_c
 
 
 def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, cancelled):
+    if options.loras:
+        _status(progress, "Checking selected local LoRA adapters and PEFT runtime")
+    _cancel(cancelled)
+    loras = prepare_loras(options, cache_dir, strict_checksums=strict_checksums)
+    _cancel(cancelled)
     _status(progress, "Importing PyTorch and Diffusers (first startup may take a while)")
     try:
         import torch
@@ -417,6 +425,21 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
         pipe = cls.from_pretrained(str(root), **kwargs)
     try:
         _cancel(cancelled)
+        if loras:
+            from importlib.metadata import version
+
+            def hash_lora(path, label):
+                report_bytes = _byte_progress(progress, f"Hashing {label}")
+
+                def on_bytes(done, total):
+                    _cancel(cancelled)
+                    report_bytes(done, total)
+
+                return sha256_file(path, progress=on_bytes)
+
+            inventory["loras"] = load_loras(pipe, loras, status=lambda message: _status(progress, message),
+                                           hash_file=hash_lora, cancel=lambda: _cancel(cancelled))
+            inventory["peft_version"] = version("peft")
         _status(progress, "Configuring VAE tiling and inference memory settings")
         pipe.enable_vae_tiling()
         if options.offload == "model":
@@ -576,6 +599,8 @@ def add_arguments(commands):
         p.add_argument("-o", "--output", type=Path, required=True)
         p.add_argument("-m", "--model", choices=MODELS, help="Built-in model family (default sd15; inferred for local checkpoints).")
         p.add_argument("--checkpoint", help="Relative .safetensors filename in the active cache/checkpoints folder.")
+        p.add_argument("--lora", nargs=2, action="append", default=[], metavar=("FILE", "WEIGHT"),
+                       help="Local .safetensors path relative to models/lora and independent weight; repeat to combine.")
         p.add_argument("--prompt", required=True)
         p.add_argument("--negative-prompt", default="")
         if mode == "generate":
@@ -603,7 +628,12 @@ def run_command(args):
         if model is not None and model != local.family:
             raise UpscaleError("--model does not match the local checkpoint architecture.")
         model = local.family
-    options = DiffusionOptions(mode=args.command, model=model or "sd15", checkpoint=checkpoint, **{key: getattr(args, key) for key in (
+    try:
+        loras = tuple(LoraSelection(name, float(weight)) for name, weight in getattr(args, "lora", ()))
+    except ValueError as exc:
+        raise UpscaleError("--lora requires FILE and a finite numeric WEIGHT.") from exc
+    options = DiffusionOptions(mode=args.command, model=model or "sd15", checkpoint=checkpoint,
+        loras=loras, **{key: getattr(args, key) for key in (
         "prompt", "negative_prompt", "steps", "guidance", "seed", "device", "precision", "offload")},
         width=getattr(args, "width", None), height=getattr(args, "height", None),
         strength=getattr(args, "strength", 0.65))

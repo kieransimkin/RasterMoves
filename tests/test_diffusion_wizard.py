@@ -42,6 +42,8 @@ def test_workflow_chooser_and_repaint_mask(root, tmp_path, monkeypatch):
     active.next()
     assert active.page == "model"
     active.next()
+    assert active.page == "loras"
+    active.next()
     assert active.page == "prompt"
     active.go_home()
     assert app.active is None
@@ -60,6 +62,8 @@ def test_generate_preview_without_download(root, tmp_path, monkeypatch):
     app.open_mode("generate")
     active = app.active
     assert active.page == "model"
+    active.next()
+    assert active.page == "loras"
     active.next()
     active.prompt_box.insert("1.0", "a blue square")
     active.next()
