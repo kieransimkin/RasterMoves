@@ -332,7 +332,13 @@ def _write_trigger_metadata(path, words, details):
     def identity(info):
         return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
-    original = path.stat()
+    # Windows path stat and descriptor fstat can report different file IDs
+    # for the very same file. Compare each API only with its own baseline.
+    original_path = path.stat()
+    with path.open("rb") as source:
+        original = os.fstat(source.fileno())
+    if not stat.S_ISREG(original.st_mode):
+        raise UpscaleError("Select a regular .safetensors LoRA file, not a symlink.")
     # Native validation checks tensor descriptors, offsets, and data length
     # without materialising tensors. Release the mapping before replacing on Windows.
     with safe_open(str(path), framework="np") as reader:
@@ -376,8 +382,13 @@ def _write_trigger_metadata(path, words, details):
                 raise UpscaleError("Updated LoRA metadata failed validation.")
         if os.name != "nt":
             temp.chmod(stat.S_IMODE(original.st_mode) & 0o777)
-        if path.is_symlink() or identity(path.stat()) != identity(original):
+        if path.is_symlink() or identity(path.stat()) != identity(original_path):
             raise UpscaleError("LoRA changed before replacing metadata.")
+        # Reopen the selected path and compare descriptor identities. Close
+        # the handle before atomic replacement (required on Windows).
+        with path.open("rb") as current:
+            if identity(os.fstat(current.fileno())) != identity(original):
+                raise UpscaleError("LoRA changed before replacing metadata.")
         os.replace(temp, path)
     finally:
         if temp is not None:

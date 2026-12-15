@@ -274,3 +274,50 @@ def test_failed_metadata_replace_keeps_original(tmp_path, monkeypatch):
         lora._write_trigger_metadata(path, ("trigger",), {})
     assert path.read_bytes() == before
     assert list(path.parent.iterdir()) == [path]
+
+
+def test_metadata_rewrite_compares_path_and_handle_ids_separately(tmp_path, monkeypatch):
+    path = write_adapter(tmp_path, "identity.safetensors")
+    before = path.read_bytes()
+    real_stat = Path.stat
+
+    class AlternateFileId:
+        def __init__(self, info):
+            self.info = info
+            self.st_ino = info.st_ino + 1
+            self.st_dev = info.st_dev + 1
+
+        def __getattr__(self, name):
+            return getattr(self.info, name)
+
+    def alternate_stat(self, *args, **kwargs):
+        result = real_stat(self, *args, **kwargs)
+        return AlternateFileId(result) if self == path else result
+
+    # Reproduce the Windows discrepancy without depending on a particular FS.
+    monkeypatch.setattr(Path, "stat", alternate_stat)
+    lora._write_trigger_metadata(path, ("trigger",), {})
+    after = path.read_bytes()
+    old_end = 8 + int.from_bytes(before[:8], "little")
+    new_end = 8 + int.from_bytes(after[:8], "little")
+    assert before[old_end:] == after[new_end:]
+    assert json.loads(after[8:new_end])["__metadata__"]["rastermoves.trigger_words"] == '["trigger"]'
+
+
+def test_metadata_rewrite_refuses_replaced_source(tmp_path, monkeypatch):
+    safetensors = pytest.importorskip("safetensors")
+    path = write_adapter(tmp_path, "original.safetensors")
+    replacement = write_adapter(tmp_path, "replacement.safetensors", metadata={"other": "keep"})
+    replacement_bytes = replacement.read_bytes()
+    real_open = safetensors.safe_open
+
+    def swap_during_validation(filename, *args, **kwargs):
+        if Path(filename).name.startswith("lora-meta-"):
+            replacement.replace(path)
+        return real_open(filename, *args, **kwargs)
+
+    monkeypatch.setattr(safetensors, "safe_open", swap_during_validation)
+    with pytest.raises(UpscaleError, match="changed before replacing"):
+        lora._write_trigger_metadata(path, ("trigger",), {})
+    assert path.read_bytes() == replacement_bytes
+    assert list(path.parent.iterdir()) == [path]
