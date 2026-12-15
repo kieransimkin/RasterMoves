@@ -220,9 +220,14 @@ rastermoves edit generated.png -m sdxl --prompt "The same observatory at dawn" -
 rastermoves repaint edited.png --mask mask.png -m sd15 --prompt "A blue telescope" -o repainted.png
 ```
 
-Edit processes the full image in one diffusion pipeline; repaint takes an opaque
-mask at source size (white = regenerate, black = keep exactly). Neither silently
-upscales or uses the tiled ControlNet refiner. Outputs are lossless PNG plus a JSON
+Edit uses a bounded, aspect-ratio-preserving diffusion canvas; Repaint processes
+large selections with surrounding context and keeps unselected source pixels
+exactly (white mask = regenerate, black = keep). Generate, Edit and Repaint use
+the model's default working long edge (512px for SD1.5, 1024px for SDXL, or the
+other model's recommended resolution) unless explicitly overridden. Final output
+size is independent; resizing back uses Lanczos, not an extra neural pass.
+Use the wizard's Working long edge setting or CLI `--working-edge 768` to reduce
+memory further. Outputs are lossless PNG plus a JSON
 provenance sidecar; see [diffusion workflows](docs/DIFFUSION.md) for model pins,
 settings, memory requirements, and examples. The CLI and diffusion wizard report
 cache checks, per-file downloads and checksum verification, model loading, device

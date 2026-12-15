@@ -33,6 +33,8 @@ from .native_catalog import NATIVE, NATIVE_ONLY
 from .native_backend import ENGINES, choose_engine, render_native
 from .special_diffusion import SPECIAL, pipeline_name, load_special
 from .pipeline import _prepare
+from .resolution import (check_source_size, plan_resolution, restore_resolution,
+                         validate_working_edge, working_images)
 from .refinement.diffusers_backend import component_files, _verify_hub_file, select_device, runtime_versions
 from .refinement.specs import BUILTINS, Component
 
@@ -85,6 +87,7 @@ class DiffusionOptions:
     loras: tuple[LoraSelection, ...] = ()
     backend: str = "auto"
     vram_gb: float = 0.0
+    working_edge: int = 0  # model default; output dimensions are independent
 
     def __post_init__(self):
         if self.guidance is None:
@@ -99,6 +102,7 @@ class DiffusionOptions:
 
     def validate(self):
         validate_selections(self.loras)
+        validate_working_edge(self.working_edge)
         if self.backend not in ENGINES:
             raise UpscaleError("Choose auto, sd.cpp or diffusers backend.")
         if isinstance(self.vram_gb, bool) or not isinstance(self.vram_gb, (int, float)) or not math.isfinite(self.vram_gb) or self.vram_gb < 0:
@@ -173,7 +177,7 @@ class DiffusionOptions:
                 if multiple == 8:
                     raise UpscaleError("Generation dimensions must be multiples of eight, at least 64 pixels.")
                 raise UpscaleError(f"Generation dimensions must be multiples of {multiple}, at least 64 pixels.")
-            _check_size(width, height)
+            check_source_size(width, height)
         if self.offload not in {"auto", "none", "model", "sequential", "group"}:
             raise UpscaleError("Choose auto, none, model, sequential or group CPU offload.")
         if self.precision not in {"auto", "fp16", "fp32", "bf16"}:
@@ -188,6 +192,15 @@ class DiffusionOptions:
 
     def size_multiple(self):
         return SPECIAL[self.model].multiple if self.model in SPECIAL else NATIVE[self.model].multiple if self.model in NATIVE_ONLY else 16 if self.model in FLUX_MODELS else 8
+
+    def effective_working_edge(self):
+        if self.working_edge:
+            return self.working_edge
+        if self.model in NATIVE_ONLY:
+            return NATIVE[self.model].resolution
+        if self.model in SPECIAL:
+            return SPECIAL[self.model].resolution
+        return 512 if self.model == "sd15" else 1024
 
     def dimensions(self):
         default = NATIVE[self.model].resolution if self.model in NATIVE_ONLY else 512 if self.model == "sd15" else 1024
@@ -420,16 +433,16 @@ def prepare_inputs(options, source=None, mask=None):
     if source is None or (options.mode == "repaint") != (mask is not None):
         raise UpscaleError("Edit needs an image; repaint needs an image and a mask.")
     with Image.open(source) as opened:
-        _check_size(*opened.size)
+        check_source_size(*opened.size)
         color, alpha, _ = _prepare(opened)
     size = color.size
     multiple = options.size_multiple()
     padded = tuple(max(64, (n + multiple - 1) // multiple * multiple) for n in size)
-    _check_size(*padded)
+    check_source_size(*size)
     binary = None
     if mask is not None:
         with Image.open(mask) as opened:
-            _check_size(*opened.size)
+            check_source_size(*opened.size)
             if (getattr(opened, "n_frames", 1) != 1 or opened.mode not in {"1", "L", "RGB"}
                     or "transparency" in opened.info):
                 raise UpscaleError("Use a single opaque grayscale/RGB mask.")
@@ -599,10 +612,48 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
 
 def render(options, *, source=None, mask=None, cache_dir=None, offline=False, strict_checksums=False,
            progress=None, cancelled=None):
-    """Return an image and provenance. No spatial tiles: edit/repaint see the full frame."""
+    """Plan a bounded canvas before either backend loads any model weights."""
     _status(progress, "Validating request and preparing image / mask")
-    color, alpha, binary, size, padded = prepare_inputs(options, source, mask)
+    original, alpha, full_mask, size, _ = prepare_inputs(options, source, mask)
     _cancel(cancelled)
+    plan = plan_resolution(size, edge=options.effective_working_edge(),
+                           multiple=options.size_multiple(),
+                           mask_bbox=full_mask.getbbox() if full_mask is not None else None)
+    color, binary = working_images(plan, original, full_mask)
+    if plan.cropped or plan.resized:
+        _status(progress, f"Output {size[0]}×{size[1]} · "
+                         f"inference {plan.padded_size[0]}×{plan.padded_size[1]}"
+                         + (" · selected region plus context" if plan.cropped else " · resized working image"))
+    _cancel(cancelled)
+    # Small images keep their established exact compositing/alpha behaviour.
+    # Larger images are reconstructed once at the outer boundary; both engines
+    # receive only the bounded working image and its associated binary mask.
+    transformed = plan.cropped or plan.resized
+    image, report = _render_prepared(options, color, None if transformed else alpha,
+                                    binary, plan.inference_size, plan.padded_size,
+                                    cache_dir=cache_dir, offline=offline,
+                                    strict_checksums=strict_checksums, progress=progress,
+                                    cancelled=cancelled)
+    _cancel(cancelled)
+    if transformed:
+        _status(progress, "Restoring requested output size and exact unselected source pixels")
+        image = restore_resolution(plan, image, original, alpha, full_mask)
+    _cancel(cancelled)
+    report.update(output_size=list(size), working_size=list(plan.padded_size),
+                  inference_size=list(plan.inference_size),
+                  padded_working_size=list(plan.padded_size),
+                  source_size=list(size) if original is not None else None,
+                  working_region=list(plan.region) if original is not None else None,
+                  working_edge=plan.edge, resized_for_inference=plan.resized,
+                  output_resampling="lanczos" if plan.resized else "none",
+                  source_alpha_preserved=alpha is not None)
+    return image, report
+
+
+def _render_prepared(options, color, alpha, binary, size, padded, *, cache_dir=None,
+                     offline=False, strict_checksums=False, progress=None, cancelled=None):
+    """Run either inference engine on a prepared, model-aligned bounded canvas."""
+    _check_size(*padded)
     engine, executable = choose_engine(options, cache_dir)
     if engine == "sd.cpp":
         return render_native(options, executable, color=color, alpha=alpha, binary=binary,
@@ -802,6 +853,8 @@ def add_arguments(commands):
             p.add_argument("--height", type=int)
         else:
             p.add_argument("--strength", type=float, help="Default 0.65 for img2img, 0.85 for repaint; not applicable to Kontext/Klein.")
+        p.add_argument("--working-edge", type=int, default=0,
+                       help="Maximum inference long edge; 0 uses model default. Final output size is independent.")
         p.add_argument("--steps", type=int, help="Model default: 4 for Schnell/distilled Klein, 50 for Klein Base, 30 otherwise.")
         p.add_argument("--guidance", type=float, help="Model default: SD 7.5, Dev 3.5, Kontext 2.5, Schnell 0, Klein distilled 1, Klein Base 4.")
         p.add_argument("--seed", type=int, default=0)
@@ -839,7 +892,8 @@ def run_command(args):
         loras=loras, **{key: getattr(args, key) for key in (
         "prompt", "negative_prompt", "steps", "guidance", "seed", "device", "precision", "offload")},
         width=getattr(args, "width", None), height=getattr(args, "height", None),
-        strength=strength, backend=getattr(args, "backend", "auto"), vram_gb=getattr(args, "vram_gb", 0))
+        strength=strength, backend=getattr(args, "backend", "auto"), vram_gb=getattr(args, "vram_gb", 0),
+        working_edge=getattr(args, "working_edge", 0))
     def progress(percent, message):
         prefix = f"[{percent:5.1f}%] " if percent is not None else ""
         print(prefix + message, file=sys.stderr, flush=True)

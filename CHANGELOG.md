@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Bound Generate/Edit/Repaint inference resolution independently of final dimensions for both engines; crop large repaint masks with context, preserve unselected pixels, and avoid oversized training crop intermediates.
 - Add private captioned training datasets, CUDA SD1.5/SDXL LoRA training, CLI and modal wizard with train-if-missing inference selection; keep all learned weights and provenance within each dataset.
 - Add native SD-Turbo, five additional Real-ESRGAN variants and updated descriptions for existing models and a dedicated SeedVR2/SUPIR still-image restoration wizard and CLI with model descriptions and provenance.
 - Add image generation and editing with FLUX.1 Schnell and FLUX.2 Klein 4B, 9B, Base 4B, Base 9B and 9B KV GGUF Q5_K_S, model-specific sampling defaults and Diffusers 0.38.0.

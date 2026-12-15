@@ -23,6 +23,7 @@ from .lora_ui import LoraPages
 from .mask_editor import MaskPages
 from .paths import cache_dir, project_root
 from .pipeline import _prepare
+from .resolution import check_source_size
 from .restoration import RESTORATION, SUPIR_PROMPT, RestorationOptions, run_restoration
 
 
@@ -144,6 +145,7 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.offload = tk.StringVar(root, "auto")
         self.backend = tk.StringVar(root, "auto")
         self.vram_gb = tk.StringVar(root, "0")
+        self.working_edge = tk.StringVar(root, "0")
         self.offline = tk.BooleanVar(root, False)
         self.strict = tk.BooleanVar(root, False)
         self.output_parent = tk.StringVar(root)
@@ -232,10 +234,12 @@ class DiffusionWizard(LoraPages, MaskPages):
 
     def set_source(self, path):
         path = Path(path).expanduser().resolve()
+        # Generative restoration has its own stricter whole-frame contract.
+        check = _check_size if self.mode == "restore" else check_source_size
         with Image.open(path) as opened:
-            _check_size(*opened.size)
+            check(*opened.size)
             color, _, _ = _prepare(opened)
-        _check_size(*color.size)
+        check(*color.size)
         self.source, self.source_image = path, color
         self.mask = Image.new("L", color.size) if self.mode == "repaint" else None
         self.reset_mask_editor()
@@ -460,12 +464,18 @@ class DiffusionWizard(LoraPages, MaskPages):
         options = [("Steps", self.steps, None), ("Guidance", self.guidance, None), ("Seed", self.seed, None),
                    ("Backend", self.backend, backend_choices), ("Device", self.device, device_choices),
                    ("Precision", self.precision, precision_choices), ("Memory offload", self.offload, offload_choices)]
+        options.append(("Working long edge (0=auto)", self.working_edge, None))
+        default_edge = DiffusionOptions(mode=self.mode, model=family).effective_working_edge()
+        ttk.Label(content, text=f"Auto inference long edge: {default_edge}px. Large outputs are resized back "
+                  "with Lanczos (not a neural upscale). Repaint uses the selected region plus context "
+                  "when the source is large, and keeps all unselected source pixels.",
+                  wraplength=740).pack(anchor="w", pady=(2, 6))
         if native:
             options.append(("Native VRAM GiB (0=auto)", self.vram_gb, None))
         if fixed_guidance:
             options = [item for item in options if item[0] != "Guidance"]
         if self.mode == "generate":
-            options = [("Width", self.width, None), ("Height", self.height, None)] + options
+            options = [("Output width", self.width, None), ("Output height", self.height, None)] + options
         elif not is_reference:
             options.insert(0, ("Denoise strength", self.strength, None))
         for i, (label, var, choices) in enumerate(options):
@@ -582,6 +592,7 @@ class DiffusionWizard(LoraPages, MaskPages):
                                 device=self.device.get(),
                                 precision=self.precision.get(), offload=self.offload.get(),
                                 backend=self.backend.get(), vram_gb=float(self.vram_gb.get()),
+                                working_edge=int(self.working_edge.get()),
                                 width=int(self.width.get()) if self.mode == "generate" else None,
                                 height=int(self.height.get()) if self.mode == "generate" else None).validate()
 

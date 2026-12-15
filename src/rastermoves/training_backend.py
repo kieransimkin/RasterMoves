@@ -60,7 +60,12 @@ def _encode_samples(pipe, items, options, torch, device, dtype, generator, progr
                 scale = resolution / min(ow, oh)
                 rw, rh = max(resolution, round(ow * scale)), max(resolution, round(oh * scale))
                 left, top = (rw - resolution) // 2, (rh - resolution) // 2
-                crop = color.resize((rw, rh), Image.Resampling.LANCZOS).crop((left, top, left + resolution, top + resolution))
+                # Resize only the source region that maps to the training crop.
+                # A very wide panorama must not create a huge resized temporary
+                # merely to throw away most of it. Preserve the SDXL crop IDs.
+                box = (left * ow / rw, top * oh / rh,
+                       (left + resolution) * ow / rw, (top + resolution) * oh / rh)
+                crop = color.resize((resolution, resolution), Image.Resampling.LANCZOS, box=box)
                 pixels = torch.from_numpy(np.array(crop, dtype=np.float32) / 127.5 - 1).permute(2, 0, 1)[None].to(device)
                 def latent(image):
                     return (pipe.vae.encode(image).latent_dist.sample(generator=generator)

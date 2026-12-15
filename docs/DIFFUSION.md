@@ -262,11 +262,32 @@ existing global `--cache-dir` option precedes the subcommand. For example:
 rastermoves --cache-dir ./models generate --offline --prompt "A glass garden" -o offline.png
 ```
 
-Edit and repaint process the full frame, not independent spatial tiles. Images
-are edge-padded to the next multiple of eight for SD or 16 for FLUX (minimum 64 pixels), then cropped
-back without resampling. Only 8-bit still images are accepted. There is a hard
-4096-pixel bound per axis; actual usable dimensions depend on hardware. The
-upscaler and optional ControlNet Tile refiner retain their existing behavior.
+Generate, Edit and Repaint separate output dimensions from inference dimensions.
+Auto working resolution uses the model's recommended long edge (SD1.5: 512px,
+SDXL: 1024px). Override with `--working-edge N` (64–4096, or 0 for Auto)
+or the wizard's Working long edge field. Large images are reduced proportionally
+and edge-padded to the model's alignment, with a minimum padded dimension of 64.
+Small images retain their previous inference geometry. The cap includes padding.
+For example, a 4000×3000 SDXL edit uses a 1024×768 working canvas by default;
+the final PNG is resized to 4000×3000 using Lanczos. This is not neural upscaling
+and cannot recover the detail discarded during working-image reduction.
+
+Repaint on a large source crops around the full mask bounding box with context,
+then reduces that region only if necessary. Disjoint selections share a region;
+conservative mask reduction retains thin marks. After inference the result is
+composited through the original full-resolution mask, preserving normalized RGB
+pixels outside the selection and restoring the original alpha channel. A smaller
+mask may therefore retain full source detail without processing the whole frame.
+
+Source and output sizes are limited to 16384 pixels per axis and 64 Mi pixels;
+working dimensions remain limited to 4096 pixels per axis. Only 8-bit still
+inputs are accepted. Both sd.cpp and Diffusers use the same planner. The report
+records source size, inference size, padded working size, working region, output
+size, and whether Lanczos resampling was used. These are resolution budgets,
+not measured GPU memory guarantees. The ordinary tiled upscaler, ControlNet
+Tile refiner, and dedicated SeedVR2/SUPIR restoration limits are unchanged.
+Training retains original images and resamples the selected crop directly into
+its existing bounded training resolution without creating a large intermediate.
 For SD, CUDA is preferred, then MPS, then CPU; automatic precision is FP16 on CUDA
 and FP32 otherwise. CPU offload (`model` or `sequential`) is a CUDA-only option.
 All FLUX GGUF models require CUDA and default to BF16 and group offload instead.
