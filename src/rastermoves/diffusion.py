@@ -124,8 +124,16 @@ class DiffusionOptions:
                 raise UpscaleError("Negative prompt text is not supported by this model recipe.")
         elif self.model in SPECIAL:
             spec = SPECIAL[self.model]
-            if self.backend == "sd.cpp" or self.checkpoint or self.loras:
-                raise UpscaleError("This model uses its official Diffusers pipeline; local SD checkpoints/LoRAs do not apply.")
+            if self.backend == "sd.cpp" or self.checkpoint:
+                raise UpscaleError("This model uses its official Diffusers pipeline; local SD checkpoints do not apply.")
+            if self.loras:
+                from .special_training import supports_training
+                from .training import TRAINING_PREFIX
+                if not supports_training(self.model, self.mode) or any(
+                        not selection.name.startswith(TRAINING_PREFIX) for selection in self.loras):
+                    raise UpscaleError("This model accepts only its own compatible trained dataset adapters.")
+                if self.device.startswith(("vulkan", "metal")):
+                    raise UpscaleError("Trained special-image LoRAs require the Diffusers backend, not a native GPU device.")
             if self.precision not in {"auto", "bf16", "fp32"} or self.offload not in {"auto", "model", "sequential", "none"}:
                 raise UpscaleError("Use BF16/FP32 and CUDA model or sequential offload for this model.")
             if not spec.negative and self.negative_prompt.strip():

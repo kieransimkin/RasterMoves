@@ -13,9 +13,48 @@ Wan 2.1 1.3B and LTX 2B v0.9.5 use video flow-matching LoRAs; AnimateDiff-Lightn
 uses a spatial appearance LoRA on the frozen SD1.5 + Lightning motion model.
 Choose Generate in Training; these reuse the exact same dataset folders. See
 [video training and generation](VIDEO_GENERATION.md#train-from-an-existing-dataset).
-FLUX.3, FLUX Fill, Z-Image, SANA and restoration models still need compatible
-trainers and inference adapters.
+SANA 600M (512px), SANA 1.5 1.6B/4.8B and Z-Image Base (Diffusers) also have
+captioned attention LoRA training. Z-Image reuses its concept/style adapter in
+Generate, Edit and Repaint; this is not paired-edit or mask-specific training.
+SANA supports Generate. Distilled SANA Sprint and Z-Image Turbo, FLUX.3, FLUX Fill,
+native-only recipes and restoration models still need appropriate trainers or
+compatible adapter routes.
 Full-weight fine-tuning and other methods are not implemented in this milestone.
+
+## SANA and Z-Image training
+
+Use the existing dataset directly. No image or caption copies are needed:
+
+```sh
+rastermoves training run portraits -m sana-0.6b-512 --steps 10 --rank 8 --resolution 512
+rastermoves generate -m sana-0.6b-512 --dataset portraits 0.8 --prompt "myportrait in a garden" -o sana.png
+rastermoves training run portraits -m sana-1-5-1.6b --steps 600 --rank 8 --resolution 512
+# On a larger GPU:
+rastermoves training run portraits -m z-image-base-diffusers --steps 600 --rank 8 --resolution 512
+rastermoves edit input.png -m z-image-base-diffusers --dataset portraits 0.8 --prompt "myportrait in a garden" -o edit.png
+```
+
+The four non-distilled recipes train FP32 LoRA A/B matrices with rank=alpha,
+AdamW, BF16 CUDA, batch size one and gradient checkpointing. Frozen caption
+encoders run on the CPU; their features and frozen VAE image latents are cached
+in host RAM. SANA uses flow velocity `noise - clean` at the model's scaled
+scheduler time. Z-Image uses reverse normalized time and negates the model's
+prediction before the same loss, with its VAE shift/scaling and list-shaped
+latents. Model revisions are pinned via the same verified snapshot manifests
+used for inference. The standard paired safetensors are additionally bound to
+the exact dataset run and model revision; arbitrary external special-image
+adapters are not accepted. Multiple selected datasets retain independent weights.
+
+On an 8 GB RTX 4060 Ti, start with SANA 600M or 1.6B at 256–512px/rank 8.
+These are starting targets, not measured VRAM guarantees. The 4.8B SANA and
+6B Z-Image denoisers alone exceed 8 GB in BF16; their training requires a larger
+GPU in this implementation. Inference CPU offload is not training offload.
+The 600M recipe downloads default checkpoint files only (no duplicate FP16
+variants); model files remain in `models/`. All training outputs remain in
+`training/<dataset>/runs/`. See the upstream
+[SANA example](https://github.com/huggingface/diffusers/blob/v0.38.0/examples/dreambooth/train_dreambooth_lora_sana.py)
+and [Z-Image example](https://github.com/huggingface/diffusers/blob/v0.38.0/examples/dreambooth/train_dreambooth_lora_z_image.py).
+Full pretrained CUDA training and inference quality require target hardware validation.
 
 ## Dataset storage
 

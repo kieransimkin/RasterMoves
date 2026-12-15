@@ -233,7 +233,7 @@ class TrainingDialog:
         self.back_button.configure(state="normal")
         self.next_button.configure(text="Train!", state="normal")
         ttk.Label(self.body, text=f"Dataset: {self.dataset.get()} · outputs remain inside its runs/ folder", wraplength=740).pack(anchor="w", pady=4)
-        ttk.Label(self.body, text="Train SD, FLUX or video attention LoRAs on CUDA. For video, choose Generate, start at 256px / 9 clip frames / rank 8. Stills learn appearance; real clips provide motion. AnimateDiff adapts spatial attention only; distilled models may lose few-step quality. Full frozen denoisers must fit in VRAM.", wraplength=740).pack(anchor="w", pady=(0, 8))
+        ttk.Label(self.body, text="Train SD, FLUX, SANA, Z-Image or video attention LoRAs on CUDA. Start with SANA 600M or 1.6B at 512px/rank 8; video at 256px/9 frames. Real clips teach motion; AnimateDiff adapts appearance only. Full frozen denoisers must fit in VRAM; Z-Image and SANA 4.8B need larger cards.", wraplength=740).pack(anchor="w", pady=(0, 8))
         fields = ttk.Frame(self.body)
         fields.pack(fill="x")
         fields.columnconfigure(1, weight=1)
@@ -272,8 +272,9 @@ class TrainingDialog:
 
     def update_precision_choices(self):
         from .flux import FLUX_MODELS
+        from .special_training import SPECIAL_TRAINABLE
         is_video = self.model.get() in VIDEO_MODELS
-        choices = ("auto", "bf16") if is_video else ("auto", "bf16", "fp32") if self.model.get() in FLUX_MODELS else ("auto", "bf16", "fp16", "fp32")
+        choices = ("auto", "bf16") if is_video or self.model.get() in SPECIAL_TRAINABLE else ("auto", "bf16", "fp32") if self.model.get() in FLUX_MODELS else ("auto", "bf16", "fp16", "fp32")
         self.video_frames_entry.configure(state="normal" if is_video else "disabled")
         self.precision_picker.configure(values=choices)
         if self.precision.get() not in choices:

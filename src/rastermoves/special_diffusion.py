@@ -32,6 +32,7 @@ class Special:
     negative: bool = True
     fixed_guidance: bool = False
     resolution: int = 1024
+    default_weights_only: bool = False
 
     def describe(self):
         return (f"{self.label}\nStrengths: {self.strengths}\nLimitations: {self.weaknesses}\n"
@@ -40,6 +41,11 @@ class Special:
 
 
 SPECIAL = {
+    "sana-0.6b-512": Special("Efficient-Large-Model/Sana_600M_512px_diffusers", "SANA 600M · 512px",
+        ("generate",), "Compact non-distilled generator; small attention LoRAs and quick iteration.",
+        "Lower native resolution; less capable on complex scenes and text.",
+        "8 GB starting target with model/sequential offload; training VRAM must be measured.",
+        20, 4.5, 32, resolution=512, default_weights_only=True),
     "z-image-turbo-diffusers": Special("Tongyi-MAI/Z-Image-Turbo", "Z-Image Turbo · Diffusers BF16",
         ("generate", "edit", "repaint"), "Fast generation; conventional img2img and mask-limited repaint.",
         "Full precision weights require offloading; no negative prompt on the distilled variant.",
@@ -76,6 +82,11 @@ def _allowed(name):
     return bool(re.fullmatch(r"(?:scheduler|text_encoder|tokenizer|transformer|vae)/[\w.-]+\.(?:json|txt|model|safetensors|spm)", name))
 
 
+def _recipe_allowed(spec, filename):
+    return _allowed(filename) and not (getattr(spec, "default_weights_only", False)
+        and re.search(r"\.(?:fp16|bf16|fp32)(?:[.-]|$)", filename))
+
+
 def _manifest(spec, cache, offline):
     p = cache / "native-manifests" / ("snapshot-" + hashlib.sha256(spec.repo.encode()).hexdigest() + ".json")
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -89,7 +100,7 @@ def _manifest(spec, cache, offline):
             info = HfApi().model_info(spec.repo, files_metadata=True)
             files = []
             for f in info.siblings:
-                if _allowed(f.rfilename):
+                if _recipe_allowed(spec, f.rfilename):
                     lfs = _get(f, "lfs")
                     files.append({"filename": f.rfilename, "sha256": _get(lfs, "sha256") if lfs else None,
                                   "blob_id": _get(f, "blob_id"), "size": _get(f, "size")})
@@ -107,7 +118,7 @@ def _validate_manifest(spec, record):
     names = set()
     for f in record["files"]:
         name = f.get("filename", "")
-        if (not _allowed(name) or name in names or not (re.fullmatch(r"[0-9a-f]{64}", f.get("sha256") or "")
+        if (not _recipe_allowed(spec, name) or name in names or not (re.fullmatch(r"[0-9a-f]{64}", f.get("sha256") or "")
                 or (not name.endswith(".safetensors") and re.fullmatch(r"[0-9a-f]{40}", f.get("blob_id") or "")))):
             raise UpscaleError(f"Unsafe or unverifiable image model file: {name}")
         names.add(name)
@@ -174,6 +185,9 @@ def acquire_data_snapshot(spec, cache_dir, offline, *, validate, status, byte_pr
 def load_special(options, *, cache_dir, offline, strict_checksums, progress, cancelled):
     from .diffusion import _status, _byte_progress, _hub_progress_class, _cancel
     from .refinement.diffusers_backend import select_device
+    from .lora import prepare_loras
+    from .special_training import load_special_adapters
+    prepare_loras(options, cache_dir, strict_checksums=strict_checksums)
     import torch
     import diffusers
     cls = getattr(diffusers, pipeline_name(options.model, options.mode))
@@ -195,6 +209,9 @@ def load_special(options, *, cache_dir, offline, strict_checksums, progress, can
     status(f"Loading {SPECIAL[options.model].label} · {precision}")
     pipe = cls.from_pretrained(str(root), torch_dtype=getattr(torch, "bfloat16" if precision == "bf16" else "float32"),
                                local_files_only=True, use_safetensors=True, low_cpu_mem_usage=True)
+    if options.loras:
+        inventory["loras"] = load_special_adapters(pipe, options.model, options.loras, cache_dir,
+            progress=progress, cancel=cancel, torch=torch, dtype=pipe.transformer.dtype)
     if hasattr(pipe.vae, "enable_tiling"):
         pipe.vae.enable_tiling()
     if offload == "model":

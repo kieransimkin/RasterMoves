@@ -225,7 +225,11 @@ or `rastermoves training`. Every dataset is self-contained under
 learned `.safetensors` weights. SD1.5/SDXL LoRA training supports base, local and
 inpainting checkpoints using CUDA. FLUX.1 Dev/Schnell/Kontext and FLUX.2 Klein
 variants support captioned-image concept/style LoRAs on frozen GGUF bases;
-training requires more VRAM than inference. Select a dataset on the inference LoRA page
+training requires more VRAM than inference. SANA 600M (512px), SANA 1.5 1.6B/4.8B
+and Z-Image Base also support captioned concept/style LoRAs using their official
+Diffusers checkpoints. The new 600M model is the smallest SANA training option;
+4.8B and Z-Image Base require more VRAM for training than an 8 GB card normally provides.
+Select a dataset on the inference LoRA page
 (or `--dataset NAME WEIGHT`): a missing or stale adapter opens the training flow;
 completed weights are reused from their dataset, never copied into `models/lora/`.
 See [training workflows](docs/TRAINING.md) for commands, hardware guidance and

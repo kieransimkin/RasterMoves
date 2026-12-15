@@ -28,8 +28,9 @@ from .paths import cache_dir as resolve_cache
 
 from .flux import FLUX_MODELS, KONTEXT_MODEL, flux_spec, resolve_flux_component
 from .video_generation import VIDEO_MODELS, LIGHTNING
+from .special_training import SPECIAL_TRAINABLE, supports_training as special_supports_training
 
-TRAINABLE = ("sd15", "sdxl", *FLUX_MODELS, *VIDEO_MODELS)
+TRAINABLE = ("sd15", "sdxl", *FLUX_MODELS, *VIDEO_MODELS, *SPECIAL_TRAINABLE)
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_SUFFIXES = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
 TRAINING_PREFIX = "training:"
@@ -241,6 +242,8 @@ def require_captioned(folder, *, include_video=False):
 
 def training_supported(model, mode="generate"):
     # Only recipes with both a trainer and a compatible inference loader.
+    if model in SPECIAL_TRAINABLE:
+        return special_supports_training(model, mode)
     if model in VIDEO_MODELS:
         return mode == "generate"
     if model in FLUX_MODELS:
@@ -249,11 +252,15 @@ def training_supported(model, mode="generate"):
 
 
 def training_route(model, mode):
+    if model in SPECIAL_TRAINABLE:
+        return "generate"  # Z-Image uses one concept adapter for all three workflows.
     return "edit" if model == KONTEXT_MODEL else "repaint" if mode == "repaint" else "generate"
 
 
 def training_resolution(model):
     # Keep training at a conservative starting size on consumer GPUs.
+    if model in SPECIAL_TRAINABLE:
+        return 512
     if model in VIDEO_MODELS:
         return 256
     return 512 if model == "sd15" or model in FLUX_MODELS else 768
@@ -263,6 +270,11 @@ def target_identity(model, checkpoint, mode, cache_dir=None, *, full=False, canc
     if not training_supported(model, mode):
         raise UpscaleError(f"No training provider and compatible adapter loader for {model} / {mode} yet.")
     route = training_route(model, mode)
+    if model in SPECIAL_TRAINABLE:
+        if checkpoint:
+            raise UpscaleError("SANA/Z-Image training requires the pinned catalogued base.")
+        from .special_training import special_identity
+        return special_identity(model, cache_dir, offline=offline or not full, cancel=cancel)
     if model in VIDEO_MODELS:
         if checkpoint:
             raise UpscaleError("Video training requires the pinned catalogued recipe.")
@@ -340,7 +352,7 @@ def ready_adapter(name, model, checkpoint, mode, cache_dir=None):
     except UpscaleError:
         if model in FLUX_MODELS and flux_spec(model).component is None:
             return None  # KV's auxiliary pin can be established by training.
-        if model in VIDEO_MODELS:
+        if model in (*VIDEO_MODELS, *SPECIAL_TRAINABLE):
             return None  # No usable pinned identity; training must resolve/validate it.
         raise
     stamp = dataset_stamp(folder, include_video=model in VIDEO_MODELS)
@@ -381,7 +393,10 @@ class TrainingOptions:
 
     def validate(self):
         if not training_supported(self.model, self.mode):
-            raise UpscaleError("No supported LoRA training recipe for this model/workflow. FLUX supports captioned subject/style training, not masked repaint.")
+            raise UpscaleError("No supported LoRA training recipe for this model/workflow.")
+        if self.model in SPECIAL_TRAINABLE:
+            if self.checkpoint or self.precision not in {"auto", "bf16"}:
+                raise UpscaleError("SANA/Z-Image training requires the pinned base and BF16-capable CUDA.")
         if self.model in VIDEO_MODELS:
             spec = VIDEO_MODELS[self.model]
             if self.checkpoint or self.precision not in {"auto", "bf16"}:
@@ -415,6 +430,7 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
     from .training_backend import train_sd_lora
     from .flux_training import train_flux_lora
     from .video_training import train_video_lora
+    from .special_training import train_special_lora
     from .lora import inspect_lora
     options.validate()
     folder = dataset_dir(name, cache_dir)
@@ -453,7 +469,8 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
             # Snapshot the exact caption set for audit/reproduction; originals
             # remain in images/ (no copies of trained weights outside this run).
             atomic_json(run / "captions.json", [{"image": s.path.name, "caption": s.caption} for s in items])
-            trainer = train_video_lora if is_video else train_flux_lora if options.model in FLUX_MODELS else train_sd_lora
+            trainer = (train_special_lora if options.model in SPECIAL_TRAINABLE else
+                       train_video_lora if is_video else train_flux_lora if options.model in FLUX_MODELS else train_sd_lora)
             inventory = trainer(options, items, partial, trigger=trigger, cache_dir=cache_dir,
                                 offline=offline, progress=report, cancel=cancel)
             cancel()

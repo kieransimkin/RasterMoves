@@ -1,0 +1,346 @@
+"""Captioned LoRA recipes for non-distilled SANA and Z-Image checkpoints.
+
+The project-local snapshot manifest is the source of model identity. SANA
+predicts noise-minus-clean at scheduler time; Z-Image uses reverse time and
+opposite velocity. No inference offload hooks are used on a trainable model.
+"""
+from __future__ import annotations
+
+import gc
+import inspect
+import json
+import random
+import re
+
+from PIL import Image, ImageOps
+
+from .errors import UpscaleError
+
+SANA_MODELS = ("sana-0.6b-512", "sana-1-5-1.6b", "sana-1-5-4.8b")
+Z_IMAGE = "z-image-base-diffusers"
+SPECIAL_TRAINABLE = (*SANA_MODELS, Z_IMAGE)
+FORMAT = "rastermoves-special-lora-v1"
+
+
+def special_identity(model, cache_dir=None, *, offline=True, cancel=lambda: None):
+    from .downloads import Downloader
+    from .special_diffusion import SPECIAL, _manifest
+
+    if model not in SPECIAL_TRAINABLE:
+        raise UpscaleError(f"No supported special image trainer for {model}.")
+    dl = Downloader(cache_dir, offline=offline)
+    cancel()
+    record = _manifest(SPECIAL[model], dl.root, dl.offline)
+    cancel()
+    return {"family": model, "mode": "generate", "repo_id": record["repo"],
+            "revision": record["revision"]}
+
+
+def supports_training(model, mode):
+    return (model in SANA_MODELS and mode == "generate") or (
+        model == Z_IMAGE and mode in {"generate", "edit", "repaint"})
+
+
+def is_target(model, name):
+    if model in SANA_MODELS:
+        return bool(re.fullmatch(r"transformer_blocks\.\d+\.attn[12]\.to_[qkv]", name))
+    if model == Z_IMAGE:
+        return bool(re.fullmatch(r"(?:layers|noise_refiner|context_refiner)\.\d+\.attention\.to_(?:[qkv]|out\.0)", name))
+    return False
+
+
+def inspect_special_header(reader, metadata):
+    """Validate only header names, identity and matrix shapes, not tensor payloads."""
+    model = metadata.get("rastermoves.special_model")
+    if metadata.get("rastermoves.format") != FORMAT or model not in SPECIAL_TRAINABLE:
+        raise UpscaleError("Unknown special image LoRA model or format.")
+    try:
+        target = json.loads(metadata["rastermoves.special_identity"])
+        if (not isinstance(target, dict) or target.get("family") != model or target.get("mode") != "generate"
+                or not isinstance(target.get("repo_id"), str)
+                or not re.fullmatch(r"[0-9a-f]{40}", target.get("revision", ""))):
+            raise ValueError("incorrect identity")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise UpscaleError("Invalid special image adapter base identity.") from exc
+    keys, used, names = set(reader.keys()), set(), []
+    for key in sorted(keys):
+        if not key.startswith("transformer.") or not key.endswith(".lora_A.weight"):
+            continue
+        stem = key.removesuffix(".lora_A.weight")
+        name = stem.removeprefix("transformer.")
+        partner = stem + ".lora_B.weight"
+        if not is_target(model, name) or partner not in keys:
+            raise UpscaleError("Unsupported special image LoRA target or incomplete pair.")
+        a, b = reader.get_slice(key).get_shape(), reader.get_slice(partner).get_shape()
+        if len(a) != 2 or len(b) != 2 or not 1 <= a[0] <= 128 or a[0] != b[1] or min(a[1], b[0]) < 1:
+            raise UpscaleError("Invalid special image LoRA matrix dimensions.")
+        used.update((key, partner))
+        names.append(name)
+    if not names or keys != used:
+        raise UpscaleError("Missing or unexpected special image LoRA tensors.")
+    return model, names
+
+
+def adapter_metadata(model, identity, trigger, steps):
+    return {"rastermoves.format": FORMAT, "rastermoves.special_model": model,
+            "rastermoves.special_identity": json.dumps(identity, sort_keys=True),
+            "rastermoves.training_steps": str(steps),
+            "rastermoves.trigger_words": json.dumps([trigger] if trigger else [])}
+
+
+def load_special_adapters(pipe, model, selections, cache_dir, *, progress, cancel, torch, dtype):
+    """Verify published dataset weights and load standard Diffusers/PEFT LoRAs.
+
+    Adapters are not fused. Explicit names and independent finite weights retain
+    the existing image workflow's multi-adapter semantics.
+    """
+    from safetensors import safe_open
+    from safetensors.torch import load_file
+    from .downloads import sha256_file
+    from .training import resolve_trained_adapter, _adapter_record
+    from .lora import validate_selections
+
+    if not selections:
+        return []
+    validate_selections(selections)
+    identity = special_identity(model, cache_dir, offline=True, cancel=cancel)
+    records, adapter_names, weights = [], [], []
+    for i, selection in enumerate(selections, 1):
+        cancel()
+        path = resolve_trained_adapter(selection.name, cache_dir, family=model, mode="generate", verify_target=True)
+        _, _, manifest = _adapter_record(selection.name, cache_dir)
+        before = path.stat()
+        digest = sha256_file(path, progress=lambda *_: cancel())
+        if digest != manifest.get("adapter_sha256"):
+            raise UpscaleError("Special image adapter checksum changed; retrain the dataset.")
+        with safe_open(str(path), framework="pt", device="cpu") as reader:
+            meta = reader.metadata() or {}
+            family, names = inspect_special_header(reader, meta)
+            if family != model or json.loads(meta["rastermoves.special_identity"]) != identity:
+                raise UpscaleError("Special image adapter is for another pinned base.")
+        state = load_file(str(path), device="cpu")
+        after = path.stat()
+        if path.is_symlink() or (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+            raise UpscaleError("Special image adapter changed while loading.")
+        for name in names:
+            try:
+                projection = pipe.transformer.get_submodule(name)
+                # PEFT may already have wrapped this projection for an earlier adapter.
+                projection = projection.get_base_layer() if hasattr(projection, "get_base_layer") else projection
+                a, b = (state[f"transformer.{name}.lora_{letter}.weight"] for letter in ("A", "B"))
+                valid = (isinstance(projection, torch.nn.Linear) and a.shape[1] == projection.in_features
+                         and b.shape[0] == projection.out_features and all(
+                             tensor.is_floating_point() and torch.isfinite(tensor).all().item()
+                             and torch.isfinite(tensor.to(dtype)).all().item() for tensor in (a, b)))
+            except (AttributeError, KeyError) as exc:
+                raise UpscaleError(f"Special image adapter projection not found: {name}") from exc
+            if not valid:
+                raise UpscaleError(f"Invalid special image adapter tensors: {name}")
+        if progress:
+            progress(None, f"Loading {selection.name} · weight {selection.weight:g}")
+        adapter_name = f"rastermoves_special_{i}"
+        # Load the checked tensor dictionary, not a path that could change after
+        # verification. No arbitrary external adapter format or pickle fallback.
+        pipe.load_lora_weights(state, adapter_name=adapter_name)
+        if adapter_name not in pipe.get_list_adapters().get("transformer", ()):
+            raise UpscaleError("Special image adapter was not loaded into the transformer.")
+        records.append({"name": selection.name, "weight": selection.weight, "sha256": digest,
+                        "adapter_name": adapter_name, "family": model, "components": ["transformer"],
+                        "publisher_verified": False})
+        adapter_names.append(adapter_name)
+        weights.append(selection.weight)
+    pipe.set_adapters(adapter_names, adapter_weights=weights)
+    return records
+
+
+def _sana_prompt(pipe, text):
+    # Match the inference pipeline's pinned prompt preprocessing rather than
+    # inventing another caption template. Diffusers 0.38.0 exposes this default.
+    instruction = inspect.signature(type(pipe).__call__).parameters["complex_human_instruction"].default
+    return pipe.encode_prompt(text, device="cpu", do_classifier_free_guidance=False,
+                              complex_human_instruction=instruction)
+
+
+def encode_samples(pipe, items, options, torch, device, dtype, progress, cancel, trigger):
+    """Cache frozen caption features and architecture-specific latents on CPU."""
+    import numpy as np
+    from .pipeline import _prepare
+
+    z = options.model == Z_IMAGE
+    encoder = pipe.text_encoder.requires_grad_(False).eval().to("cpu", dtype=dtype)
+    text = []
+    with torch.no_grad():
+        for i, sample in enumerate(items, 1):
+            cancel()
+            caption = sample.caption
+            if trigger and trigger.casefold() not in caption.casefold():
+                caption = f"{trigger}, {caption}"
+            progress(100 * (i - 1) / len(items), f"Encoding captions on CPU · {i}/{len(items)}")
+            if z:
+                embeds, _ = pipe.encode_prompt(caption, device="cpu", do_classifier_free_guidance=False)
+                text.append(([e.detach().to(device="cpu", dtype=dtype) for e in embeds], None))
+            else:
+                embeds, mask, _, _ = _sana_prompt(pipe, caption)
+                text.append((embeds.detach().to(device="cpu", dtype=dtype), mask.detach().cpu()))
+    # Keep the large text encoder out of VRAM entirely (especially Qwen3).
+    del encoder
+    vae = pipe.vae.requires_grad_(False).eval()
+    vae_dtype = torch.float32 if z else dtype
+    vae.to(device, dtype=vae_dtype)
+    if callable(getattr(vae, "enable_tiling", None)):
+        vae.enable_tiling()
+    result = []
+    try:
+        with torch.no_grad():
+            for i, (sample, (embeds, mask)) in enumerate(zip(items, text), 1):
+                cancel()
+                progress(100 * (i - 1) / len(items), f"Encoding image latents · {i}/{len(items)}")
+                with Image.open(sample.path) as opened:
+                    color, _, _ = _prepare(opened)
+                crop = ImageOps.fit(color.convert("RGB"), (options.resolution, options.resolution), Image.Resampling.LANCZOS)
+                pixels = torch.from_numpy(np.array(crop, dtype=np.float32) / 127.5 - 1).permute(2, 0, 1)[None].to(device, vae_dtype)
+                encoded = vae.encode(pixels)
+                if z:
+                    clean = (encoded.latent_dist.mode() - vae.config.shift_factor) * vae.config.scaling_factor
+                else:
+                    clean = encoded.latent * vae.config.scaling_factor
+                if not torch.isfinite(clean).all().item():
+                    raise UpscaleError("Non-finite image latents; the VAE or training precision is incompatible.")
+                result.append((clean.detach().to(device="cpu", dtype=dtype), embeds, mask))
+    finally:
+        vae.to("cpu")
+        torch.cuda.empty_cache()
+    return result
+
+
+def predict_flow(transformer, model, noisy, sigma, embeds, mask, torch):
+    """Map the shared continuous flow variable into each denoiser's convention."""
+    if model == Z_IMAGE:
+        # Official Z-Image forward accepts [C,1,H,W] tensors and normalized
+        # reverse time; its raw velocity has the opposite sign to SANA.
+        images = list(noisy.unsqueeze(2).unbind(0))
+        result = transformer(images, 1 - sigma, embeds, return_dict=False)[0]
+        return -torch.stack(result, dim=0).squeeze(2)
+    return transformer(hidden_states=noisy, encoder_hidden_states=embeds,
+                       encoder_attention_mask=mask,
+                       timestep=sigma * 1000 * transformer.config.timestep_scale,
+                       return_dict=False)[0]
+
+
+def optimize_special(transformer, data, parameters, options, torch, device, dtype, generator, progress, cancel):
+    """Real rectified flow optimization on cached latents; rank=alpha PEFT weights."""
+    optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
+    order = list(range(len(data)))
+    rng = random.Random(options.seed)
+    for step in range(options.steps):
+        cancel()
+        if step % len(order) == 0:
+            rng.shuffle(order)
+        clean, embeds, mask = data[order[step % len(order)]]
+        clean = clean.to(device=device, dtype=dtype)
+        embeds = [e.to(device=device, dtype=dtype) for e in embeds] if isinstance(embeds, list) else embeds.to(device=device, dtype=dtype)
+        mask = mask.to(device) if mask is not None else None
+        # Use FP32 times and interpolation; endpoints excluded. Uniform sigma
+        # is a valid flow objective and does not depend on an inference solver.
+        sigma = torch.rand((clean.shape[0],), generator=generator, device=device, dtype=torch.float32).clamp(0.001, 0.999)
+        noise = torch.randn(clean.shape, generator=generator, device=device, dtype=torch.float32)
+        scale = sigma.view(-1, 1, 1, 1)
+        noisy = ((1 - scale) * clean.float() + scale * noise).to(dtype)
+        target = noise - clean.float()
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast(device_type="cuda", dtype=dtype, enabled=str(device).startswith("cuda") and dtype == torch.bfloat16):
+            prediction = predict_flow(transformer, options.model, noisy, sigma, embeds, mask, torch)
+            if prediction.shape != target.shape:
+                raise UpscaleError("Unexpected special image training prediction shape.")
+            loss = torch.nn.functional.mse_loss(prediction.float(), target)
+        if not torch.isfinite(loss).item():
+            raise UpscaleError("Non-finite special image training loss; lower rank/resolution or learning rate.")
+        loss.backward()
+        grad = torch.nn.utils.clip_grad_norm_(parameters, 1.0)
+        if not torch.isfinite(grad).item():
+            raise UpscaleError("Non-finite special image training gradients.")
+        optimizer.step()
+        progress(100 * (step + 1) / options.steps, f"Training LoRA · {step + 1}/{options.steps} · loss {loss.item():.5f}")
+    return options.steps
+
+
+def train_special_lora(options, items, output, *, trigger, cache_dir, offline, progress, cancel):
+    from .diffusion import _byte_progress, _hub_progress_class
+    from .special_diffusion import SPECIAL, acquire_snapshot, pipeline_name
+    from .refinement.diffusers_backend import select_device, runtime_versions
+    try:
+        import torch
+        import diffusers
+        from peft import LoraConfig
+        from peft.utils import get_peft_model_state_dict
+        from safetensors.torch import save_file
+    except (ImportError, RuntimeError, OSError) as exc:
+        raise UpscaleError("Install a working CUDA rastermoves[refine] runtime with PEFT.") from exc
+
+    options.validate()
+    device, _ = select_device(torch, options.device, "fp32")
+    if not device.startswith("cuda:"):
+        raise UpscaleError("SANA/Z-Image LoRA training requires CUDA.")
+    with torch.cuda.device(device):
+        if not torch.cuda.is_bf16_supported():
+            raise UpscaleError("SANA/Z-Image training requires BF16-capable CUDA.")
+    dtype = torch.bfloat16
+    pipe = None
+    try:
+        identity = special_identity(options.model, cache_dir, offline=offline, cancel=cancel)
+        root, inventory = acquire_snapshot(options.model, cache_dir, offline,
+            status=lambda message: progress(None, message),
+            byte_progress=lambda label, **kw: _byte_progress(progress, label, **kw),
+            tqdm_class=_hub_progress_class, cancel=cancel)
+        if (inventory.get("repo_id"), inventory.get("revision")) != (identity["repo_id"], identity["revision"]):
+            raise UpscaleError("Pinned model snapshot changed during training preparation.")
+        cancel()
+        cls = getattr(diffusers, pipeline_name(options.model, "generate"))
+        progress(None, f"Loading frozen {SPECIAL[options.model].label} on host · BF16")
+        pipe = cls.from_pretrained(str(root), torch_dtype=dtype, local_files_only=True,
+                                   use_safetensors=True, low_cpu_mem_usage=True)
+        # SANA DPMSolver checkpoints use flow prediction, never a DDPM target.
+        if options.model in SANA_MODELS and pipe.scheduler.config.prediction_type != "flow_prediction":
+            raise UpscaleError("SANA snapshot is not a flow-prediction checkpoint.")
+        if options.model == Z_IMAGE and type(pipe.scheduler).__name__ != "FlowMatchEulerDiscreteScheduler":
+            raise UpscaleError("Z-Image snapshot is not a flow-matching checkpoint.")
+        cancel()
+        with torch.random.fork_rng(devices=[int(device.split(":")[1])]):
+            torch.random.default_generator.manual_seed(options.seed)
+            with torch.cuda.device(device):
+                torch.cuda.manual_seed(options.seed)
+            generator = torch.Generator(device=device).manual_seed(options.seed)
+            data = encode_samples(pipe, items, options, torch, device, dtype, progress, cancel, trigger)
+            denoiser = pipe.transformer.requires_grad_(False)
+            targets = [name for name, layer in denoiser.named_modules()
+                       if isinstance(layer, torch.nn.Linear) and is_target(options.model, name)]
+            if not targets:
+                raise UpscaleError("No compatible SANA/Z-Image attention projections found.")
+            cancel()
+            progress(None, "Moving frozen denoiser to CUDA; encoder and VAE remain on host")
+            denoiser.to(device, dtype=dtype)
+            denoiser.add_adapter(LoraConfig(r=options.rank, lora_alpha=options.rank,
+                init_lora_weights="gaussian", target_modules=targets))
+            parameters = [p for p in denoiser.parameters() if p.requires_grad]
+            if not parameters:
+                raise UpscaleError("No trainable LoRA parameters were installed.")
+            for p in parameters:
+                p.data = p.data.float()
+            denoiser.enable_gradient_checkpointing()
+            denoiser.train()
+            steps = optimize_special(denoiser, data, parameters, options, torch, device, dtype, generator, progress, cancel)
+            cancel()
+            state = {f"transformer.{key}": value.detach().float().cpu().contiguous()
+                     for key, value in get_peft_model_state_dict(denoiser).items()}
+            if not state or not all(torch.isfinite(tensor).all().item() for tensor in state.values()):
+                raise UpscaleError("Training did not produce finite LoRA tensors.")
+            progress(None, "Saving learned attention adapter")
+            save_file(state, str(output), metadata=adapter_metadata(options.model, identity, trigger, steps))
+            return {"base": inventory, "optimizer_steps": steps, "precision": "bf16", "device": device,
+                    "runtime_versions": runtime_versions(), "trainable_parameters": sum(p.numel() for p in parameters)}
+    except torch.cuda.OutOfMemoryError as exc:
+        raise UpscaleError("Inference offload does not apply to training. Use SANA 0.6B at 256–512px or a larger GPU; lower rank/resolution may help.") from exc
+    finally:
+        del pipe
+        gc.collect()
+        torch.cuda.empty_cache()

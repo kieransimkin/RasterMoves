@@ -177,6 +177,10 @@ def inspect_lora(path, name=None):
             metadata = reader.metadata() or {}
             keys = set(reader.keys())
             trigger_words, trigger_source = _extract_trigger_words(metadata)
+            if metadata.get("rastermoves.format") == "rastermoves-special-lora-v1":
+                from .special_training import inspect_special_header
+                family, _targets = inspect_special_header(reader, metadata)
+                return LocalLora(name or path.name, path, family, None, ("transformer",), trigger_words, trigger_source)
             if metadata.get("rastermoves.format") == "rastermoves-video-lora-v1":
                 from .video_training import inspect_video_header, component_name
                 family, _targets = inspect_video_header(reader, metadata)
