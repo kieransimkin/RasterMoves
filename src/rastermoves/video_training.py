@@ -250,7 +250,7 @@ def flow_pair(clean, noise, sigma):
 
 def optimize_video(denoiser, data, parameters, options, torch, device, dtype, generator, progress, cancel,
                    *, scheduler=None, rope=None):
-    from . import training_batch
+    from . import training_batch, training_schedule
     batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     rng = random.Random(options.seed)
@@ -299,9 +299,10 @@ def optimize_video(denoiser, data, parameters, options, torch, device, dtype, ge
         if not torch.isfinite(grad).item():
             raise UpscaleError("Non-finite video LoRA gradients.")
         cancel()
+        lr = training_schedule.apply(optimizer, options, step)
         optimizer.step()
         resume.commit(step + 1, cancel=cancel)
-        progress(100 * (step + 1) / options.steps, f"Video LoRA · {step + 1}/{options.steps} optimizer steps · batch {batch_size} · loss {batch_loss / batch_size:.5f}")
+        progress(100 * (step + 1) / options.steps, f"Video LoRA · {step + 1}/{options.steps} optimizer steps · batch {batch_size} · lr {lr:.6g} · loss {batch_loss / batch_size:.5f}")
     return options.steps
 
 

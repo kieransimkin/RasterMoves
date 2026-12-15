@@ -443,8 +443,9 @@ Larger groups take proportionally more forward/backward work per update. They
 do not concatenate images or clips or retain all their autograd graphs. Peak
 activation memory still depends on the individual sample, and gradients,
 optimizer state and frozen weights must fit; this is not an 8 GB fit guarantee.
-The learning rate is unchanged unless explicitly set. Loss reporting averages
-all microbatch losses (including Sprint/Turbo component losses).
+The learning rate follows its configured schedule per optimizer update, not per
+microbatch. Loss reporting averages all microbatch losses (including Sprint/Turbo
+component losses).
 
 Checkpoints, previews, continuation lineage and progress count successful
 optimizer updates. SD FP16 overflow discards the entire group's gradients and
@@ -457,6 +458,40 @@ as batch one without rewriting their checksum-bound options. New runs persist
 the batch size in `run.json`; a completed adapter's new continuation stage may
 change it, but resuming an interrupted run may not. Batch changes do not change
 the shared encoded-cache key. No model weights are merged or overwritten.
+
+## Learning-rate schedules and warmup
+
+All current image and video trainers support `--lr-schedule constant|linear|cosine`,
+`--warmup-steps N` and `--min-lr-ratio R`. Use `--learning-rate` for the base/peak
+learning rate. The defaults (`constant`, `0`, `0.1`) retain the previous constant
+AdamW rate exactly. The minimum ratio is ignored in constant mode.
+
+```sh
+rastermoves training run portraits -m flux2-klein-base-4b-q5-k-s --steps 600 --gradient-accumulation 4 --lr-schedule cosine --warmup-steps 30 --min-lr-ratio 0.1 --learning-rate 0.0001 --training-offload linear
+rastermoves training continue portraits RUN_ID --steps 200 --lr-schedule linear --warmup-steps 10 --min-lr-ratio 0.2
+```
+
+In warmup, update `i` (one-based) uses `base_lr * i / N` for `1 <= i <= N`.
+Warmup may be zero or as long as the run. After warmup, constant holds the base
+rate. Linear and cosine interpolate from the base at the first post-warmup update
+through the chosen ratio of the base on the final update (including zero if
+explicitly requested). If only one post-warmup update remains, it uses the base
+rate. A cosine curve uses `(1 + cos(pi * progress)) / 2` as the interpolation factor.
+These are schedule choices, not validated per-model quality recommendations.
+
+`--steps` and warmup count successful optimizer updates, not microbatches.
+An FP16 overflow retry reuses the same scheduled LR. The current rate is logged
+alongside loss and effective batch size. Checkpoints preserve the exact last
+applied rate in AdamW's groups and validate it against the saved options and
+completed-step cursor; the next rate is derived from that cursor. Preview pauses,
+interrupted accumulation groups and recovery therefore need no independent
+mutable scheduler counter. Resuming may not override the schedule. Legacy
+manifests without these settings imply constant/no warmup without rewriting
+checksum-bound options. Continued completed adapters start a fresh schedule for
+the additional steps and inherit settings unless overridden. If inherited warmup
+exceeds the new stage length, choose a shorter warmup explicitly. The desktop
+Training dialog exposes schedule, warmup and minimum ratio for new and continued
+runs. These optimizer-only options do not invalidate reusable encoded caches.
 
 ## Dataset storage
 

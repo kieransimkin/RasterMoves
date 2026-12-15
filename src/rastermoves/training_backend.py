@@ -93,7 +93,7 @@ def _encode_samples(pipe, items, options, torch, device, dtype, generator, progr
 
 def optimize_lora(unet, scheduler, data, parameters, options, torch, device, dtype, generator, progress, cancel):
     """Train on precomputed latents. Kept separate for tiny real-Torch tests."""
-    from . import training_batch
+    from . import training_batch, training_schedule
     batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     # Base parameters are frozen at compute dtype; LoRA parameters/Adam moments
@@ -141,6 +141,7 @@ def optimize_lora(unet, scheduler, data, parameters, options, torch, device, dty
         if not scaled and not torch.isfinite(grad).item():
             raise UpscaleError("Non-finite training gradients. Try BF16/FP32 or a lower learning rate.")
         before = scaler.get_scale()
+        lr = training_schedule.apply(optimizer, options, step)
         scaler.step(optimizer)
         scaler.update()
         if scaled and scaler.get_scale() < before:
@@ -150,7 +151,7 @@ def optimize_lora(unet, scheduler, data, parameters, options, torch, device, dty
             continue
         step += 1
         resume.commit(step, attempts=attempts, cancel=cancel)
-        progress(100 * step / options.steps, f"Training LoRA · {step}/{options.steps} optimizer steps · batch {batch_size} · loss {batch_loss / batch_size:.5f}")
+        progress(100 * step / options.steps, f"Training LoRA · {step}/{options.steps} optimizer steps · batch {batch_size} · lr {lr:.6g} · loss {batch_loss / batch_size:.5f}")
     return step
 
 

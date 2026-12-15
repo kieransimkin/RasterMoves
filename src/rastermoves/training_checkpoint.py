@@ -303,9 +303,12 @@ class _Recovery:
                     raise ValueError(f"invalid adapter tensor {name}")
             current = self.optimizer.state_dict()
             saved = state["optimizer"]
-            # Optimizer groups and learning-rate settings must be identical.
-            if saved["param_groups"] != current["param_groups"]:
-                raise ValueError("optimizer settings or parameter ordering changed")
+            # Validate every optimizer setting, including the exact scheduled
+            # rate used at the saved successful-update boundary. The next rate
+            # is derived from the restored step; no mutable scheduler counter.
+            from .training_schedule import checkpoint_groups
+            if saved["param_groups"] != checkpoint_groups(current["param_groups"], self.options, step):
+                raise ValueError("optimizer settings, scheduled learning rate or parameter ordering changed")
             ids = [i for group in saved["param_groups"] for i in group["params"]]
             if len(ids) != len(self.named) or not set(saved["state"]).issubset(set(ids)):
                 raise ValueError("invalid optimizer state inventory")

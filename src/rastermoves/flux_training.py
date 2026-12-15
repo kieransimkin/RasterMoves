@@ -276,7 +276,7 @@ def _encode_samples(pipe, options, items, torch, device, dtype, generator, progr
 
 def optimize_flow(transformer, data, parameters, options, torch, device, dtype, generator, progress, cancel):
     """Rectified flow: x_t=(1-t)x+t*epsilon; predict epsilon-x, not DDPM noise."""
-    from . import training_batch
+    from . import training_batch, training_schedule
     batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     order = list(range(len(data)))
@@ -310,10 +310,11 @@ def optimize_flow(transformer, data, parameters, options, torch, device, dtype, 
         if not torch.isfinite(norm).item():
             raise UpscaleError("Non-finite FLUX training gradients; lower the learning rate.")
         cancel()
+        lr = training_schedule.apply(optimizer, options, step)
         optimizer.step()
         resume.commit(step + 1, cancel=cancel)
         progress(100 * (step + 1) / options.steps,
-                 f"Training FLUX LoRA · {step + 1}/{options.steps} optimizer steps · batch {batch_size} · loss {batch_loss / batch_size:.5f}")
+                 f"Training FLUX LoRA · {step + 1}/{options.steps} optimizer steps · batch {batch_size} · lr {lr:.6g} · loss {batch_loss / batch_size:.5f}")
     return options.steps
 
 

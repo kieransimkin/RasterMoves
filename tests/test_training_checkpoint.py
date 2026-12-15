@@ -103,11 +103,13 @@ ROUTES = [
 
 @pytest.mark.parametrize("route,model_id", ROUTES)
 @pytest.mark.parametrize("batch_size,interruption", [(1, "boundary"), (4, "boundary"), (4, "mid-batch")])
-def test_interrupted_optimizer_matches_uninterrupted(tmp_path, route, model_id, batch_size, interruption, monkeypatch):
+@pytest.mark.parametrize("lr_schedule,warmup", [("constant", 0), ("linear", 3), ("cosine", 3)])
+def test_interrupted_optimizer_matches_uninterrupted(tmp_path, route, model_id, batch_size, interruption, lr_schedule, warmup, monkeypatch):
     torch = pytest.importorskip("torch")
     pytest.importorskip("safetensors")
     from rastermoves.training import TrainingOptions
-    opts = TrainingOptions(model=model_id, steps=6, checkpoint_every=2, gradient_accumulation=batch_size)
+    opts = TrainingOptions(model=model_id, steps=6, checkpoint_every=2, gradient_accumulation=batch_size,
+                           lr_schedule=lr_schedule, warmup_steps=warmup)
     full, resumed = tmp_path / "full", tmp_path / "resumed"
     full.mkdir(); resumed.mkdir()
     identity = "a" * 64
@@ -148,6 +150,7 @@ def test_interrupted_optimizer_matches_uninterrupted(tmp_path, route, model_id, 
     a, _ = cp._read(full / cp.STATE, "state", identity, torch)
     b, _ = cp._read(resumed / cp.STATE, "state", identity, torch)
     assert a["order"] == b["order"] and a["shuffle_rng"] == b["shuffle_rng"]
+    assert a["optimizer"]["param_groups"] == b["optimizer"]["param_groups"]
     assert torch.equal(a["generator"], b["generator"])
     assert torch.equal(a["torch_rng"], b["torch_rng"])
     for key, value in a["optimizer"]["state"][0].items():
@@ -261,7 +264,8 @@ def test_run_lifecycle_resume_and_identity(tmp_path, monkeypatch, legacy):
     img.with_suffix(".txt").write_text("subject", encoding="utf-8")
     t.import_images("portraits", [img], cache)
     opts = t.TrainingOptions(model=model_id, steps=4, checkpoint_every=1,
-                             gradient_accumulation=1 if legacy else 4)
+                             gradient_accumulation=1 if legacy else 4,
+                             lr_schedule="constant" if legacy else "cosine", warmup_steps=0 if legacy else 3)
     interrupt = [True]
     def trainer(options, items, output, *, progress, cancel, **_kwargs):
         torch.manual_seed(42)
@@ -289,8 +293,9 @@ def test_run_lifecycle_resume_and_identity(tmp_path, monkeypatch, legacy):
         old_identity = cp.binding(manifest)
         data, _ = cp._read(run / cp.CACHE, "cache", old_identity, torch)
         state, header = cp._read(run / cp.STATE, "state", old_identity, torch)
-        # Simulate a checkpoint written before gradient accumulation existed.
-        manifest["options"].pop("gradient_accumulation")
+        # Simulate a checkpoint written before accumulation and schedules existed.
+        for key in ("gradient_accumulation", "lr_schedule", "warmup_steps", "min_lr_ratio"):
+            manifest["options"].pop(key)
         legacy_identity = cp.binding(manifest)
         cp._write(run / cp.CACHE, "cache", legacy_identity, data, torch)
         cp._write(run / cp.STATE, "state", legacy_identity, state, torch,
@@ -316,7 +321,10 @@ def test_run_lifecycle_resume_and_identity(tmp_path, monkeypatch, legacy):
     assert final_manifest["status"] == "complete"
     assert final_manifest["options"].get("gradient_accumulation", 1) == opts.gradient_accumulation
     if legacy:
-        assert "gradient_accumulation" not in final_manifest["options"]
+        assert all(key not in final_manifest["options"] for key in
+                   ("gradient_accumulation", "lr_schedule", "warmup_steps", "min_lr_ratio"))
+    else:
+        assert final_manifest["options"]["lr_schedule"] == "cosine"
     with pytest.raises(UpscaleError, match="incomplete"):
         t.resume_dataset("portraits", run_id, cache, offline=True)
 
@@ -328,7 +336,16 @@ def test_fp16_overflow_discards_full_accumulation_group(tmp_path, monkeypatch):
         pytest.skip("requires CUDA FP16 GradScaler")
     from rastermoves.training import TrainingOptions
     from rastermoves.training_backend import optimize_lora
-    opts = TrainingOptions(model="sd15", steps=2, checkpoint_every=1, gradient_accumulation=4)
+    opts = TrainingOptions(model="sd15", steps=2, checkpoint_every=1, gradient_accumulation=4,
+                           lr_schedule="cosine", warmup_steps=2)
+    from rastermoves import training_schedule
+    rates = []
+    apply = training_schedule.apply
+    def record_rate(*args):
+        lr = apply(*args)
+        rates.append(lr)
+        return lr
+    monkeypatch.setattr(training_schedule, "apply", record_rate)
     # Use a small initial scale so only the deliberately injected overflow
     # is responsible for skipped updates in this tiny fixture.
     original_scaler = torch.amp.GradScaler
@@ -350,4 +367,5 @@ def test_fp16_overflow_discards_full_accumulation_group(tmp_path, monkeypatch):
     state, header = cp._read(tmp_path / cp.STATE, "state", "test", torch)
     assert header["step"] == 2 and state["attempts"] == 3
     assert len(seen) == 12 and any("overflow" in line for line in reports)
+    assert rates == [opts.learning_rate / 2, opts.learning_rate / 2, opts.learning_rate]
     assert state["optimizer"]["state"][0]["step"].item() == 2

@@ -29,11 +29,13 @@ from test_training_continuation import tiny, params, dataset, optimize, noop
     ("sprint", "sana-sprint-0.6b", False), ("turbo", "z-image-turbo-diffusers", False),
 ])
 @pytest.mark.parametrize("batch_size", [1, 4])
-def test_preview_boundaries_preserve_exact_optimizer_state(tmp_path, route, model_id, peft, batch_size):
+@pytest.mark.parametrize("lr_schedule,warmup", [("constant", 0), ("cosine", 3)])
+def test_preview_boundaries_preserve_exact_optimizer_state(tmp_path, route, model_id, peft, batch_size, lr_schedule, warmup):
     torch = pytest.importorskip("torch")
     pytest.importorskip("safetensors")
     from rastermoves.training import TrainingOptions
-    options = TrainingOptions(model=model_id, steps=5, rank=1, checkpoint_every=4, gradient_accumulation=batch_size)
+    options = TrainingOptions(model=model_id, steps=5, rank=1, checkpoint_every=4, gradient_accumulation=batch_size,
+                              lr_schedule=lr_schedule, warmup_steps=warmup)
 
     def train(run, config):
         run.mkdir()
@@ -69,6 +71,7 @@ def test_preview_boundaries_preserve_exact_optimizer_state(tmp_path, route, mode
     actual, pauses = train(tmp_path / "preview", {"every": 2})
     assert no_pauses == [] and pauses == [2, 4]
     assert actual["step"] == baseline["step"] == 5
+    assert actual["optimizer"]["param_groups"] == baseline["optimizer"]["param_groups"]
     assert actual["order"] == baseline["order"]
     assert actual["shuffle_rng"] == baseline["shuffle_rng"]
     assert actual["python_rng"] == baseline["python_rng"]

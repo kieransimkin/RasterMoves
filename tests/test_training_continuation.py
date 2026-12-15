@@ -265,7 +265,8 @@ def test_continuation_lineage_and_resume_child(tmp_path, monkeypatch):
     interrupt[0] = True
     with pytest.raises(DownloadCancelled):
         t.continue_dataset("portraits", parent_id, cache, steps=4, learning_rate=0.00005,
-                           checkpoint_every=1, gradient_accumulation=4, offline=True)
+                           checkpoint_every=1, gradient_accumulation=4, lr_schedule="linear",
+                           warmup_steps=2, min_lr_ratio=0.2, offline=True)
     rows = t.training_runs("portraits", cache)
     old, child = rows
     assert old["continuable"] and not old["resumable"]
@@ -296,6 +297,8 @@ def test_continuation_lineage_and_resume_child(tmp_path, monkeypatch):
     assert record["total_optimizer_steps"] == 6
     assert record["options"]["learning_rate"] == 0.00005
     assert record["options"]["gradient_accumulation"] == 4
+    assert record["options"]["lr_schedule"] == "linear"
+    assert record["options"]["warmup_steps"] == 2 and record["options"]["min_lr_ratio"] == 0.2
     assert record["continuation"]["parent_adapter_sha256"] == hashlib.sha256(parent_bytes["adapter.safetensors"]).hexdigest()
     assert {p.name: p.read_bytes() for p in parent.iterdir() if p.is_file()} == parent_bytes
     assert t.resolve_trained_adapter(parent_ref, cache, family=model_id, mode="generate", verify_target=True) == parent / "adapter.safetensors"
@@ -308,6 +311,8 @@ def test_continuation_lineage_and_resume_child(tmp_path, monkeypatch):
     assert grandchild["options"]["learning_rate"] == 0.00005
     assert grandchild["options"]["checkpoint_every"] == 0
     assert grandchild["options"]["gradient_accumulation"] == 4
+    assert grandchild["options"]["lr_schedule"] == "linear"
+    assert grandchild["options"]["warmup_steps"] == 2 and grandchild["options"]["min_lr_ratio"] == 0.2
     assert t.ready_adapter("portraits", model_id, None, "generate", cache) == grandchild_ref
     assert {p.name: p.read_bytes() for p in child_path.iterdir() if p.is_file()} == child_bytes
     assert {p.name: p.read_bytes() for p in parent.iterdir() if p.is_file()} == parent_bytes
@@ -329,7 +334,8 @@ def test_legacy_completed_options_and_wrong_base(tmp_path, monkeypatch):
     model_id = "sana-0.6b-512"
     options = t.TrainingOptions(model=model_id, steps=7, rank=1).__dict__.copy()
     options.pop("checkpoint_every")  # completed before recovery support
-    options.pop("gradient_accumulation")
+    for key in ("gradient_accumulation", "lr_schedule", "warmup_steps", "min_lr_ratio"):
+        options.pop(key)
     identity = {"family": model_id, "mode": "generate", "repo_id": "fixture", "revision": "a" * 40}
     adapter = parent / "adapter.safetensors"
     sf.save_file(tensor_fixture(torch, model_id), str(adapter))
@@ -342,6 +348,7 @@ def test_legacy_completed_options_and_wrong_base(tmp_path, monkeypatch):
     def trainer(opts, items, output, *, progress, cancel, **_kwargs):
         assert opts.checkpoint_every == 25 and opts.rank == 1 and opts.steps == 2
         assert opts.gradient_accumulation == 1
+        assert opts.lr_schedule == "constant" and opts.warmup_steps == 0
         net, wrappers = tiny(torch, "sana")
         gen = torch.Generator().manual_seed(opts.seed)
         data = cp.prepare_data(lambda: dataset(torch, "sana"), torch, progress, cancel)

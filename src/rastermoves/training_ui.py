@@ -42,6 +42,9 @@ class TrainingDialog:
         self.resolution = tk.StringVar(self.window, "512")
         self.video_frames = tk.StringVar(self.window, "9")
         self.rate = tk.StringVar(self.window, "0.0001")
+        self.lr_schedule = tk.StringVar(self.window, "constant")
+        self.warmup_steps = tk.StringVar(self.window, "0")
+        self.min_lr_ratio = tk.StringVar(self.window, "0.1")
         self.seed = tk.StringVar(self.window, "42")
         self.device = tk.StringVar(self.window, "cuda")
         self.precision = tk.StringVar(self.window, "auto")
@@ -194,8 +197,26 @@ class TrainingDialog:
                 prompt = simpledialog.askstring("Preview prompt", "Fixed validation prompt (blank = first caption):", parent=self.window)
                 if prompt is None:
                     return
+            schedule = simpledialog.askstring("Learning-rate schedule",
+                "New stage schedule (constant, linear, cosine; blank = inherit parent settings):", parent=self.window)
+            if schedule is None:
+                return
+            schedule = schedule.strip().lower()
+            warmup = floor = None
+            if schedule:
+                if schedule not in ("constant", "linear", "cosine"):
+                    raise UpscaleError("Choose constant, linear or cosine.")
+                warmup = simpledialog.askinteger("Warmup", "Warmup optimizer steps:", parent=self.window,
+                    initialvalue=0, minvalue=0, maxvalue=steps)
+                if warmup is None:
+                    return
+                floor = simpledialog.askfloat("Final learning rate", "Minimum LR ratio (0–1; ignored for constant):",
+                    parent=self.window, initialvalue=0.1, minvalue=0, maxvalue=1)
+                if floor is None:
+                    return
             self.start(parent_run=run_id, additional_steps=steps, preview_every=every, preview_prompt=prompt,
-                       gradient_accumulation=batch or None)
+                       gradient_accumulation=batch or None, lr_schedule=schedule or None,
+                       warmup_steps=warmup, min_lr_ratio=floor)
 
     def new_dataset(self):
         self.save_current()
@@ -324,6 +345,16 @@ class TrainingDialog:
             elif label == "Training weight offload":
                 self.training_offload_picker = widget
             rows.append((label, widget))
+        lr_controls = ttk.Frame(fields)
+        ttk.Combobox(lr_controls, textvariable=self.lr_schedule, values=("constant", "linear", "cosine"),
+                     state="readonly", width=10).pack(side="left")
+        ttk.Label(lr_controls, text="Warmup steps").pack(side="left", padx=(8, 3))
+        ttk.Entry(lr_controls, textvariable=self.warmup_steps, width=7).pack(side="left")
+        ttk.Label(lr_controls, text="Min ratio").pack(side="left", padx=(8, 3))
+        ttk.Entry(lr_controls, textvariable=self.min_lr_ratio, width=6).pack(side="left")
+        # Keep the schedule adjacent to the existing learning rate field.
+        rows.insert(next(i for i, (label, _) in enumerate(rows) if label == "Learning rate") + 1,
+                    ("Learning-rate schedule", lr_controls))
         for i, (label, widget) in enumerate(rows):
             ttk.Label(fields, text=label).grid(row=i, column=0, sticky="w", padx=(0, 8), pady=4)
             widget.grid(row=i, column=1, sticky="ew", pady=4)
@@ -372,7 +403,9 @@ class TrainingDialog:
                                video_frames=int(self.video_frames.get()) if family in VIDEO_MODELS else None,
                                training_offload=self.training_offload.get(),
                                checkpoint_every=int(self.checkpoint_every.get()),
-                               gradient_accumulation=int(self.gradient_accumulation.get())).validate()
+                               gradient_accumulation=int(self.gradient_accumulation.get()),
+                               lr_schedule=self.lr_schedule.get(), warmup_steps=int(self.warmup_steps.get()),
+                               min_lr_ratio=float(self.min_lr_ratio.get())).validate()
 
     def next(self):
         if self.busy:
@@ -394,7 +427,7 @@ class TrainingDialog:
             self.show_dataset()
 
     def start(self, resume_run=None, parent_run=None, additional_steps=None, preview_every=0, preview_prompt=None,
-              gradient_accumulation=None):
+              gradient_accumulation=None, lr_schedule=None, warmup_steps=None, min_lr_ratio=None):
         options = self.options() if resume_run is None and parent_run is None else None
         name, offline = self.dataset.get(), self.offline.get()
         encoded_cache = self.encoded_cache.get()
@@ -423,6 +456,7 @@ class TrainingDialog:
                     ref = continue_dataset(name, parent_run, self.cache, steps=additional_steps,
                                            preview_every=preview_every, preview_prompt=preview_prompt,
                                            encoded_cache=encoded_cache, gradient_accumulation=gradient_accumulation,
+                                           lr_schedule=lr_schedule, warmup_steps=warmup_steps, min_lr_ratio=min_lr_ratio,
                                            **kwargs)
                 elif resume_run is not None:
                     ref = resume_dataset(name, resume_run, self.cache, **kwargs)

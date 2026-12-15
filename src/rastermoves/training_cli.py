@@ -43,6 +43,9 @@ def add_arguments(commands):
     train.add_argument("--resolution", type=int)
     train.add_argument("--video-frames", type=int, help="Frames sampled from real clips (default 9); still images use one frame.")
     train.add_argument("--learning-rate", type=float, default=1e-4)
+    train.add_argument("--lr-schedule", choices=("constant", "linear", "cosine"), default="constant")
+    train.add_argument("--warmup-steps", type=int, default=0, help="Successful optimizer updates in linear warmup.")
+    train.add_argument("--min-lr-ratio", type=float, default=0.1, help="Final decay rate as a fraction of base LR (0–1).")
     train.add_argument("--seed", type=int, default=42)
     train.add_argument("--device", default="cuda")
     train.add_argument("--precision", choices=["auto", "bf16", "fp16", "fp32"], default="auto")
@@ -69,6 +72,9 @@ def add_arguments(commands):
     cont.add_argument("--gradient-accumulation", "--effective-batch-size", type=int,
                       help="Override the inherited effective batch size for the new stage (1–64).")
     cont.add_argument("--learning-rate", type=float, help="Override the parent learning rate for this stage.")
+    cont.add_argument("--lr-schedule", choices=("constant", "linear", "cosine"), help="Override the inherited schedule.")
+    cont.add_argument("--warmup-steps", type=int, help="Override the inherited warmup for the new stage.")
+    cont.add_argument("--min-lr-ratio", type=float, help="Override the inherited final decay ratio.")
     cont.add_argument("--checkpoint-every", type=int, help="Override the parent recovery interval (0 disables recovery).")
     cont.add_argument("--preview-every", type=int, default=0, help="Validation preview interval for the new stage.")
     cont.add_argument("--preview-prompt", help="Fixed validation prompt for the new stage.")
@@ -128,6 +134,9 @@ def run_command(args):
         print(continue_dataset(args.name, args.run_id, cache, steps=args.steps,
                                learning_rate=args.learning_rate, checkpoint_every=args.checkpoint_every,
                                gradient_accumulation=getattr(args, "gradient_accumulation", None),
+                               lr_schedule=getattr(args, "lr_schedule", None),
+                               warmup_steps=getattr(args, "warmup_steps", None),
+                               min_lr_ratio=getattr(args, "min_lr_ratio", None),
                                preview_every=getattr(args, "preview_every", 0),
                                preview_prompt=getattr(args, "preview_prompt", None),
                                encoded_cache=getattr(args, "encoded_cache", "reuse"),
@@ -145,7 +154,10 @@ def run_command(args):
             video_frames=getattr(args, "video_frames", None),
             training_offload=getattr(args, "training_offload", "auto"),
             checkpoint_every=getattr(args, "checkpoint_every", 25),
-            gradient_accumulation=getattr(args, "gradient_accumulation", 1))
+            gradient_accumulation=getattr(args, "gradient_accumulation", 1),
+            lr_schedule=getattr(args, "lr_schedule", "constant"),
+            warmup_steps=getattr(args, "warmup_steps", 0),
+            min_lr_ratio=getattr(args, "min_lr_ratio", 0.1))
         print(train_dataset(args.name, options, cache, offline=args.offline, progress=_progress,
                             preview_every=getattr(args, "preview_every", 0),
                             preview_prompt=getattr(args, "preview_prompt", None),

@@ -107,7 +107,7 @@ def optimize_turbo(transformer, wrappers, data, parameters, options, transitions
                    device, dtype, generator, progress, cancel):
     if not data or not parameters or not wrappers or not transitions:
         raise UpscaleError("Z-Image Turbo needs cached images, trainable adapters and an inference schedule.")
-    from . import training_batch
+    from . import training_batch, training_schedule
     batch_size = training_batch.size(options)
     optimizer = torch.optim.AdamW(parameters, lr=options.learning_rate, weight_decay=0.01)
     rng = random.Random(options.seed)
@@ -159,10 +159,11 @@ def optimize_turbo(transformer, wrappers, data, parameters, options, transitions
         if not torch.isfinite(grad).item():
             raise UpscaleError("Non-finite Z-Image Turbo adapter gradients.")
         cancel()
+        lr = training_schedule.apply(optimizer, options, step)
         optimizer.step()
         resume.commit(step + 1, cancel=cancel)
         progress(100 * (step + 1) / options.steps,
-                 f"Training Z-Image Turbo LoRA · {step + 1}/{options.steps} · batch {batch_size} · loss {batch_loss / batch_size:.5f} "
+                 f"Training Z-Image Turbo LoRA · {step + 1}/{options.steps} · batch {batch_size} · lr {lr:.6g} · loss {batch_loss / batch_size:.5f} "
                  f"(velocity {batch_fit / batch_size:.5f}, Euler anchor {batch_anchor / batch_size:.5f})")
     return options.steps
 

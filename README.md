@@ -284,6 +284,11 @@ All trainers support `--gradient-accumulation N` (alias `--effective-batch-size`
 one. Training steps, checkpoints and previews count completed optimizer updates;
 training reports the mean microbatch loss. Continued adapters inherit the setting
 unless explicitly overridden; older recovery manifests remain batch-one compatible.
+All trainers also support constant, linear and cosine learning-rate schedules
+(`--lr-schedule`), linear warmup (`--warmup-steps`) and a final decay floor
+(`--min-lr-ratio`, default 0.1). Constant without warmup is the default. Rates
+advance only on successful optimizer updates and recover from the saved step;
+continuation starts a fresh schedule. The desktop wizard exposes the same controls.
 See [training workflows](docs/TRAINING.md) for commands, hardware guidance and
 supported model families. Training files are ignored by Git.
 

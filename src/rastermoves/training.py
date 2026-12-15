@@ -393,6 +393,9 @@ class TrainingOptions:
     training_offload: str = "auto"
     checkpoint_every: int = 25  # 0 disables private interruption recovery
     gradient_accumulation: int = 1  # physical batch remains one sample
+    lr_schedule: str = "constant"
+    warmup_steps: int = 0
+    min_lr_ratio: float = 0.1
 
     def __post_init__(self):
         if self.model in VIDEO_MODELS and self.video_frames is None:
@@ -435,6 +438,8 @@ class TrainingOptions:
             raise UpscaleError("Training resolution must be a multiple of 64 between 256 and 1536.")
         if not math.isfinite(self.learning_rate) or not 0 < self.learning_rate <= 0.01:
             raise UpscaleError("Learning rate must be positive and no greater than 0.01.")
+        from .training_schedule import validate as validate_schedule
+        validate_schedule(self)
         if type(self.seed) is not int or not 0 <= self.seed < 2**63:
             raise UpscaleError("Seed must be a nonnegative integer below 2^63.")
         if not re.fullmatch(r"cuda(?::[0-9]+)?", self.device) or self.precision not in {"auto", "bf16", "fp16", "fp32"}:
@@ -485,7 +490,8 @@ def resume_dataset(name, run_id, cache_dir=None, *, offline=False, progress=None
 
 def continue_dataset(name, run_id, cache_dir=None, *, steps, learning_rate=None, checkpoint_every=None,
                      offline=False, progress=None, cancelled=None, preview_every=0, preview_prompt=None,
-                     encoded_cache=None, gradient_accumulation=None):
+                     encoded_cache=None, gradient_accumulation=None, lr_schedule=None,
+                     warmup_steps=None, min_lr_ratio=None):
     """Start a new stage from a completed adapter, using the current dataset.
 
     The original optimizer is not retained after completion. Only the trained
@@ -496,13 +502,14 @@ def continue_dataset(name, run_id, cache_dir=None, *, steps, learning_rate=None,
                          cancelled=cancelled, parent_run=run_id, additional_steps=steps,
                          learning_rate=learning_rate, checkpoint_every=checkpoint_every,
                          preview_every=preview_every, preview_prompt=preview_prompt, encoded_cache=encoded_cache,
-                         gradient_accumulation=gradient_accumulation)
+                         gradient_accumulation=gradient_accumulation, lr_schedule=lr_schedule,
+                         warmup_steps=warmup_steps, min_lr_ratio=min_lr_ratio)
 
 
 def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None, cancelled=None,
                   resume_run=None, parent_run=None, additional_steps=None, learning_rate=None,
                   checkpoint_every=None, preview_every=0, preview_prompt=None, encoded_cache=None,
-                  gradient_accumulation=None):
+                  gradient_accumulation=None, lr_schedule=None, warmup_steps=None, min_lr_ratio=None):
     """Create, resume or warm-start a run; publish only after successful checks."""
     from .training_backend import train_sd_lora
     from .flux_training import train_flux_lora
@@ -522,7 +529,8 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
         resumed = resume_run is not None
         continuing = parent_run is not None
         if (resumed and continuing) or (not continuing and any(v is not None for v in
-                (additional_steps, learning_rate, checkpoint_every, gradient_accumulation))):
+                (additional_steps, learning_rate, checkpoint_every, gradient_accumulation,
+                 lr_schedule, warmup_steps, min_lr_ratio))):
             raise UpscaleError("Choose either resume or continuation; continuation settings need a completed parent.")
         warm_start = lineage = parent_target = None
         if resumed:
@@ -538,9 +546,10 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
                 raise UpscaleError("Only incomplete runs belonging to this dataset can be resumed.")
             try:
                 options = TrainingOptions(**manifest["options"]).validate()
-                # Legacy manifests imply batch size one. Do not rewrite the
-                # original options: the recovery binding includes their exact JSON.
-                saved_options = {"gradient_accumulation": 1, **manifest["options"]}
+                # Older manifests imply constant LR, no warmup and batch one
+                # when those settings are absent. Do not rewrite their binding.
+                saved_options = {"gradient_accumulation": 1, "lr_schedule": "constant",
+                                 "warmup_steps": 0, "min_lr_ratio": 0.1, **manifest["options"]}
                 if options.checkpoint_every == 0 or saved_options != asdict(options):
                     raise ValueError("checkpoint settings changed")
                 training_checkpoint.peek(run / training_checkpoint.STATE, training_checkpoint.binding(manifest))
@@ -560,7 +569,10 @@ def train_dataset(name, options, cache_dir=None, *, offline=False, progress=None
                                   learning_rate=parent_options.learning_rate if learning_rate is None else learning_rate,
                                   checkpoint_every=parent_options.checkpoint_every if checkpoint_every is None else checkpoint_every,
                                   gradient_accumulation=(parent_options.gradient_accumulation if gradient_accumulation is None
-                                                         else gradient_accumulation)).validate()
+                                                         else gradient_accumulation),
+                                  lr_schedule=parent_options.lr_schedule if lr_schedule is None else lr_schedule,
+                                  warmup_steps=parent_options.warmup_steps if warmup_steps is None else warmup_steps,
+                                  min_lr_ratio=parent_options.min_lr_ratio if min_lr_ratio is None else min_lr_ratio).validate()
             except (KeyError, TypeError, ValueError) as exc:
                 raise UpscaleError("Invalid completed parent settings or continuation options.") from exc
             cancel()
