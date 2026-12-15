@@ -12,7 +12,10 @@ from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageOps, ImageTk
 
 from . import __version__
-from .diffusion import CLASSES, DiffusionOptions, MODELS, run_diffusion, _check_size
+from .diffusion import CLASSES, WORKFLOWS, DiffusionOptions, MODELS, run_diffusion, _check_size
+from .native_catalog import NATIVE, NATIVE_ONLY, model_description
+from .special_diffusion import SPECIAL
+from .native_backend import find_executable
 from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import UpscaleError, DownloadCancelled
 from .flux import FLUX_MODELS, KLEIN_MODELS, REFERENCE_MODELS, FIXED_GUIDANCE_MODELS, NO_NEGATIVE_PROMPT, flux_spec
@@ -126,6 +129,8 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.device = tk.StringVar(root, "auto")
         self.precision = tk.StringVar(root, "auto")
         self.offload = tk.StringVar(root, "auto")
+        self.backend = tk.StringVar(root, "auto")
+        self.vram_gb = tk.StringVar(root, "0")
         self.offline = tk.BooleanVar(root, False)
         self.strict = tk.BooleanVar(root, False)
         self.output_parent = tk.StringVar(root)
@@ -265,9 +270,9 @@ class DiffusionWizard(LoraPages, MaskPages):
             found, skipped = discover_checkpoints(self.cache, mode=self.mode)
         except (OSError, UpscaleError) as exc:
             found, skipped = [], [("Local checkpoint scan", str(exc))]
-        builtins = tuple(model for model in MODELS if (model, self.mode) in CLASSES)
+        builtins = tuple(model for model in MODELS if (model, self.mode) in WORKFLOWS)
         self.local_models = {"local:" + info.name: info for info in found
-                             if (info.family, self.mode) in CLASSES}
+                             if (info.family, self.mode) in WORKFLOWS}
         values = (*builtins, *self.local_models)
         self.model_selector.configure(values=values)
         # A removed checkpoint must not silently turn into a base-model download.
@@ -275,10 +280,7 @@ class DiffusionWizard(LoraPages, MaskPages):
             self.model.set("")
         self.describe_model()
         text = f"{len(found)} compatible local checkpoint(s). Drop complete .safetensors files into the folder, then refresh."
-        for model in FLUX_MODELS:
-            if (model, self.mode) in CLASSES:
-                spec = flux_spec(model)
-                text += f"\nFor {spec.label}, place {spec.gguf_filename} in this folder to reuse the exact published file."
+        text += " Built-in recipes also reuse named GGUF/components from this folder; see the selected model description."
         if skipped:
             text += f"\n{len(skipped)} incompatible/unreadable checkpoint(s): " + "; ".join(
                 f"{name}: {reason}" for name, reason in skipped[:3])
@@ -290,31 +292,45 @@ class DiffusionWizard(LoraPages, MaskPages):
         selected = self.model.get()
         info = self.local_models.get(selected)
         family = info.family if info else selected
-        if (family, self.mode) not in CLASSES:
+        if (family, self.mode) not in WORKFLOWS:
             self.model_description.configure(text="Select a compatible model to continue.")
             return
         title = (flux_spec(family).label + " — native ~1 megapixel." if family in FLUX_MODELS else
                  "Stable Diffusion 1.5 — native 512 px." if family == "sd15" else "Stable Diffusion XL — native 1024 px.")
-        if family in FLUX_MODELS:
+        if family in NATIVE_ONLY:
+            text = model_description(family)
+        elif family in SPECIAL:
+            text = SPECIAL[family].describe() + "\nOfficial Diffusers pipeline; native route is not qualified."
+        elif family in FLUX_MODELS:
             spec = flux_spec(family)
             size = f"{spec.gguf_size / 1e9:.2f} GB " if spec.gguf_size else ""
             auxiliary = "Qwen3/VAE" if family in KLEIN_MODELS else "CLIP/T5/VAE"
-            text = (title + " NVIDIA CUDA required. Auto uses BF16 and layer-group CPU offload. "
-                    f"The {size}quantized transformer is reused from disk or downloaded, along with "
-                    f"separate official {auxiliary} components. Default: {spec.steps} steps. "
-                    "Hugging Face model access may be required on first use. FLUX LoRAs and Repaint are not yet supported.")
-            if family in REFERENCE_MODELS and self.mode == "edit":
-                text += " This model follows editing instructions using the source as a reference; no denoise strength."
+            text = (title + "\n" + model_description(family) + "\nDiffusers: NVIDIA CUDA required, BF16 and layer-group CPU offload. "
+                    f"The {size}quantized transformer is reused or downloaded ({spec.gguf_filename}), along with "
+                    f"separate {auxiliary} components. Default: {spec.steps} steps. FLUX LoRAs and Repaint are not yet supported for this variant.")
         elif info:
-            text = f"Local checkpoint: {info.name}\n{title} Weights load from disk; only required pinned configuration/tokenizers and SD1.5 safety checker may need downloading."
+            text = f"Local checkpoint: {info.name}\n{title}\n" + model_description(family)
         else:
-            text = title + (" Dedicated inpainting checkpoint." if self.mode == "repaint" else " Reuses the existing base model weights.")
-            text += " Weights download on first use and are cached in the project."
+            text = title + "\n" + model_description(family)
+        if family in NATIVE and self.mode in NATIVE[family].modes:
+            try:
+                installed = find_executable(self.cache) is not None
+                text += "\nBackend: stable-diffusion.cpp preferred (installed)." if installed else "\nBackend: install sd-cli for native acceleration; see docs/NATIVE_DIFFUSION.md."
+            except UpscaleError as exc:
+                text += f"\nNative setup: {exc}"
+            if family in NATIVE_ONLY:
+                text += " This recipe requires sd-cli."
+            else:
+                text += " Auto retains Diffusers when the native executable or requested features are unavailable."
+            if family not in FLUX_MODELS:
+                text += " Components: " + ", ".join(a.local_name for a in NATIVE[family].assets if not a.edit_only or self.mode == "edit")
+        elif family not in SPECIAL:
+            text += "\nBackend: Diffusers for this workflow."
         if self.mode == "edit":
-            text += (f"\nImage-to-image pipeline: {CLASSES[family, self.mode]}. "
+            text += (f"\nImage-to-image pipeline: {WORKFLOWS[family, self.mode]}. "
                      "Output retains the oriented source dimensions and alpha channel.")
         elif self.mode == "repaint":
-            text += (f"\nInpainting pipeline: {CLASSES[family, self.mode]}. "
+            text += (f"\nInpainting pipeline: {WORKFLOWS[family, self.mode]}. "
                      "Only selected pixels are replaced; dimensions and alpha are preserved.")
         self.model_description.configure(text=text)
 
@@ -325,7 +341,7 @@ class DiffusionWizard(LoraPages, MaskPages):
         if selected.startswith("local:"):
             checkpoint = resolve_checkpoint(selected[len("local:"):], self.cache, mode=self.mode)
         family = checkpoint.family if checkpoint else selected
-        if (family, self.mode) not in CLASSES:
+        if (family, self.mode) not in WORKFLOWS:
             raise UpscaleError(f"Choose a compatible diffusion model for {self.mode}.")
         return family, checkpoint
 
@@ -333,22 +349,19 @@ class DiffusionWizard(LoraPages, MaskPages):
         selected = self.model.get()
         info = self.local_models.get(selected)
         family = info.family if info else selected
-        default = "512" if family == "sd15" else "1024"
+        default = str(NATIVE[family].resolution) if family in NATIVE_ONLY else "512" if family == "sd15" else "1024"
         self.width.set(default)
         self.height.set(default)
         if family != self._model_family:
-            if family in FLUX_MODELS:
-                self.guidance.set(str(flux_spec(family).guidance))
-                self.steps.set(str(flux_spec(family).steps))
-                self.device.set("cuda")
+            if family in MODELS:
+                defaults = DiffusionOptions(mode=self.mode, model=family)
+                self.guidance.set(str(defaults.guidance))
+                self.steps.set(str(defaults.steps))
+                self.device.set("cuda" if family in FLUX_MODELS else "auto")
                 self.precision.set("auto")
                 self.offload.set("auto")
-            elif self._model_family in FLUX_MODELS:
-                self.guidance.set("7.5")
-                self.steps.set("30")
-                self.device.set("auto")
-                self.precision.set("auto")
-                self.offload.set("auto")
+                self.backend.set("auto")
+                self.vram_gb.set("0")
             self._model_family = family
         self.describe_model()
 
@@ -367,8 +380,14 @@ class DiffusionWizard(LoraPages, MaskPages):
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
         self.prompt_canvas = canvas
         family = self.selected_model()[0]
-        is_reference = family in REFERENCE_MODELS
+        is_reference = family in REFERENCE_MODELS or (family in NATIVE_ONLY and NATIVE[family].reference)
         is_flux = family in FLUX_MODELS
+        native_only = family in NATIVE_ONLY
+        special = family in SPECIAL
+        native = family in NATIVE and self.mode in NATIVE[family].modes
+        recipe = NATIVE[family] if native_only else SPECIAL.get(family)
+        no_negative = family in NO_NEGATIVE_PROMPT or (recipe is not None and not recipe.negative)
+        fixed_guidance = family in FIXED_GUIDANCE_MODELS or (recipe is not None and recipe.fixed_guidance)
         if self.mode == "edit":
             ttk.Label(content, text=self.source_description(), wraplength=740).pack(anchor="w", pady=(0, 5))
             guidance = ("Describe the change as an instruction, e.g. 'Change the sky to sunset; keep the subject "
@@ -395,7 +414,7 @@ class DiffusionWizard(LoraPages, MaskPages):
             else:
                 hint += " This model does not accept negative prompt text in RasterMoves."
             ttk.Label(content, text=hint, wraplength=740).pack(anchor="w", pady=(0, 6))
-        if family not in NO_NEGATIVE_PROMPT:
+        if not no_negative:
             ttk.Label(content, text="Negative prompt (optional)").pack(anchor="w")
             ttk.Entry(content, textvariable=self.negative).pack(fill="x", pady=(3, 8))
         self.page_prompt_loras(parent=content)
@@ -403,12 +422,21 @@ class DiffusionWizard(LoraPages, MaskPages):
         fields.pack(fill="x")
         fields.columnconfigure(1, weight=1)
         fields.columnconfigure(3, weight=1)
+        device_choices = (("auto", "cuda", "vulkan", "metal", "cpu") if native_only else
+                          ("auto", "cuda", "vulkan", "metal", "cpu", "mps") if native else
+                          ("auto", "cuda") if is_flux else ("auto", "cuda", "mps", "cpu"))
+        backend_choices = ("auto", "sd.cpp") if native_only else ("auto", "sd.cpp", "diffusers") if native else ("auto", "diffusers")
+        precision_choices = ("auto",) if native_only else ("auto", "bf16", "fp32") if is_flux or special else ("auto", "fp16", "fp32")
+        offload_choices = ("auto", "none") if native_only else ("auto", "group", "model", "none") if is_flux else ("auto", "none", "model", "sequential")
+        ttk.Label(content, text="Auto prefers installed stable-diffusion.cpp when the selected model and settings support it. "
+                  "Native auto-fit manages VRAM; 0 GiB uses available memory. Select Diffusers explicitly to override.",
+                  wraplength=740).pack(anchor="w", pady=(0, 6))
         options = [("Steps", self.steps, None), ("Guidance", self.guidance, None), ("Seed", self.seed, None),
-                   ("Device", self.device, ("auto", "cuda") if is_flux else ("auto", "cuda", "mps", "cpu")),
-                   ("Precision", self.precision, ("auto", "bf16", "fp32") if is_flux else ("auto", "fp16", "fp32")),
-                   ("CPU offload (CUDA)", self.offload, ("auto", "group", "model", "none") if is_flux
-                    else ("auto", "none", "model", "sequential"))]
-        if family in FIXED_GUIDANCE_MODELS:
+                   ("Backend", self.backend, backend_choices), ("Device", self.device, device_choices),
+                   ("Precision", self.precision, precision_choices), ("Memory offload", self.offload, offload_choices)]
+        if native:
+            options.append(("Native VRAM GiB (0=auto)", self.vram_gb, None))
+        if fixed_guidance:
             options = [item for item in options if item[0] != "Guidance"]
         if self.mode == "generate":
             options = [("Width", self.width, None), ("Height", self.height, None)] + options
@@ -439,16 +467,21 @@ class DiffusionWizard(LoraPages, MaskPages):
 
     def options(self):
         family, checkpoint = self.selected_model()
+        recipe = NATIVE[family] if family in NATIVE_ONLY else SPECIAL.get(family)
+        no_negative = family in NO_NEGATIVE_PROMPT or (recipe is not None and not recipe.negative)
+        fixed = flux_spec(family).guidance if family in FIXED_GUIDANCE_MODELS else recipe.guidance if recipe and recipe.fixed_guidance else None
+        reference = family in REFERENCE_MODELS or (family in NATIVE_ONLY and NATIVE[family].reference)
         return DiffusionOptions(mode=self.mode, model=family,
                                 checkpoint=checkpoint.name if checkpoint else None, prompt=self.prompt,
                                 loras=self.selected_loras(),
-                                negative_prompt="" if family in NO_NEGATIVE_PROMPT else self.negative.get(),
+                                negative_prompt="" if no_negative else self.negative.get(),
                                 steps=int(self.steps.get()),
-                                guidance=flux_spec(family).guidance if family in FIXED_GUIDANCE_MODELS else float(self.guidance.get()),
+                                guidance=fixed if fixed is not None else float(self.guidance.get()),
                                 seed=int(self.seed.get()),
-                                strength=None if family in REFERENCE_MODELS else float(self.strength.get()),
+                                strength=None if reference else float(self.strength.get()),
                                 device=self.device.get(),
                                 precision=self.precision.get(), offload=self.offload.get(),
+                                backend=self.backend.get(), vram_gb=float(self.vram_gb.get()),
                                 width=int(self.width.get()) if self.mode == "generate" else None,
                                 height=int(self.height.get()) if self.mode == "generate" else None).validate()
 

@@ -148,7 +148,7 @@ def test_cli_arguments_dispatch(command, extra, monkeypatch, tmp_path):
 
 
 def test_workflow_classes_and_sd_base_reuse():
-    assert len(set(d.CLASSES.values())) == 11
+    assert len(set(d.CLASSES.values())) == 16
     for family in ("sd15", "sdxl"):
         for mode in ("generate", "edit"):
             options = d.DiffusionOptions(mode=mode, model=family, prompt="test")

@@ -31,6 +31,12 @@ hidden += ["diffusers.pipelines.flux.pipeline_flux", "diffusers.pipelines.flux.p
            "diffusers.quantizers.gguf.utils", "diffusers.hooks.group_offloading",
            "diffusers.schedulers.scheduling_flow_match_euler_discrete", "transformers.models.t5.modeling_t5",
            "transformers.models.t5.tokenization_t5", "transformers.models.t5.tokenization_t5_fast", "sentencepiece"]
+hidden += ["diffusers.pipelines.z_image.pipeline_z_image", "diffusers.pipelines.z_image.pipeline_z_image_img2img",
+           "diffusers.pipelines.z_image.pipeline_z_image_inpaint", "diffusers.models.transformers.transformer_z_image",
+           "diffusers.pipelines.sana.pipeline_sana", "diffusers.pipelines.sana.pipeline_sana_sprint",
+           "diffusers.models.transformers.sana_transformer", "diffusers.models.autoencoders.autoencoder_dc",
+           "diffusers.schedulers.scheduling_scm", "transformers.models.gemma2.modeling_gemma2",
+           "transformers.models.gemma.tokenization_gemma_fast"]
 hidden += ["diffusers.loaders.lora_pipeline", "diffusers.loaders.lora_base", "diffusers.loaders.peft",
            "diffusers.pipelines.controlnet.pipeline_controlnet_img2img",
            "diffusers.pipelines.controlnet.pipeline_controlnet_sd_xl_img2img",

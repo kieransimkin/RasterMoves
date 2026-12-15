@@ -247,7 +247,7 @@ def test_repaint_from_chooser_through_masked_weighted_inference(root, tmp_path, 
     assert expected.getpixel((12, 12)) == 255 and expected.getpixel((20, 20)) == 0
     app.next()
     assert app.page == "model" and "inpainting" in app.heading.cget("text")
-    assert set(app.model_selector["values"]) == {"sd15", "sdxl", "local:paint-xl.safetensors"}
+    assert set(app.model_selector["values"]) == {m for m in diffusion.MODELS if (m, "repaint") in diffusion.WORKFLOWS} | {"local:paint-xl.safetensors"}
     app.model.set("local:paint-xl.safetensors")
     app.model_changed()
     assert "StableDiffusionXLInpaintPipeline" in app.model_description.cget("text")

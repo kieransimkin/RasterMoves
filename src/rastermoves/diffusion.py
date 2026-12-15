@@ -29,12 +29,15 @@ from .flux import (FLUX_MODEL, FLUX_MODELS, KONTEXT_MODEL, SCHNELL_MODEL, KLEIN_
                    acquire_gguf, assemble_flux, configure_flux_memory)
 from .lora import LoraSelection, validate_selections, prepare_loras, load_loras
 from .network import atomic_json
+from .native_catalog import NATIVE, NATIVE_ONLY
+from .native_backend import ENGINES, choose_engine, render_native
+from .special_diffusion import SPECIAL, pipeline_name, load_special
 from .pipeline import _prepare
 from .refinement.diffusers_backend import component_files, _verify_hub_file, select_device, runtime_versions
 from .refinement.specs import BUILTINS, Component
 
 MODES = ("generate", "edit", "repaint")
-MODELS = ("sd15", "sdxl", *FLUX_MODELS)
+MODELS = ("sd15", "sdxl", *FLUX_MODELS, *NATIVE_ONLY, *SPECIAL)
 INPAINT = {
     "sd15": Component("base", "stable-diffusion-v1-5/stable-diffusion-inpainting",
                       "8a4288a76071f7280aedbdb3253bdb9e9d5d84bb", "CreativeML-OpenRAIL-M"),
@@ -56,6 +59,9 @@ CLASSES = {
     **{(model, mode): flux_spec(model).snapshot_class
        for model in KLEIN_MODELS for mode in ("generate", "edit")},
 }
+CLASSES.update({(mid, mode): pipeline_name(mid, mode) for mid, spec in SPECIAL.items() for mode in spec.modes})
+WORKFLOWS = {**CLASSES, **{(mid, mode): "stable-diffusion.cpp"
+                             for mid in NATIVE_ONLY for mode in NATIVE[mid].modes}}
 # Whole-frame workflows deliberately have a stricter bound than tiled upscaling.
 MAX_PIXELS = 4096 * 4096
 
@@ -77,25 +83,56 @@ class DiffusionOptions:
     offload: str = "auto"
     checkpoint: str | None = None
     loras: tuple[LoraSelection, ...] = ()
+    backend: str = "auto"
+    vram_gb: float = 0.0
 
     def __post_init__(self):
         if self.guidance is None:
-            object.__setattr__(self, "guidance", flux_spec(self.model).guidance if self.model in FLUX_MODELS else 7.5)
+            object.__setattr__(self, "guidance", flux_spec(self.model).guidance if self.model in FLUX_MODELS else NATIVE[self.model].guidance if self.model in NATIVE_ONLY else SPECIAL[self.model].guidance if self.model in SPECIAL else 7.5)
         if self.steps is None:
-            object.__setattr__(self, "steps", flux_spec(self.model).steps if self.model in FLUX_MODELS else 30)
-        if self.strength is None and self.model not in REFERENCE_MODELS:
+            object.__setattr__(self, "steps", flux_spec(self.model).steps if self.model in FLUX_MODELS else NATIVE[self.model].steps if self.model in NATIVE_ONLY else SPECIAL[self.model].steps if self.model in SPECIAL else 30)
+        if self.strength is None and not self.is_reference():
             object.__setattr__(self, "strength", 0.65)
+
+    def is_reference(self):
+        return self.model in REFERENCE_MODELS or (self.model in NATIVE_ONLY and NATIVE[self.model].reference)
 
     def validate(self):
         validate_selections(self.loras)
-        if self.mode not in MODES or self.model not in MODELS or (self.model, self.mode) not in CLASSES:
+        if self.backend not in ENGINES:
+            raise UpscaleError("Choose auto, sd.cpp or diffusers backend.")
+        if isinstance(self.vram_gb, bool) or not isinstance(self.vram_gb, (int, float)) or not math.isfinite(self.vram_gb) or self.vram_gb < 0:
+            raise UpscaleError("VRAM budget must be a finite nonnegative number of GiB (0 = automatic).")
+        if self.mode not in MODES or self.model not in MODELS or (self.model, self.mode) not in WORKFLOWS:
             raise UpscaleError("Choose a model supporting the requested diffusion workflow.")
-        if self.model in FLUX_MODELS:
+        if self.model in NATIVE_ONLY:
+            recipe = NATIVE[self.model]
+            if self.backend == "diffusers" or self.checkpoint or self.loras:
+                raise UpscaleError("This model requires its native recipe; custom SD checkpoints and LoRAs are not supported.")
+            if self.precision != "auto" or self.offload not in {"auto", "none"}:
+                raise UpscaleError("Native recipes require auto precision and auto/none offload.")
+            if recipe.fixed_guidance and self.guidance != recipe.guidance:
+                raise UpscaleError(f"This model requires guidance {recipe.guidance:g}.")
+            if self.model.startswith("sdxl-lightning-") and self.steps != recipe.steps:
+                raise UpscaleError(f"Select the {recipe.steps}-step checkpoint with exactly {recipe.steps} steps.")
+            if not recipe.negative and self.negative_prompt.strip():
+                raise UpscaleError("Negative prompt text is not supported by this model recipe.")
+        elif self.model in SPECIAL:
+            spec = SPECIAL[self.model]
+            if self.backend == "sd.cpp" or self.checkpoint or self.loras:
+                raise UpscaleError("This model uses its official Diffusers pipeline; local SD checkpoints/LoRAs do not apply.")
+            if self.precision not in {"auto", "bf16", "fp32"} or self.offload not in {"auto", "model", "sequential", "none"}:
+                raise UpscaleError("Use BF16/FP32 and CUDA model or sequential offload for this model.")
+            if not spec.negative and self.negative_prompt.strip():
+                raise UpscaleError("Negative prompt text is not supported by this model recipe.")
+            if spec.fixed_guidance and self.guidance != spec.guidance:
+                raise UpscaleError(f"This model requires guidance {spec.guidance:g}.")
+        elif self.model in FLUX_MODELS:
             if self.checkpoint is not None:
                 raise UpscaleError("Select the built-in FLUX GGUF model; place the exact published GGUF in models/checkpoints if available.")
             if self.loras:
                 raise UpscaleError("FLUX LoRA loading is not implemented; SD adapters are incompatible.")
-            if self.device not in {"auto", "cuda"} and not self.device.startswith("cuda:"):
+            if self.backend != "sd.cpp" and self.device not in {"auto", "cuda"} and not self.device.startswith("cuda:") and not (self.backend == "auto" and self.device.startswith(("vulkan", "metal"))):
                 raise UpscaleError("FLUX GGUF currently requires NVIDIA CUDA.")
             if self.offload == "sequential":
                 raise UpscaleError("FLUX GGUF requires group offload rather than sequential CPU offload.")
@@ -117,9 +154,9 @@ class DiffusionOptions:
             raise UpscaleError("Seed must be an integer from 0 to 2**63-1.")
         if not math.isfinite(self.effective_guidance()) or self.effective_guidance() < 0:
             raise UpscaleError("Guidance must be finite and nonnegative.")
-        if self.model in REFERENCE_MODELS:
+        if self.is_reference():
             if self.strength is not None:
-                raise UpscaleError("FLUX Kontext/Klein uses reference-image conditioning; --strength does not apply.")
+                raise UpscaleError("This model uses reference-image conditioning; --strength does not apply.")
         else:
             if not math.isfinite(self.strength) or not 0 < self.strength <= 1:
                 raise UpscaleError("Strength must be greater than zero and at most one.")
@@ -133,7 +170,7 @@ class DiffusionOptions:
             if any(type(n) is not int or n < 64 or n % multiple for n in (width, height)):
                 if multiple == 8:
                     raise UpscaleError("Generation dimensions must be multiples of eight, at least 64 pixels.")
-                raise UpscaleError("FLUX generation dimensions must be multiples of 16, at least 64 pixels.")
+                raise UpscaleError(f"Generation dimensions must be multiples of {multiple}, at least 64 pixels.")
             _check_size(width, height)
         if self.offload not in {"auto", "none", "model", "sequential", "group"}:
             raise UpscaleError("Choose auto, none, model, sequential or group CPU offload.")
@@ -142,16 +179,16 @@ class DiffusionOptions:
         return self
 
     def effective_guidance(self):
-        return self.guidance if self.guidance is not None else (flux_spec(self.model).guidance if self.model in FLUX_MODELS else 7.5)
+        return self.guidance if self.guidance is not None else (flux_spec(self.model).guidance if self.model in FLUX_MODELS else NATIVE[self.model].guidance if self.model in NATIVE_ONLY else SPECIAL[self.model].guidance if self.model in SPECIAL else 7.5)
 
     def effective_offload(self):
         return self.offload if self.offload != "auto" else ("group" if self.model in FLUX_MODELS else "none")
 
     def size_multiple(self):
-        return 16 if self.model in FLUX_MODELS else 8
+        return SPECIAL[self.model].multiple if self.model in SPECIAL else NATIVE[self.model].multiple if self.model in NATIVE_ONLY else 16 if self.model in FLUX_MODELS else 8
 
     def dimensions(self):
-        default = 512 if self.model == "sd15" else 1024
+        default = NATIVE[self.model].resolution if self.model in NATIVE_ONLY else 512 if self.model == "sd15" else 1024
         return (default if self.width is None else self.width,
                 default if self.height is None else self.height)
 
@@ -454,6 +491,8 @@ def _load_local_checkpoint(cls, options, kwargs, *, cache_dir, offline, strict_c
 
 
 def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, cancelled):
+    if options.model in SPECIAL:
+        return load_special(options, cache_dir=cache_dir, offline=offline, strict_checksums=strict_checksums, progress=progress, cancelled=cancelled)
     if options.loras:
         _status(progress, "Checking selected local LoRA adapters and PEFT runtime")
     _cancel(cancelled)
@@ -562,6 +601,14 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
     _status(progress, "Validating request and preparing image / mask")
     color, alpha, binary, size, padded = prepare_inputs(options, source, mask)
     _cancel(cancelled)
+    engine, executable = choose_engine(options, cache_dir)
+    if engine == "sd.cpp":
+        return render_native(options, executable, color=color, alpha=alpha, binary=binary,
+                             size=size, padded=padded, cache_dir=cache_dir, offline=offline,
+                             strict_checksums=strict_checksums, progress=progress, cancelled=cancelled)
+    if options.vram_gb:
+        raise UpscaleError("An explicit VRAM budget is supported only by the native sd.cpp backend.")
+    _status(progress, "Using Diffusers backend" + (" (native unavailable or incompatible with requested settings)" if options.backend == "auto" else ""))
     torch = pipe = None
     steps = 0
     try:
@@ -606,6 +653,13 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
                 kwargs.update(width=padded[0], height=padded[1])
             if binary is not None:
                 kwargs.update(mask_image=_pad(binary, padded), width=padded[0], height=padded[1])
+        if options.model in SPECIAL:
+            if options.model.startswith("sana-"):
+                kwargs["use_resolution_binning"] = False
+            if options.model.startswith("sana-sprint-"):
+                kwargs.pop("negative_prompt")
+            if options.model.startswith("z-image-"):
+                kwargs.update(width=padded[0], height=padded[1])
         if options.model in KLEIN_MODELS:
             kwargs.pop("negative_prompt")
             if options.model == KLEIN_KV:
@@ -636,7 +690,7 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
         if alpha is not None:
             image.putalpha(alpha)
         report = {"software": "RasterMoves", "software_version": __version__, "options": asdict(options),
-                  "device": device, "precision": precision, "component": inventory,
+                  "device": device, "precision": precision, "backend": "diffusers", "component": inventory,
                   "pipeline": CLASSES[options.model, options.mode], "output_size": list(size),
                   "working_size": list(padded), "executed_denoising_steps": steps,
                   "runtime_versions": runtime_versions()}
@@ -726,7 +780,7 @@ def add_arguments(commands):
         if mode == "repaint":
             p.add_argument("--mask", type=Path, required=True, help="White = repaint; black = preserve.")
         p.add_argument("-o", "--output", type=Path, required=True)
-        p.add_argument("-m", "--model", choices=tuple(m for m in MODELS if (m, mode) in CLASSES), help="Compatible built-in model (default sd15; inferred for local safetensors checkpoints).")
+        p.add_argument("-m", "--model", choices=tuple(m for m in MODELS if (m, mode) in WORKFLOWS), help="Compatible built-in model (default sd15; inferred for local safetensors checkpoints).")
         p.add_argument("--checkpoint", help="Relative .safetensors filename in the active cache/checkpoints folder.")
         p.add_argument("--lora", nargs=2, action="append", default=[], metavar=("FILE", "WEIGHT"),
                        help="Local .safetensors path relative to models/lora and independent weight; repeat to combine.")
@@ -744,6 +798,9 @@ def add_arguments(commands):
         p.add_argument("--precision", choices=["auto", "fp16", "fp32", "bf16"], default="auto")
         p.add_argument("--offload", choices=["auto", "none", "model", "sequential", "group"], default="auto",
                        help="Auto = group offload for FLUX; none for SD.")
+        p.add_argument("--backend", choices=ENGINES, default="auto",
+                       help="Prefer installed sd.cpp for compatible recipes; use diffusers to override.")
+        p.add_argument("--vram-gb", type=float, default=0, help="Native GPU memory budget in GiB; 0 uses live available VRAM.")
         p.add_argument("--offline", action="store_true")
         p.add_argument("--strict-checksums", action="store_true")
         p.add_argument("--overwrite", action="store_true")
@@ -769,7 +826,7 @@ def run_command(args):
         loras=loras, **{key: getattr(args, key) for key in (
         "prompt", "negative_prompt", "steps", "guidance", "seed", "device", "precision", "offload")},
         width=getattr(args, "width", None), height=getattr(args, "height", None),
-        strength=strength)
+        strength=strength, backend=getattr(args, "backend", "auto"), vram_gb=getattr(args, "vram_gb", 0))
     def progress(percent, message):
         prefix = f"[{percent:5.1f}%] " if percent is not None else ""
         print(prefix + message, file=sys.stderr, flush=True)

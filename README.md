@@ -149,6 +149,19 @@ than native scale emit a warning: the extra enlargement is not another neural pa
 
 ## Generate, edit and repaint with diffusion
 
+**Native acceleration is preferred.** RasterMoves now defaults to `--backend auto`,
+which uses an installed stable-diffusion.cpp (`sd-cli`) build for compatible
+image-generation/editing recipes. Existing Diffusers routes remain available
+for unsupported features and when the native executable is absent. Select an
+engine explicitly in the wizard or use `--backend sd.cpp` / `--backend diffusers`.
+Install the CUDA/Vulkan/Metal binary and set `RASTERMOVES_SD_CPP` to its path, or
+place it under `tools/stable-diffusion.cpp/`. The native engine uses automatic
+memory fitting; `--vram-gb` optionally limits the GPU budget (0 = live auto-fit).
+The model chooser describes strengths, limitations and estimated hardware needs.
+See [Native diffusion setup, full catalogue and compatibility](docs/NATIVE_DIFFUSION.md)
+for installation, additional Z-Image, SANA, MOSS, FLUX, Qwen, SD3.5, Lightning,
+PixArt and Iris image models, license notes and test limitations.
+
 Install the existing diffusion extra (`pip install "rastermoves[refine]"`) and use
 SD1.5 (`sd15`) or SDXL (`sdxl`) locally. SD generation and edit reuse the pinned base
 weights used by ControlNet Tile; repaint uses dedicated inpainting weights.
