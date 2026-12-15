@@ -23,8 +23,8 @@ from . import __version__
 from .checkpoints import resolve_checkpoint
 from .downloads import Downloader, sha256_file
 from .errors import UpscaleError, DownloadCancelled
-from .flux import (FLUX_MODEL, FLUX_REPO, FLUX_FILES, validate_flux_config, acquire_gguf,
-                   assemble_flux, configure_flux_memory)
+from .flux import (FLUX_MODEL, FLUX_MODELS, KONTEXT_MODEL, FLUX_FILES, flux_spec,
+                   validate_flux_config, acquire_gguf, assemble_flux, configure_flux_memory)
 from .lora import LoraSelection, validate_selections, prepare_loras, load_loras
 from .network import atomic_json
 from .pipeline import _prepare
@@ -32,7 +32,7 @@ from .refinement.diffusers_backend import component_files, _verify_hub_file, sel
 from .refinement.specs import BUILTINS, Component
 
 MODES = ("generate", "edit", "repaint")
-MODELS = ("sd15", "sdxl", FLUX_MODEL)
+MODELS = ("sd15", "sdxl", *FLUX_MODELS)
 INPAINT = {
     "sd15": Component("base", "stable-diffusion-v1-5/stable-diffusion-inpainting",
                       "8a4288a76071f7280aedbdb3253bdb9e9d5d84bb", "CreativeML-OpenRAIL-M"),
@@ -48,6 +48,7 @@ CLASSES = {
     ("sdxl", "repaint"): "StableDiffusionXLInpaintPipeline",
     (FLUX_MODEL, "generate"): "FluxPipeline",
     (FLUX_MODEL, "edit"): "FluxImg2ImgPipeline",
+    (KONTEXT_MODEL, "edit"): "FluxKontextPipeline",
 }
 # Whole-frame workflows deliberately have a stricter bound than tiled upscaling.
 MAX_PIXELS = 4096 * 4096
@@ -61,7 +62,7 @@ class DiffusionOptions:
     negative_prompt: str = ""
     width: int | None = None
     height: int | None = None
-    strength: float = 0.65
+    strength: float | None = None
     steps: int = 30
     guidance: float | None = None
     seed: int = 0
@@ -73,13 +74,15 @@ class DiffusionOptions:
 
     def __post_init__(self):
         if self.guidance is None:
-            object.__setattr__(self, "guidance", 3.5 if self.model == FLUX_MODEL else 7.5)
+            object.__setattr__(self, "guidance", flux_spec(self.model).guidance if self.model in FLUX_MODELS else 7.5)
+        if self.strength is None and self.model != KONTEXT_MODEL:
+            object.__setattr__(self, "strength", 0.65)
 
     def validate(self):
         validate_selections(self.loras)
         if self.mode not in MODES or self.model not in MODELS or (self.model, self.mode) not in CLASSES:
             raise UpscaleError("Choose a model supporting the requested diffusion workflow.")
-        if self.model == FLUX_MODEL:
+        if self.model in FLUX_MODELS:
             if self.checkpoint is not None:
                 raise UpscaleError("Select the built-in FLUX GGUF model; place the exact published GGUF in models/checkpoints if available.")
             if self.loras:
@@ -102,10 +105,14 @@ class DiffusionOptions:
             raise UpscaleError("Seed must be an integer from 0 to 2**63-1.")
         if not math.isfinite(self.effective_guidance()) or self.effective_guidance() < 0:
             raise UpscaleError("Guidance must be finite and nonnegative.")
-        if not math.isfinite(self.strength) or not 0 < self.strength <= 1:
-            raise UpscaleError("Strength must be greater than zero and at most one.")
-        if self.mode != "generate" and int(self.steps * self.strength) < 1:
-            raise UpscaleError("Strength and steps must permit at least one denoising step.")
+        if self.model == KONTEXT_MODEL:
+            if self.strength is not None:
+                raise UpscaleError("FLUX Kontext uses reference-image conditioning; --strength does not apply.")
+        else:
+            if not math.isfinite(self.strength) or not 0 < self.strength <= 1:
+                raise UpscaleError("Strength must be greater than zero and at most one.")
+            if self.mode != "generate" and int(self.steps * self.strength) < 1:
+                raise UpscaleError("Strength and steps must permit at least one denoising step.")
         if self.mode != "generate" and (self.width is not None or self.height is not None):
             raise UpscaleError("Edit/repaint preserve source dimensions; resize the input explicitly first.")
         if self.mode == "generate":
@@ -123,13 +130,13 @@ class DiffusionOptions:
         return self
 
     def effective_guidance(self):
-        return self.guidance if self.guidance is not None else (3.5 if self.model == FLUX_MODEL else 7.5)
+        return self.guidance if self.guidance is not None else (flux_spec(self.model).guidance if self.model in FLUX_MODELS else 7.5)
 
     def effective_offload(self):
-        return self.offload if self.offload != "auto" else ("group" if self.model == FLUX_MODEL else "none")
+        return self.offload if self.offload != "auto" else ("group" if self.model in FLUX_MODELS else "none")
 
     def size_multiple(self):
-        return 16 if self.model == FLUX_MODEL else 8
+        return 16 if self.model in FLUX_MODELS else 8
 
     def dimensions(self):
         default = 512 if self.model == "sd15" else 1024
@@ -143,8 +150,8 @@ def _check_size(w, h):
 
 
 def model_component(options):
-    if options.model == FLUX_MODEL:
-        return FLUX_REPO
+    if options.model in FLUX_MODELS:
+        return flux_spec(options.model).component
     return INPAINT[options.model] if options.mode == "repaint" else BUILTINS[options.model + "-tile"].base
 
 
@@ -155,7 +162,7 @@ def _variant(options):
 
 
 def _files(options, component):
-    if options.model == FLUX_MODEL:
+    if options.model in FLUX_MODELS:
         return list(FLUX_FILES)
     names = component_files(component, options.model)
     if _variant(options):
@@ -164,8 +171,8 @@ def _files(options, component):
 
 
 def _validate_config(options, root):
-    if options.model == FLUX_MODEL:
-        return validate_flux_config(root)
+    if options.model in FLUX_MODELS:
+        return validate_flux_config(root, model=options.model)
     index = json.loads((root / "model_index.json").read_text(encoding="utf-8"))
     unet = json.loads((root / "unet/config.json").read_text(encoding="utf-8"))
     expected_class = CLASSES[options.model, "repaint" if options.mode == "repaint" else "generate"]
@@ -281,7 +288,7 @@ def download_pipeline(options, *, cache_dir=None, offline=False, strict_checksum
     names = _files(options, component)
     if config_only:
         names = [n for n in names if not n.endswith(".safetensors") or n.startswith("safety_checker/")]
-    first = ["model_index.json", "transformer/config.json" if options.model == FLUX_MODEL else "unet/config.json"]
+    first = ["model_index.json", "transformer/config.json" if options.model in FLUX_MODELS else "unet/config.json"]
     names = first + [n for n in names if n not in first]
     hub_cache = str(dl.root / "diffusion-hub")
     # Older supported Hub versions do not expose the per-download tqdm hook.
@@ -313,8 +320,8 @@ def download_pipeline(options, *, cache_dir=None, offline=False, strict_checksum
             try:
                 path = Path(hf_hub_download(component.repo_id, name, **kwargs))
             except Exception as exc:
-                hint = (" Accept FLUX.1-dev terms on Hugging Face and authenticate with HF_TOKEN if needed."
-                        if options.model == FLUX_MODEL else "")
+                hint = (f" Accept {component.repo_id} terms on Hugging Face and authenticate with HF_TOKEN if needed."
+                        if options.model in FLUX_MODELS else "")
                 raise UpscaleError(f"Cannot obtain {component.repo_id}/{name}. Check cache, network and model access.{hint}") from exc
         _cancel(cancelled)
         found = path.parents[len(PurePosixPath(name).parts) - 1]
@@ -446,7 +453,7 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
     except (ImportError, AttributeError, RuntimeError) as exc:
         raise UpscaleError("Install a working rastermoves[refine] runtime (PyTorch and Diffusers).") from exc
     _status(progress, "Detecting available devices and selecting inference precision")
-    is_flux = options.model == FLUX_MODEL
+    is_flux = options.model in FLUX_MODELS
     if is_flux:
         device, _ = select_device(torch, "cuda" if options.device == "auto" else options.device, "fp32")
         precision = "bf16" if options.precision == "auto" else options.precision
@@ -475,9 +482,10 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
         gguf_path, gguf_record, stamp = acquire_gguf(
             cache_dir, offline=offline, status=lambda text: _status(progress, text),
             byte_progress=lambda label, **kw: _byte_progress(progress, label, **kw),
-            tqdm_class=_hub_progress_class, cancel=lambda: _cancel(cancelled))
+            tqdm_class=_hub_progress_class, cancel=lambda: _cancel(cancelled), model=options.model)
         pipe = assemble_flux(cls, diffusers, torch, root, gguf_path, stamp, dtype,
-                             status=lambda text: _status(progress, text), cancel=lambda: _cancel(cancelled))
+                             status=lambda text: _status(progress, text), cancel=lambda: _cancel(cancelled),
+                             model=options.model)
         inventory["transformer"] = gguf_record
     elif options.checkpoint is not None:
         pipe, inventory = _load_local_checkpoint(cls, options, kwargs, cache_dir=cache_dir,
@@ -567,13 +575,20 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
                       callback_on_step_end=callback, output_type="pil")
         if options.mode == "generate":
             kwargs.update(width=padded[0], height=padded[1])
+        elif options.model == KONTEXT_MODEL:
+            # Kontext creates new latents conditioned on the source, not noisy
+            # source latents. v0.35.2 otherwise rounds output toward max_area
+            # (default 1 MP) and resizes the reference to a preferred bucket.
+            # Retain the existing edit contract: no resampling, pad then crop.
+            kwargs.update(image=_pad(color, padded), width=padded[0], height=padded[1],
+                          max_area=padded[0] * padded[1], _auto_resize=False)
         else:
             kwargs.update(image=_pad(color, padded), strength=options.strength)
-            if options.model == FLUX_MODEL:
+            if options.model in FLUX_MODELS:
                 kwargs.update(width=padded[0], height=padded[1])
             if binary is not None:
                 kwargs.update(mask_image=_pad(binary, padded), width=padded[0], height=padded[1])
-        if options.model == FLUX_MODEL:
+        if options.model in FLUX_MODELS:
             # Diffusers 0.35.2 only applies a negative prompt with true CFG > 1.
             kwargs["true_cfg_scale"] = 2.0 if options.negative_prompt.strip() else 1.0
             if not options.negative_prompt.strip():
@@ -602,8 +617,11 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
                   "working_size": list(padded), "executed_denoising_steps": steps,
                   "runtime_versions": runtime_versions()}
         report["options"]["guidance"] = options.effective_guidance()
-        if options.model == FLUX_MODEL:
+        if options.model in FLUX_MODELS:
             report["true_cfg_scale"] = kwargs["true_cfg_scale"]
+        if options.model == KONTEXT_MODEL:
+            report["reference_conditioning"] = {"max_area": kwargs["max_area"], "auto_resize": False,
+                                                "strength_applies": False}
         return image, report
     except UpscaleError:
         raise
@@ -691,9 +709,9 @@ def add_arguments(commands):
             p.add_argument("--width", type=int)
             p.add_argument("--height", type=int)
         else:
-            p.add_argument("--strength", type=float, default=0.65 if mode == "edit" else 0.85)
+            p.add_argument("--strength", type=float, help="Default 0.65 for img2img, 0.85 for repaint; not applicable to Kontext.")
         p.add_argument("--steps", type=int, default=30)
-        p.add_argument("--guidance", type=float, help="Default 7.5 for SD; 3.5 for FLUX.")
+        p.add_argument("--guidance", type=float, help="Default 7.5 for SD; 3.5 for FLUX Dev; 2.5 for Kontext.")
         p.add_argument("--seed", type=int, default=0)
         p.add_argument("--device", default="auto")
         p.add_argument("--precision", choices=["auto", "fp16", "fp32", "bf16"], default="auto")
@@ -717,11 +735,14 @@ def run_command(args):
         loras = tuple(LoraSelection(name, float(weight)) for name, weight in getattr(args, "lora", ()))
     except ValueError as exc:
         raise UpscaleError("--lora requires FILE and a finite numeric WEIGHT.") from exc
+    strength = getattr(args, "strength", None)
+    if strength is None and args.command == "repaint":
+        strength = 0.85
     options = DiffusionOptions(mode=args.command, model=model or "sd15", checkpoint=checkpoint,
         loras=loras, **{key: getattr(args, key) for key in (
         "prompt", "negative_prompt", "steps", "guidance", "seed", "device", "precision", "offload")},
         width=getattr(args, "width", None), height=getattr(args, "height", None),
-        strength=getattr(args, "strength", 0.65))
+        strength=strength)
     def progress(percent, message):
         prefix = f"[{percent:5.1f}%] " if percent is not None else ""
         print(prefix + message, file=sys.stderr, flush=True)

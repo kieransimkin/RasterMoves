@@ -18,6 +18,12 @@ RasterMoves verifies the published size and SHA-256 and reuses the local file;
 otherwise the pinned transformer downloads. The separate official text encoders,
 VAE and configs must also be available. See [FLUX guide](../../docs/DIFFUSION.md#flux1-dev-gguf-q5_k_s-cuda).
 
+**FLUX.1 Kontext-dev Q5_K_S:** the exact published QuantStack
+`flux1-kontext-dev-Q5_K_S.gguf` can likewise be placed directly in this folder.
+Choose `flux1-kontext-dev-q5-k-s` in Edit or use that `-m` ID. Its pinned size
+and SHA-256 are verified independently of the ordinary FLUX Dev file. The official
+Kontext auxiliary snapshot is required. See the [Kontext guide](../../docs/DIFFUSION.md#flux1-kontext-dev-gguf-q5_k_s-edit-only).
+
 In a project selected through the GUI, use that project's `models/checkpoints/`
 folder. With the CLI, `--cache-dir` overrides the `models/` root:
 

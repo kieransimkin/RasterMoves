@@ -15,7 +15,7 @@ from . import __version__
 from .diffusion import CLASSES, DiffusionOptions, MODELS, run_diffusion, _check_size
 from .checkpoints import discover_checkpoints, resolve_checkpoint
 from .errors import UpscaleError, DownloadCancelled
-from .flux import FLUX_MODEL, FLUX_LABEL, GGUF_FILENAME
+from .flux import FLUX_MODELS, KONTEXT_MODEL, flux_spec
 from .lora_ui import LoraPages
 from .mask_editor import MaskPages
 from .paths import cache_dir, project_root
@@ -275,8 +275,10 @@ class DiffusionWizard(LoraPages, MaskPages):
             self.model.set("")
         self.describe_model()
         text = f"{len(found)} compatible local checkpoint(s). Drop complete .safetensors files into the folder, then refresh."
-        if self.mode in {"generate", "edit"}:
-            text += f"\nFor {FLUX_LABEL}, place {GGUF_FILENAME} in the same folder to reuse the exact published file."
+        for model in FLUX_MODELS:
+            if (model, self.mode) in CLASSES:
+                spec = flux_spec(model)
+                text += f"\nFor {spec.label}, place {spec.gguf_filename} in this folder to reuse the exact published file."
         if skipped:
             text += f"\n{len(skipped)} incompatible/unreadable checkpoint(s): " + "; ".join(
                 f"{name}: {reason}" for name, reason in skipped[:3])
@@ -291,13 +293,16 @@ class DiffusionWizard(LoraPages, MaskPages):
         if (family, self.mode) not in CLASSES:
             self.model_description.configure(text="Select a compatible model to continue.")
             return
-        title = (FLUX_LABEL + " — native 1024 px." if family == FLUX_MODEL else
+        title = (flux_spec(family).label + " — native ~1 megapixel." if family in FLUX_MODELS else
                  "Stable Diffusion 1.5 — native 512 px." if family == "sd15" else "Stable Diffusion XL — native 1024 px.")
-        if family == FLUX_MODEL:
+        if family in FLUX_MODELS:
+            spec = flux_spec(family)
             text = (title + " NVIDIA CUDA required. Auto uses BF16 and layer-group CPU offload. "
-                    "The 8.29 GB quantized transformer is reused from disk or downloaded, along with "
+                    f"The {spec.gguf_size / 1e9:.2f} GB quantized transformer is reused from disk or downloaded, along with "
                     "separate official CLIP/T5/VAE components. Hugging Face model access is required on first use. "
                     "FLUX LoRAs and Repaint are not yet supported.")
+            if family == KONTEXT_MODEL:
+                text += " Kontext follows editing instructions using the source as a reference; no denoise strength."
         elif info:
             text = f"Local checkpoint: {info.name}\n{title} Weights load from disk; only required pinned configuration/tokenizers and SD1.5 safety checker may need downloading."
         else:
@@ -330,12 +335,12 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.width.set(default)
         self.height.set(default)
         if family != self._model_family:
-            if family == FLUX_MODEL:
-                self.guidance.set("3.5")
+            if family in FLUX_MODELS:
+                self.guidance.set(str(flux_spec(family).guidance))
                 self.device.set("cuda")
                 self.precision.set("auto")
                 self.offload.set("auto")
-            elif self._model_family == FLUX_MODEL:
+            elif self._model_family in FLUX_MODELS:
                 self.guidance.set("7.5")
                 self.device.set("auto")
                 self.precision.set("auto")
@@ -357,24 +362,29 @@ class DiffusionWizard(LoraPages, MaskPages):
         content.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
         self.prompt_canvas = canvas
+        family = self.selected_model()[0]
+        is_kontext = family == KONTEXT_MODEL
+        is_flux = family in FLUX_MODELS
         if self.mode == "edit":
             ttk.Label(content, text=self.source_description(), wraplength=740).pack(anchor="w", pady=(0, 5))
-            ttk.Label(content, text="Describe the desired edited image. Lower denoise strength retains more "
-                                    "of the source; higher strength allows larger changes.",
-                      wraplength=740).pack(anchor="w", pady=(0, 8))
+            guidance = ("Describe the change as an instruction, e.g. 'Change the sky to sunset; keep the subject "
+                        "and composition unchanged.' Kontext conditions on the reference image and runs all steps; "
+                        "there is no denoise strength. Around 1 megapixel is recommended." if is_kontext else
+                        "Describe the desired edited image. Lower denoise strength retains more "
+                        "of the source; higher strength allows larger changes.")
+            ttk.Label(content, text=guidance, wraplength=740).pack(anchor="w", pady=(0, 8))
         if self.mode == "repaint":
             ttk.Label(content, text=self.source_description(), wraplength=740).pack(anchor="w", pady=(0, 5))
             ttk.Label(content, text=self.mask_description(), wraplength=740).pack(anchor="w", pady=(0, 5))
             ttk.Label(content, text="Describe what should replace the selected region. Lower denoise strength "
                                     "retains more of its original content; higher strength allows a larger change. "
                                     "Unselected pixels stay unchanged.", wraplength=740).pack(anchor="w", pady=(0, 8))
-        ttk.Label(content, text="Prompt").pack(anchor="w")
+        ttk.Label(content, text="Editing instruction" if is_kontext else "Prompt").pack(anchor="w")
         self.prompt_box = tk.Text(content, height=4, wrap="word")
         self.prompt_box.insert("1.0", self.prompt)
         self.prompt_box.pack(fill="x", pady=(3, 8))
-        is_flux = self.selected_model()[0] == FLUX_MODEL
         if is_flux:
-            ttk.Label(content, text="FLUX uses guidance 3.5 by default. A nonempty negative prompt enables true CFG "
+            ttk.Label(content, text=f"This FLUX model uses guidance {flux_spec(family).guidance:g} by default. A nonempty negative prompt enables true CFG "
                                     "at scale 2.0, which adds a second denoising pass. Auto offload uses CUDA layer groups.",
                       wraplength=740).pack(anchor="w", pady=(0, 6))
         ttk.Label(content, text="Negative prompt (optional)").pack(anchor="w")
@@ -391,7 +401,7 @@ class DiffusionWizard(LoraPages, MaskPages):
                     else ("auto", "none", "model", "sequential"))]
         if self.mode == "generate":
             options = [("Width", self.width, None), ("Height", self.height, None)] + options
-        else:
+        elif not is_kontext:
             options.insert(0, ("Denoise strength", self.strength, None))
         for i, (label, var, choices) in enumerate(options):
             row, col = divmod(i, 2)
@@ -423,7 +433,8 @@ class DiffusionWizard(LoraPages, MaskPages):
                                 loras=self.selected_loras(),
                                 negative_prompt=self.negative.get(), steps=int(self.steps.get()),
                                 guidance=float(self.guidance.get()), seed=int(self.seed.get()),
-                                strength=float(self.strength.get()), device=self.device.get(),
+                                strength=None if family == KONTEXT_MODEL else float(self.strength.get()),
+                                device=self.device.get(),
                                 precision=self.precision.get(), offload=self.offload.get(),
                                 width=int(self.width.get()) if self.mode == "generate" else None,
                                 height=int(self.height.get()) if self.mode == "generate" else None).validate()

@@ -23,6 +23,7 @@ for distribution in importlib.metadata.distributions():
 hidden = collect_submodules("rastermoves") + collect_submodules("spandrel") + collect_submodules("av")
 hidden += collect_submodules("peft") + collect_submodules("gguf")
 hidden += ["diffusers.pipelines.flux.pipeline_flux", "diffusers.pipelines.flux.pipeline_flux_img2img",
+           "diffusers.pipelines.flux.pipeline_flux_kontext",
            "diffusers.models.transformers.transformer_flux", "diffusers.quantizers.gguf.gguf_quantizer",
            "diffusers.quantizers.gguf.utils", "diffusers.hooks.group_offloading",
            "diffusers.schedulers.scheduling_flow_match_euler_discrete", "transformers.models.t5.modeling_t5",

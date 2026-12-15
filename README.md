@@ -158,6 +158,17 @@ with CUDA BF16 compute and low-VRAM group CPU offload by default. This loads the
 components (first-use Hugging Face access required), not the full-precision
 transformer. See the [FLUX guide](docs/DIFFUSION.md#flux1-dev-gguf-q5_k_s-cuda)
 for setup, licence and memory requirements. FLUX LoRAs and Repaint are not yet supported.
+Edit additionally offers **FLUX.1 Kontext Dev · GGUF Q5_K_S**
+(`flux1-kontext-dev-q5-k-s`), a reference-image-conditioned instruction editor.
+Choose an image, select Kontext, and describe what should change (and what should
+stay the same). It uses a separate verified 8.28 GB transformer, official Kontext
+configuration and auxiliary weights, and the same CUDA BF16/group-offload runtime.
+Kontext does not use denoise strength; output dimensions and source alpha are retained.
+See the [Kontext guide](docs/DIFFUSION.md#flux1-kontext-dev-gguf-q5_k_s-edit-only).
+
+```sh
+rastermoves edit input.png -m flux1-kontext-dev-q5-k-s --device cuda --prompt "Make the sky golden; keep the subject unchanged" -o kontext.png
+```
 
 ```bash
 rastermoves generate -m sd15 --prompt "A copper observatory in a snowy forest" -o generated.png

@@ -10,10 +10,11 @@ rastermoves doctor
 | CLI command | Input | Diffusers workflow | Output |
 |---|---|---|---|
 | `generate` | Prompt | Text-to-image | New image |
-| `edit` | Image + prompt | Full-frame img2img | Same dimensions as input |
+| `edit` | Image + prompt | Full-frame img2img or Kontext reference-conditioned editing | Same dimensions as input |
 | `repaint` | Image + mask + prompt | Dedicated nine-channel inpainting | Same dimensions as input; black mask pixels preserved |
 
-Select `-m sd15` (default), `-m sdxl`, or `-m flux1-dev-q5-k-s` (Generate/Edit only; see below). The SD generation and edit commands reuse
+Select `-m sd15` (default), `-m sdxl`, `-m flux1-dev-q5-k-s` (Generate/Edit), or
+`-m flux1-kontext-dev-q5-k-s` (Edit only). The SD generation and edit commands reuse
 exactly the base component revisions of `sd15-tile` and `sdxl-tile` without
 loading ControlNet. Repaint selects separate inpainting checkpoints:
 
@@ -71,6 +72,56 @@ SD LoRAs, FLUX adapters, arbitrary GGUF variants and FLUX Repaint/Fill are outsi
 this integration. Existing SD workflows keep their defaults. The output report
 records the pinned GGUF SHA-256/quantization, auxiliary inventory, compute dtype,
 actual offload mode and true CFG scale.
+
+## FLUX.1 Kontext-dev GGUF Q5_K_S (Edit only)
+
+Choose **Improve existing image → Edit**, select the source, and choose
+`flux1-kontext-dev-q5-k-s`. Kontext [dev] is the local 12B instruction-based
+editing model, not the hosted Pro/Max API or an ordinary img2img sampler. The
+native Diffusers 0.35.2 `FluxKontextPipeline` conditions on the reference image
+and creates new latents; the prompt should describe the change and what to keep.
+There is no denoise-strength slider or `--strength` option for this model. The
+existing LoRA page explains that FLUX adapters are not supported; continue
+without adapters. Repaint and Generate do not offer this entry.
+
+```sh
+python -m pip install -e '.[refine]'
+rastermoves edit input.png -m flux1-kontext-dev-q5-k-s --device cuda --prompt "Replace the blue car with a red car; preserve the background and camera angle" --seed 27 -o kontext.png
+```
+
+The exact [QuantStack Q5_K_S GGUF](https://huggingface.co/QuantStack/FLUX.1-Kontext-dev-GGUF/blob/3b11d70c676f5e015dd4b7c6fc2e60a0ccd15100/flux1-kontext-dev-Q5_K_S.gguf)
+can be placed directly in `models/checkpoints/flux1-kontext-dev-Q5_K_S.gguf`.
+Select the built-in Kontext ID, not `--checkpoint`. Its 8,276,616,480 bytes and
+SHA-256 `2148f87a91a55513448551511021d36632cbd3307b4086306a8c08e22615798e`
+are checked before loading. Otherwise the pinned file is downloaded; an incorrect
+local file fails instead of being replaced or silently substituted with FLUX.1-dev.
+The separate [official Kontext snapshot](https://huggingface.co/black-forest-labs/FLUX.1-Kontext-dev/tree/5b73edc910e96f4bf9588a4708e2b9a6d0755123)
+provides its own config, scheduler, tokenizers, CLIP, T5 and VAE. Accept the model
+terms and authenticate before first use. Only these allowlisted auxiliary files
+are fetched, not the full-precision Kontext transformer. Existing verified
+Kontext files are reused offline. This version does not deduplicate auxiliary
+files across the Dev and Kontext repositories, so allow separate cache space.
+Both model weights are subject to the FLUX.1-dev licence. The separate BFL
+Pixtral integrity-checker workflow is not included by this integration.
+
+Defaults: 30 steps, guidance 2.5, CUDA BF16, and leaf-level group offload;
+a nonempty negative prompt enables true CFG at 2.0. The input and output are
+edge-padded to multiples of 16 (minimum 64 pixels), then cropped back to the
+oriented source dimensions. Kontext's default automatic reference resizing and
+1 MP output-area adjustment are overridden explicitly for this size-preserving
+workflow. For best quality and lower memory usage, start with an image around
+1 MP; very large or unusually small images are not quality/VRAM-qualified.
+System RAM holds the offloaded weights and PCIe transfer overhead remains. The
+report records the separate Kontext model/component pins, GGUF hash, reference
+conditioning geometry, actual steps, resolved device/precision and offload.
+Source alpha is restored; unlike Repaint, other source RGB pixels are not
+guaranteed to stay unchanged. Use a saved result as the source for a later edit.
+
+After populating the model cache, an opt-in offline CUDA smoke test is available
+with `RASTERMOVES_KONTEXT_LIVE=1 python -m pytest -q tests/test_kontext.py -k pretrained_kontext_cuda`
+(on PowerShell, set `$env:RASTERMOVES_KONTEXT_LIVE = "1"` first). It checks the
+real output dimensions, device and transformer identity; it is not a visual
+quality or minimum-VRAM benchmark.
 
 ## Local checkpoints
 
@@ -149,8 +200,8 @@ in the run's output directory. This is hard-mask compositing, not feathering.
 
 All three commands take `--negative-prompt`, `--steps` (30), `--guidance` (7.5),
 `--seed` (0), `--device`, `--precision`, `--offload`, `--offline`,
-`--strict-checksums` and `--overwrite`. Edit and repaint take `--strength`
-(default 0.65 and 0.85 respectively). Generation defaults to 512×512 for SD1.5
+`--strict-checksums` and `--overwrite`. Ordinary img2img and repaint take `--strength`
+(default 0.65 and 0.85 respectively); Kontext does not. Generation defaults to 512×512 for SD1.5
 and 1024×1024 for SDXL/FLUX; explicit dimensions must be multiples of eight for SD or 16 for FLUX. The
 existing global `--cache-dir` option precedes the subcommand. For example:
 
@@ -159,12 +210,13 @@ rastermoves --cache-dir ./models generate --offline --prompt "A glass garden" -o
 ```
 
 Edit and repaint process the full frame, not independent spatial tiles. Images
-are edge-padded to the next multiple of eight (minimum 64 pixels), then cropped
+are edge-padded to the next multiple of eight for SD or 16 for FLUX (minimum 64 pixels), then cropped
 back without resampling. Only 8-bit still images are accepted. There is a hard
 4096-pixel bound per axis; actual usable dimensions depend on hardware. The
 upscaler and optional ControlNet Tile refiner retain their existing behavior.
-CUDA is preferred, then MPS, then CPU; automatic precision is FP16 on CUDA and
-FP32 otherwise. CPU offload (`model` or `sequential`) is a CUDA-only option.
+For SD, CUDA is preferred, then MPS, then CPU; automatic precision is FP16 on CUDA
+and FP32 otherwise. CPU offload (`model` or `sequential`) is a CUDA-only option.
+Both FLUX GGUF models require CUDA and default to BF16 and group offload instead.
 Use smaller dimensions or offload if a full frame does not fit. The GUI runs
 inference in a worker and cancellation is cooperative between files and
 sampling steps; it cannot interrupt a blocking model download immediately.
@@ -184,14 +236,17 @@ Upscale guides you through source selection, models and the existing processing
 settings, retaining the comparison view. Edit follows the full-frame img2img route:
 
 1. Browse for a still image and check its preview and oriented dimensions.
-2. Select the SD1.5 or SDXL img2img model, or a compatible four-channel local
-   checkpoint. Inpainting-only checkpoints are excluded. A removed selection must
+2. Select SD1.5, SDXL or FLUX.1-dev img2img, FLUX.1 Kontext-dev instruction editing,
+   or a compatible four-channel local SD checkpoint. Inpainting-only checkpoints
+   are excluded. A removed selection must
    be explicitly replaced; it never silently falls back to downloading a built-in.
 3. Select any compatible local LoRAs and set each independent weight (or skip).
 4. Enter the desired edited image prompt, optional negative prompt and denoise
-   strength. The shared, scrollable prompt page displays selected LoRA trigger
-   words and settings. Lower strength preserves more of the source; higher strength
-   allows larger changes. Output size and alpha follow the oriented source.
+   strength for ordinary img2img. Kontext instead takes an editing instruction and
+   runs all requested steps without strength. The scrollable page displays any
+   selected LoRA trigger words (SD models only) and settings. Lower img2img strength
+   preserves more of the source; higher strength allows larger changes. Output size
+   and alpha follow the oriented source.
 5. Run and compare the original and the edited image side by side. The original
    file is not overwritten; the result and provenance are saved to a new folder.
 

@@ -6,7 +6,7 @@ from tkinter import ttk
 
 from .checkpoints import resolve_checkpoint
 from .errors import UpscaleError
-from .flux import FLUX_MODEL
+from .flux import FLUX_MODELS
 from .lora import LoraSelection, describe_selected_loras, discover_loras
 
 
@@ -52,7 +52,7 @@ class LoraPages:
         self.save_lora_selection()
         try:
             family = self.lora_family()
-            if family == FLUX_MODEL:
+            if family in FLUX_MODELS:
                 self.lora_entries = []
                 self.lora_selected = ()
                 self.lora_list.delete(0, tk.END)
