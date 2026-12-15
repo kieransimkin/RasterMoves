@@ -67,8 +67,8 @@ See [SANA-Sprint](https://hanlab.mit.edu/projects/sana-sprint) and the pinned
 
 ## Low-VRAM training
 
-SANA, SANA Sprint, Z-Image Base/Turbo and PixArt support an experimental
-training-specific frozen-linear streaming path. `--training-offload auto`
+SANA, SANA Sprint, Z-Image Base/Turbo, PixArt and the eight FLUX.1/2 GGUF
+recipes support an experimental training-specific frozen-linear streaming path. `--training-offload auto`
 is the default. It chooses the resident path when the static estimate fits
 with heuristic activation headroom, otherwise it streams eligible frozen
 linear projections from host RAM. Use `--training-offload none` for resident
@@ -78,6 +78,7 @@ existing training paths; explicitly requesting `linear` for them is rejected.
 
 ```sh
 rastermoves training run portraits -m z-image-turbo-diffusers --steps 10 --rank 4 --resolution 256 --learning-rate 0.00005 --training-offload linear
+rastermoves training run portraits -m flux2-klein-base-4b-q5-k-s --steps 10 --rank 4 --resolution 256 --training-offload linear
 ```
 
 This is not inference offload. A training-only autograd linear function keeps
@@ -85,9 +86,16 @@ its frozen master on the CPU and materializes the current weight on the input
 GPU for forward and for the input-gradient calculation during backward. No
 full GPU weight is saved for backward. The FP32 trainable A/B LoRA matrices,
 gradients and AdamW state remain on CUDA; non-streamed convolutions, embeddings,
-normalization and other parameters also stay resident. Only eligible ordinary
-linear projections in the supported transformer blocks are streamed; tied
+normalization and other parameters also stay resident. Only eligible dense or
+GGUF linear projections in the supported transformer blocks are streamed; tied
 weights and hooked layers are excluded. Gradient checkpointing remains enabled.
+FLUX copies the original packed bytes to CUDA without a dtype conversion,
+reconstructs the quantization metadata, and dequantizes the current projection
+with the pinned Diffusers decoder. The backward function saves the packed CPU
+master rather than the dense GPU matrix, and repeats dequantization for input
+gradients. Both FLUX attention and eligible feed-forward projections are
+included, including Klein's fused QKV/MLP. Remaining resident GGUF projections
+use the native differentiable path, not the optional inference-only fused kernel.
 Adapters retain the existing rank=alpha tensor keys, pinned base identity and
 weighted inference loaders; frozen base weights are never modified or exported.
 
@@ -96,13 +104,16 @@ FP32 adapter weights/gradients/AdamW moments and the largest staged projection.
 Auto compares the resident estimate plus up to 2 GiB heuristic headroom with
 free CUDA memory. The completed run inventory records requested and selected
 placement, the static lower bound, streamed bytes/projection count and peak
-CUDA allocation from after denoiser placement through training. These figures
+CUDA allocation through training (including denoiser placement for FLUX).
+FLUX accounts separately for packed bytes, the largest logical dense matrix,
+and the packed transfer plus its expansion. These figures
 exclude some activation/workspace/allocator costs and are not a fit guarantee.
 Host RAM, PCIe transfers and checkpoint recomputation can substantially slow
 training. Start with 256px and a low rank; test actual memory and output quality
 before long runs. No pretrained 8 GB fit or speed has been measured. CPU tests
-compare outputs and gradients with resident training; CUDA and actual-model
-checks require the target runtime. Quantized FLUX/GGUF, SD UNets and video
+compare outputs and gradients with resident training; FLUX also has synthetic
+packed-weight tests and optional real Q5_K/Q8_0 decoder and CUDA tests. These
+require the corresponding pinned runtime and hardware. SD UNets and video
 training do not use this streaming path yet.
 
 ## Z-Image Turbo: experimental schedule-aware LoRAs
@@ -302,10 +313,12 @@ the exact GGUF hash and model revision; it is not a general third-party FLUX LoR
 Inference loads these residuals with independent weights through CUDA Diffusers;
 Auto selects Diffusers when adapters are present. No native merge is attempted.
 
-Start with Klein Base 4B, rank 8 and 256–512 pixels. The entire frozen transformer
-plus activations, dequantization workspace and gradients must fit in GPU memory;
-training does not use inference-only CPU group-offload hooks. 8 GB is not a
-qualified minimum, and the 9B/12B variants can require substantially more VRAM.
+Start with Klein Base 4B, rank 4–8 and 256–512 pixels. `--training-offload linear`
+forces host streaming of eligible packed and dense projections; `auto` chooses
+placement based on the static memory estimate. The remaining resident weights,
+activations, dequantization workspace and gradients must fit in GPU memory.
+This is not inference-only CPU group-offload. 8 GB is not a qualified minimum,
+and the 9B/12B variants may still need more VRAM or system RAM.
 Use BF16 or FP32. Distilled models may lose their few-step quality; prefer Base
 for training. A captioned-image objective is not instruction-pair editing training
 or re-distillation, even when the resulting adapter is used in Edit.

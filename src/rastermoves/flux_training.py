@@ -311,11 +311,12 @@ def optimize_flow(transformer, data, parameters, options, torch, device, dtype, 
 def train_flux_lora(options, items, output, *, trigger, cache_dir, offline, progress, cancel):
     from .diffusion import DiffusionOptions, download_pipeline, _byte_progress, _hub_progress_class
     from .flux import acquire_gguf, assemble_flux
+    from . import flux_training_memory as memory
     from .refinement.diffusers_backend import select_device, runtime_versions
     try:
         import torch
         import diffusers
-        from diffusers.quantizers.gguf.utils import GGUFLinear
+        from diffusers.quantizers.gguf.utils import GGUFLinear, GGUFParameter, dequantize_gguf_tensor
         from safetensors.torch import save_file
     except (ImportError, RuntimeError, OSError) as exc:
         raise UpscaleError("FLUX training requires CUDA and the existing rastermoves[refine] GGUF runtime.") from exc
@@ -327,11 +328,6 @@ def train_flux_lora(options, items, output, *, trigger, cache_dir, offline, prog
         raise UpscaleError("FLUX BF16 training requires a BF16-capable CUDA device.")
     dtype = torch.bfloat16 if precision == "bf16" else torch.float32
     spec = flux_spec(options.model)
-    free, _ = torch.cuda.mem_get_info(device)
-    # No inference group-offload hooks in the backward pass. Fail early if the
-    # packed weights alone leave no space for gradients/activations.
-    if spec.gguf_size and free < spec.gguf_size + 1024**3:
-        raise UpscaleError("Insufficient free VRAM for this frozen GGUF training base. Use Klein 4B/Base 4B or a larger GPU; inference offload is not training offload.")
     mode = "edit" if options.model == KONTEXT_MODEL else "generate"
     inference = DiffusionOptions(model=options.model, mode=mode, prompt="training")
     def cancelled():
@@ -347,6 +343,19 @@ def train_flux_lora(options, items, output, *, trigger, cache_dir, offline, prog
                          status=status, cancel=cancel, model=options.model)
     transformer = None
     try:
+        transformer = pipe.transformer.requires_grad_(False)
+        targets = tuple(name for name, module in transformer.named_modules()
+                        if _TARGET.fullmatch(name) and isinstance(module, torch.nn.Linear))
+        if not targets:
+            raise UpscaleError("No supported FLUX attention projections found in the base transformer.")
+        # Plan against actual packed tensors and logical dense shapes before
+        # caching the dataset. Recheck placement after staging auxiliaries.
+        quantized_names, dense_names, memory_report = memory.plan(
+            transformer, targets, options.rank, torch, device, dtype, options.training_offload,
+            GGUFLinear, GGUFParameter)
+        status(f"FLUX training placement: {memory_report['training_offload']} · "
+               f"streaming {memory_report['streamed_frozen_bytes'] / 2**30:.2f} GiB · "
+               f"static estimate {memory_report['minimum_static_bytes'] / 2**30:.2f} GiB before activations")
         generator = torch.Generator(device=device).manual_seed(options.seed)
         with torch.random.fork_rng(devices=[int(device.split(":")[1])]):
             torch.random.default_generator.manual_seed(options.seed)
@@ -356,35 +365,40 @@ def train_flux_lora(options, items, output, *, trigger, cache_dir, offline, prog
             del pipe
             pipe = None
             cancel()
-            transformer.requires_grad_(False)
-            quantized = [m for m in transformer.modules() if isinstance(m, GGUFLinear)]
-            if not quantized:
-                raise UpscaleError("Expected a genuinely quantized GGUF transformer for FLUX training.")
-            for module in quantized:
-                # Optional fused CUDA GGUF kernels are inference-only. Native
-                # dequantize + torch.linear supports gradients to the input.
-                module.forward = module.forward_native
-            base_bytes = sum(p.numel() * p.element_size() for p in transformer.parameters())
-            free, _ = torch.cuda.mem_get_info(device)
-            if free < base_bytes + 1024**3:
-                raise UpscaleError("Not enough free VRAM for the frozen FLUX transformer and training workspace.")
-            status(f"Moving frozen GGUF transformer to {device}; installing rank {options.rank} attention residuals")
-            transformer.to(device=device)  # Never cast quantized parameter bytes.
+            quantized_names, dense_names, memory_report = memory.plan(
+                transformer, targets, options.rank, torch, device, dtype, options.training_offload,
+                GGUFLinear, GGUFParameter)
+            status(f"Installing rank {options.rank} attention residuals · "
+                   f"{memory_report['training_offload']} training offload")
+            # Create FP32 adapters on CPU first. The streaming leaf retains its
+            # packed master while the rest of the denoiser moves to CUDA.
             wrappers = install_trainable_loras(transformer, options.rank, torch)
+            memory.install(transformer, quantized_names, dense_names, wrappers, torch,
+                           GGUFLinear, GGUFParameter, dequantize_gguf_tensor)
+            for module in transformer.modules():
+                if isinstance(module, GGUFLinear):
+                    # Remaining resident GGUF projections use the differentiable
+                    # native path, never an inference-only fused CUDA kernel.
+                    module.forward = module.forward_native
+            torch.cuda.reset_peak_memory_stats(device)
+            transformer.to(device=device)  # Never cast quantized parameter bytes.
             parameters = [p for p in transformer.parameters() if p.requires_grad]
             transformer.enable_gradient_checkpointing()
             transformer.train()
             steps = optimize_flow(transformer, data, parameters, options, torch, device, dtype,
                                   generator, progress, cancel)
             cancel()
+            memory_report.update(peak_cuda_allocated_bytes=torch.cuda.max_memory_allocated(device),
+                                 peak_cuda_reserved_bytes=torch.cuda.max_memory_reserved(device))
             status("Saving FLUX attention LoRA (base GGUF remains unchanged)")
             save_file(export_loras(wrappers), str(output), metadata=flux_lora_metadata(
                 options.model, trigger, **{"rastermoves.training_steps": str(steps)}))
             return {"base": inventory, "transformer": record, "optimizer_steps": steps,
                     "precision": precision, "device": device, "objective": "captioned rectified flow",
-                    "runtime_versions": runtime_versions(), "trainable_parameters": sum(p.numel() for p in parameters)}
+                    "runtime_versions": runtime_versions(), "trainable_parameters": sum(p.numel() for p in parameters),
+                    "training_memory": memory_report}
     except torch.OutOfMemoryError as exc:
-        raise UpscaleError("FLUX training ran out of VRAM. Reduce training resolution/rank or select Klein Base 4B. Large GGUF bases need more VRAM even with checkpointing.") from exc
+        raise UpscaleError("FLUX training ran out of VRAM. Try --training-offload linear, lower resolution/rank or Klein Base 4B. Streaming reduces frozen weight residency but does not bound activations or dequantization workspace.") from exc
     finally:
         del pipe, transformer
         torch.cuda.empty_cache()

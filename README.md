@@ -240,8 +240,10 @@ quality and VRAM use must be qualified on the target GPU.
 Z-Image Turbo also offers experimental schedule-aware LoRA adaptation on its
 existing nine-step Diffusers recipe. An Euler-update anchor limits departure
 from the frozen distilled base. Few-step quality is unqualified.
-SANA (including Sprint), Z-Image and PixArt trainers can now stream eligible
-frozen dense weights from system RAM during forward and backward passes.
+SANA (including Sprint), Z-Image, PixArt and all eight pinned FLUX GGUF trainers
+can stream eligible frozen projections from system RAM during forward and backward.
+FLUX preserves packed GGUF bytes in RAM and dequantizes one streamed projection
+at a time; its existing learned adapter format and inference route are unchanged.
 `--training-offload auto` (the default) selects streaming based on a static
 CUDA memory estimate; `linear` forces it and `none` keeps the base resident.
 GPU activation memory and transfer overhead still matter; actual 8 GB fit is
