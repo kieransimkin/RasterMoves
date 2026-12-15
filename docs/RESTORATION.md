@@ -20,7 +20,7 @@ silently used as a generic tiled upscaler, and no video route is implied.
 | `4x-realesrnet-x4plus` | MSE-oriented, smoother photo enlargement | Can oversmooth | 2–4 GB tiled |
 | `4x-realesr-general-x4v3` | Very small, fast general SR | Less powerful denoise/deblur | 2–4 GB tiled |
 | `4x-realesr-general-wdn-x4v3` | Weaker denoising preserves grain | Residual noise | 2–4 GB tiled |
-| `4x-realesr-animevideov3` | Small, fast animation frame SR | No temporal model; limited photographic quality | 2–4 GB tiled |
+| `4x-realesr-animevideo-v3` | Small, fast animation frame SR | No temporal model; limited photographic quality | 2–4 GB tiled |
 
 These are estimated starting targets, not measured VRAM requirements. Source
 resolution, GPU backend, tile size and weight placement affect memory use.
@@ -42,11 +42,23 @@ rastermoves upscale input.png -m 2x-realesrgan-x2plus --device cuda --precision 
 
 Real-ESRGAN variants use the existing restricted PyTorch/Spandrel backend and
 official versioned release URLs. The existing x4plus entry keeps its published
-checksum. New variants without pinned publisher digests cannot satisfy strict
-checksum mode; the normal downloader still validates cached content and records
-its hash. No new unrestricted pickle loading is introduced. WDN is a separate
+checksum. The four restored variants have pinned sizes and SHA-256 values cross-checked
+against public checkpoint records (the publisher releases do not expose digests).
+The downloader verifies the actual bytes at acquisition, including in offline reuse. No new unrestricted pickle loading is introduced. WDN is a separate
 weak-denoise checkpoint, not a continuous denoise slider. See the upstream
 [model zoo](https://github.com/xinntao/Real-ESRGAN/blob/master/docs/model_zoo.md).
+
+### Pinned Real-ESRGAN checkpoint evidence
+
+Official [release assets](https://github.com/xinntao/Real-ESRGAN/releases) provide the
+filenames, URLs and exact byte sizes. The new manifest digests are corroborated by
+these checkpoint records; no model weights are included or loaded by the catalogue
+regression tests.
+
+- [x2plus conversion provenance](https://huggingface.co/skillsafe-ai/realesrgan-x2plus)
+- [Anime 6B checkpoint](https://huggingface.co/Marne/Real-ESRGAN/blob/main/RealESRGAN_x4plus_anime_6B.pth)
+- [RealESRNet x4plus checkpoint](https://huggingface.co/leonelhs/realesrgan/blob/202572d83c120aca8bd247f1b7698f37feddec20/RealESRNet_x4plus.pth)
+- [Weak-denoise checkpoint](https://huggingface.co/leonelhs/realesrgan/blob/202572d83c120aca8bd247f1b7698f37feddec20/realesr-general-wdn-x4v3.pth)
 
 ## SeedVR2 (native)
 

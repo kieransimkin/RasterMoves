@@ -151,12 +151,14 @@ def test_supir_render_worker_contract(tmp_path, monkeypatch):
 
 def test_new_realesr_manifests():
     directory = Path(d.__file__).parent / "models"
-    ids = ["2x-realesrgan-x2plus", "4x-realesrgan-x4plus", "4x-realesrgan-x4plus-anime-6b", "4x-realesrnet-x4plus", "4x-realesr-general-x4v3", "4x-realesr-general-wdn-x4v3", "4x-realesr-animevideov3"]
+    ids = ["2x-realesrgan-x2plus", "4x-realesrgan-x4plus", "4x-realesrgan-x4plus-anime-6b", "4x-realesrnet-x4plus", "4x-realesr-general-x4v3", "4x-realesr-general-wdn-x4v3", "4x-realesr-animevideo-v3"]
     for mid in ids:
         manifest = json.loads((directory / (mid + ".json")).read_text())
         assert manifest["id"] == mid and manifest["scale"] == int(mid[0])
         assert "Hardware:" in manifest["description"] and "Weaknesses:" in manifest["description"]
         assert manifest["resources"][0]["backend"] == "spandrel"
+        assert len(manifest["resources"][0]["sha256"]) == 64
+        assert manifest["resources"][0]["size"] > 0
         assert manifest["resources"][0]["urls"][0].startswith("https://github.com/xinntao/Real-ESRGAN/releases/download/")
         if mid == "4x-realesr-general-x4v3":
             assert manifest["architecture"] == "compact"

@@ -1,0 +1,28 @@
+{
+  "id": "4x-realesrnet-x4plus",
+  "name": "RealESRNet_x4plus",
+  "architecture": "esrgan",
+  "scale": 4,
+  "author": "xinntao",
+  "license": "BSD-3-Clause",
+  "tags": [
+    "general-upscaler",
+    "photo",
+    "restoration"
+  ],
+  "description": "Strengths: fidelity-oriented, smoother enlargement without the adversarial fine texture of the GAN variant. Weaknesses: can oversmooth detail. Hardware: estimated 2–4 GB with tiling.",
+  "resources": [
+    {
+      "format": "pth",
+      "backend": "spandrel",
+      "size": 67040989,
+      "sha256": "a820b9bde89a874d7599d545567308ce6c128fc8754a53208eda016d40aa81df",
+      "urls": [
+        "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.1/RealESRNet_x4plus.pth"
+      ]
+    }
+  ],
+  "source_page": "https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.1.1",
+  "input_channels": 3,
+  "output_channels": 3
+}

@@ -1,0 +1,28 @@
+{
+  "id": "4x-realesr-general-wdn-x4v3",
+  "name": "RealESR General WDN x4 v3",
+  "architecture": "compact",
+  "scale": 4,
+  "author": "xinntao",
+  "license": "BSD-3-Clause",
+  "tags": [
+    "general-upscaler",
+    "photo",
+    "restoration"
+  ],
+  "description": "Strengths: lightweight weak-denoise variant, useful for preserving texture and grain. Weaknesses: can leave noise and compression artifacts. Hardware: estimated 2–4 GB with tiling.",
+  "resources": [
+    {
+      "format": "pth",
+      "backend": "spandrel",
+      "size": 4885111,
+      "sha256": "1641f8c4464b9f097c9fdda5589273713f67cf59f3d909e0bd688f0cee269dca",
+      "urls": [
+        "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth"
+      ]
+    }
+  ],
+  "source_page": "https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0",
+  "input_channels": 3,
+  "output_channels": 3
+}

@@ -219,7 +219,7 @@ def test_cli_dry_run_and_named_output_requirement(tmp_path, capsys):
     folder = tmp_path / "outputs"
     assert main(base + ["-o", str(folder), "--dry-run", "--offline"]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["model_count"] == 8 and result["dry_run"] and not folder.exists()
+    assert result["model_count"] == 12 and result["dry_run"] and not folder.exists()
 
 
 @pytest.mark.parametrize("flag", ["--sync-models", "--dry-run", "--resume"])
@@ -246,7 +246,7 @@ def test_sync_called_before_listing_and_offline_rejected(tmp_path, monkeypatch, 
     assert main(args + ["--offline"]) == 1 and len(calls) == 1
 
 
-def test_cli_actual_pipeline_all_eight_models(tmp_path, monkeypatch, capsys, repeat_model):
+def test_cli_actual_pipeline_all_twelve_models(tmp_path, monkeypatch, capsys, repeat_model):
     # Actual CLI -> sweep -> Upscaler -> tiler -> image/provenance outputs. Only
     # pretrained-network loading is substituted by a deterministic test network.
     from rastermoves.plugins import ModelPlugin
@@ -261,13 +261,13 @@ def test_cli_actual_pipeline_all_eight_models(tmp_path, monkeypatch, capsys, rep
             "--all-models", "--offline", "--tile", "0"]
     assert main(args) == 0
     report = json.loads((output / sweep.SUMMARY).read_text())
-    assert report["counts"]["success"] == 8
+    assert report["counts"]["success"] == 12
     for row in report["results"]:
         with Image.open(output / row["output"]) as image:
             assert image.size == (5 * row["native_scale"], 3 * row["native_scale"])
             assert image.mode == "RGBA"
     assert main(args + ["--resume"]) == 0
-    assert json.loads((output / sweep.SUMMARY).read_text())["counts"]["reused"] == 8
+    assert json.loads((output / sweep.SUMMARY).read_text())["counts"]["reused"] == 12
 
 
 def test_cli_failures_return_nonzero_and_interrupt_returns_130(tmp_path, monkeypatch):
@@ -279,7 +279,7 @@ def test_cli_failures_return_nonzero_and_interrupt_returns_130(tmp_path, monkeyp
         raise UpscaleError("no runtime")
     monkeypatch.setattr(ModelPlugin, "load", fail)
     assert main(args) == 1
-    assert json.loads((output / sweep.SUMMARY).read_text())["counts"]["failed"] == 8
+    assert json.loads((output / sweep.SUMMARY).read_text())["counts"]["failed"] == 12
     def interrupt(*args, **kwargs):
         raise KeyboardInterrupt()
     monkeypatch.setattr(ModelPlugin, "load", interrupt)
@@ -301,5 +301,5 @@ def test_cli_reuses_registry_snapshot_instead_of_parsing_catalogue_per_model(tmp
     output = tmp_path / "out"
     assert main(["--cache-dir", str(tmp_path / "cache"), "upscale", str(source), "--all-models", "-o", str(output)]) == 1
     summary = json.loads((output / sweep.SUMMARY).read_text())
-    assert summary["counts"]["failed"] == 8
+    assert summary["counts"]["failed"] == 12
     assert all("intentional missing runtime" in r["error"] for r in summary["results"])

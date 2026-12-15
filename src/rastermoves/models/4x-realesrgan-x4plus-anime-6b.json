@@ -1,0 +1,28 @@
+{
+  "id": "4x-realesrgan-x4plus-anime-6b",
+  "name": "RealESRGAN_x4plus_anime_6B",
+  "architecture": "esrgan",
+  "scale": 4,
+  "author": "xinntao",
+  "license": "BSD-3-Clause",
+  "tags": [
+    "anime",
+    "cartoon",
+    "restoration"
+  ],
+  "description": "Strengths: compact six-block RRDB model for anime and illustrations. Weaknesses: less suitable for photographic textures. Hardware: estimated 2–4 GB with tiling.",
+  "resources": [
+    {
+      "format": "pth",
+      "backend": "spandrel",
+      "size": 17938799,
+      "sha256": "f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da",
+      "urls": [
+        "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth"
+      ]
+    }
+  ],
+  "source_page": "https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.2.4",
+  "input_channels": 3,
+  "output_channels": 3
+}

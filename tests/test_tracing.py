@@ -327,22 +327,22 @@ def test_cli_all_models_reports_per_model_and_resume_does_not_retime_reused(tmp_
     assert "trace_file" not in old and all("performance" not in row for row in old["results"])
     assert main(args + ["--resume", "--trace"]) == 0
     summary = json.loads((out / "summary.json").read_text())
-    assert summary["counts"]["reused"] == 8
+    assert summary["counts"]["reused"] == 12
     assert all("performance" not in row for row in summary["results"])
     data = read_trace(out / "trace.json")
-    assert len([e for e in data["traceEvents"] if e["name"] == "model_reused"]) == 8
+    assert len([e for e in data["traceEvents"] if e["name"] == "model_reused"]) == 12
     assert not slices(data, "inference")
     # A new timed run includes independently measured model metrics.
     assert main(args + ["--overwrite", "--trace"]) == 0
     summary = json.loads((out / "summary.json").read_text())
-    assert summary["counts"]["success"] == 8
+    assert summary["counts"]["success"] == 12
     assert summary["trace_file"].endswith("trace.1.json")
     for row in summary["results"]:
         assert row["performance"]["wall_seconds"] > 0
         assert row["performance"]["peak_sampled_rss_bytes"] > 0
         assert row["performance"]["status"] == "success"
     data = read_trace(out / "trace.1.json")
-    assert len(slices(data, "model")) == 8
+    assert len(slices(data, "model")) == 12
     assert {e["args"]["model_id"] for e in slices(data, "model")} == {r["model_id"] for r in summary["results"]}
     assert all(model.closed for model in fake_models)
 
@@ -356,7 +356,7 @@ def test_cli_all_models_continues_after_failure_and_records_failed_metrics(tmp_p
     out = tmp_path / "comparison"
     assert main(image_args + ["--all-models", "-o", str(out), "--trace"]) == 1
     summary = json.loads((out / "summary.json").read_text())
-    assert summary["counts"]["failed"] == 1 and summary["counts"]["success"] == 7
+    assert summary["counts"]["failed"] == 1 and summary["counts"]["success"] == 11
     failed = next(r for r in summary["results"] if r["status"] == "failed")
     assert failed["performance"]["status"] == "failed"
     data = read_trace(out / "trace.json")

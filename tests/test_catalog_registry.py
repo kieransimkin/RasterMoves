@@ -13,11 +13,25 @@ from rastermoves.specs import ModelSpec, Resource, validate_id
 
 def test_bundled_plugins_have_verified_resources(tmp_path):
     registry = Registry(tmp_path)
-    assert len(registry.search()) == 8
+    assert {s.id for s in registry.search()} == {
+        "2x-NomosUni-span-multijpg",
+        "2x-realesrgan-x2plus",
+        "4x-LexicaHAT",
+        "4x-Remacri",
+        "4x-SPANkendata",
+        "4x-UltraSharpV2",
+        "4x-realesr-animevideo-v3",
+        "4x-realesr-general-wdn-x4v3",
+        "4x-realesr-general-x4v3",
+        "4x-realesrgan-x4plus",
+        "4x-realesrgan-x4plus-anime-6b",
+        "4x-realesrnet-x4plus",
+    }
     assert {s.architecture for s in registry.search()} == {"esrgan", "compact", "hat", "dat", "span"}
     for s in registry.search():
         assert s.resources and all(r.sha256 and r.size for r in s.resources)
-        assert s.source_page.startswith("https://openmodeldb.info/models/")
+        assert s.source_page.startswith(("https://openmodeldb.info/models/",
+                                         "https://github.com/xinntao/Real-ESRGAN/releases/tag/"))
         assert ModelSpec.from_dict(s.to_dict()) == s
 
 
@@ -25,7 +39,7 @@ def test_registry_lookup_filter_and_url(tmp_path):
     r = Registry(tmp_path)
     assert r.get("4X-ULTRASHARPV2").spec.id == "4x-UltraSharpV2"
     assert r.get("https://openmodeldb.info/models/4x-LexicaHAT/").spec.architecture == "hat"
-    assert len(r.search(architecture="compact", scale=4)) == 2
+    assert len(r.search(architecture="compact", scale=4)) == 3
     assert len(r.search("", tag="ai-generated")) == 2
     assert len(r.search("nomos", scale=2)) == 1
     with pytest.raises(UpscaleError):

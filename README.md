@@ -13,7 +13,7 @@ Each model is an independent plugin, normally a small JSON manifest. Shared PyTo
 and ONNX Runtime backends handle architecture loading and inference. Weights are fetched
 from the model's recorded sources only when needed, verified, and cached for later use.
 
-**Version:** 0.5.0. Distribution name: `rastermoves`. See [release setup](docs/RELEASING.md)
+**Version:** 0.6.0. Distribution name: `rastermoves`. See [release setup](docs/RELEASING.md)
 for PyPI, TestPyPI, GitHub Releases and container publishing.
 It is an independent implementation, not an official OpenModelDB product.
 
@@ -463,15 +463,19 @@ workflow code, and model directory as the CLI rather than maintaining a second e
 
 ## Model plugins and the OpenModelDB catalogue
 
-Eight independently addressable manifests are bundled. No weights are included.
-The licence and source details below were transcribed from OpenModelDB; consult the
-linked record and original author before using or redistributing a model.
+Twelve independently addressable manifests are bundled. No weights are included.
+The licence and source details below refer to OpenModelDB or the original Real-ESRGAN releases;
+consult the linked record and original author before using or redistributing a model.
 
 | Plugin ID | Native scale | Architecture / format | Recorded model licence |
 | --- | --- | --- | --- |
 | [4x-realesr-general-x4v3](https://openmodeldb.info/models/4x-realesr-general-x4v3) | 4x | Compact / PTH | BSD-3-Clause |
 | [4x-realesr-animevideo-v3](https://openmodeldb.info/models/4x-realesr-animevideo-v3) | 4x | Compact / PTH | BSD-3-Clause |
 | [4x-realesrgan-x4plus](https://openmodeldb.info/models/4x-realesrgan-x4plus) | 4x | ESRGAN / PTH | BSD-3-Clause |
+| [2x-realesrgan-x2plus](https://openmodeldb.info/models/2x-realesrgan-x2plus) | 2x | ESRGAN / PTH | BSD-3-Clause |
+| [4x-realesrgan-x4plus-anime-6b](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.2.4) | 4x | ESRGAN / PTH | BSD-3-Clause |
+| [4x-realesrnet-x4plus](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.1.1) | 4x | ESRGAN / PTH | BSD-3-Clause |
+| [4x-realesr-general-wdn-x4v3](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0) | 4x | Compact / PTH | BSD-3-Clause |
 | [4x-UltraSharpV2](https://openmodeldb.info/models/4x-UltraSharpV2) | 4x | DAT / safetensors, ONNX | CC-BY-NC-SA-4.0 |
 | [4x-Remacri](https://openmodeldb.info/models/4x-Remacri) | 4x | ESRGAN / PTH | CC-BY-NC-SA-4.0 |
 | [4x-SPANkendata](https://openmodeldb.info/models/4x-SPANkendata) | 4x | SPAN / ONNX | CC-BY-SA-4.0 |
@@ -537,7 +541,7 @@ on Ctrl+C, or **0** when all models succeed or are reused.
 
 `--all-models` by itself does **not** refresh metadata or secretly download the entire
 remote catalogue. Add `--sync-models` (or run `rastermoves sync`) for that. A fresh
-installation knows eight model plugins. Full-catalogue comparisons can download many
+installation knows twelve model plugins. Full-catalogue comparisons can download many
 large checkpoints. Catalogue membership is not a guarantee of runtime compatibility:
 unsupported architectures, unavailable hosts and missing runtimes are recorded as
 failures, not presented as successful results. Each model's licence still applies.

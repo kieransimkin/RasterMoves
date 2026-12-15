@@ -39,7 +39,7 @@ def main():
         result = subprocess.run([sys.executable, "-m", "rastermoves", "--cache-dir", str(directory / "cache"),
                                  "upscale", str(source), "--all-models", "--dry-run", "--offline",
                                  "-o", str(directory / "outputs")], check=True, text=True, capture_output=True)
-        assert json.loads(result.stdout)["model_count"] == 8
+        assert json.loads(result.stdout)["model_count"] == 12
         refined = directory / "refined.png"
         command = [sys.executable, "-m", "rastermoves", "refine", str(source), "-o", str(refined),
                    "--refine-strength", "0", "--offline"]

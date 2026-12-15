@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rastermoves"
-version = "0.5.0"
+version = "0.6.0"
 description = "Local image upscaling with PyTorch/ONNX model plugins and optional refinement. https://kieransimkin.co.uk/"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -28,7 +28,7 @@ gui = ["av>=16,<17", "tkinterdnd2>=0.4.2,<1"]
 tray = []  # compatibility: VibeFlow is a required released dependency
 extra-arches = ["spandrel-extra-arches>=0.2"]
 all = ["av>=16,<17", "psutil>=5.9.8,<8", "torch>=2.6", "torchvision>=0.21", "spandrel>=0.4.2,<0.5", "safetensors>=0.4.5", "onnxruntime>=1.20", "gdown>=5.2,<6"]
-dev = ["av>=16,<17", "psutil>=5.9.8,<8", "pytest>=8", "build>=1.2", "ruff>=0.9", "twine>=6", "PyYAML>=6", "tomli>=2; python_version < '3.11'"]
+dev = ["safetensors>=0.4.5", "av>=16,<17", "psutil>=5.9.8,<8", "pytest>=8", "build>=1.2", "ruff>=0.9", "twine>=6", "PyYAML>=6", "tomli>=2; python_version < '3.11'"]
 
 [project.urls]
 "DanceFlow ecosystem" = "https://kieransimkin.co.uk/danceflow/"

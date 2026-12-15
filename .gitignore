@@ -24,6 +24,11 @@ models/
 /models/checkpoints/*
 !/models/checkpoints/README.md
 
+# The installed catalogue is source data, not the project model cache.
+!/src/rastermoves/models/
+/src/rastermoves/models/*
+!/src/rastermoves/models/*.json
+
 # Local test scratch is never source or release evidence.
 .pytest_cache/
 .test-tmp/

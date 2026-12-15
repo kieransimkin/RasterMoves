@@ -1,0 +1,29 @@
+{
+  "id": "2x-realesrgan-x2plus",
+  "name": "RealESRGAN_x2Plus",
+  "architecture": "esrgan",
+  "scale": 2,
+  "author": "xinntao",
+  "license": "BSD-3-Clause",
+  "tags": [
+    "general-upscaler",
+    "photo",
+    "jpeg",
+    "restoration"
+  ],
+  "description": "Strengths: native 2× photographic enlargement and restoration. Weaknesses: GAN-generated textures can introduce artifacts. Hardware: estimated 2–4 GB with tiling.",
+  "resources": [
+    {
+      "format": "pth",
+      "backend": "spandrel",
+      "size": 67061725,
+      "sha256": "49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb",
+      "urls": [
+        "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth"
+      ]
+    }
+  ],
+  "source_page": "https://openmodeldb.info/models/2x-realesrgan-x2plus",
+  "input_channels": 3,
+  "output_channels": 3
+}

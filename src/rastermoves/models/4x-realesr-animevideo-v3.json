@@ -10,7 +10,7 @@
     "cartoon",
     "restoration"
   ],
-  "description": "Small anime/video model; this tool processes individual still frames.",
+  "description": "Strengths: small, fast anime/video-frame restoration model. Weaknesses: no temporal processing; limited photographic detail. Hardware: estimated 2–4 GB with tiling.",
   "resources": [
     {
       "format": "pth",

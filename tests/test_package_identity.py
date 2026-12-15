@@ -140,10 +140,10 @@ def test_uncached_offline_error_uses_new_command(tmp_path, weight_data):
         Downloader(tmp_path, offline=True).get(resource)
 
 
-def test_eight_model_manifests_packaged_under_new_namespace(tmp_path):
+def test_twelve_model_manifests_packaged_under_new_namespace(tmp_path):
     bundled = resources.files("rastermoves").joinpath("models")
     records = [json.loads(p.read_text(encoding="utf-8")) for p in bundled.iterdir() if p.name.endswith(".json")]
-    assert len(records) == 8
+    assert len(records) == 12
     registry = Registry(tmp_path)
     for record in records:
         assert registry.get(record["id"]).spec.id == record["id"]

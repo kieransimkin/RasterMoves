@@ -23,6 +23,10 @@ def project(tmp_path):
     (tmp_path / "src/rastermoves").mkdir(parents=True)
     (tmp_path / "pyproject.toml").write_text('[project]\nname="rastermoves"\nversion="0.2.0"\n')
     (tmp_path / "src/rastermoves/__init__.py").write_text('__version__ = "0.2.0"\n')
+    models = tmp_path / "src/rastermoves/models"
+    models.mkdir()
+    for name in tools.BUNDLED_MANIFESTS:
+        (models / name).write_bytes(b"{}\n")
     return tmp_path
 
 
@@ -86,12 +90,17 @@ def make_dist(project):
     wheel = dist / "rastermoves-0.2.0-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as z:
         z.writestr("rastermoves-0.2.0.dist-info/METADATA", "Name: rastermoves\nVersion: 0.2.0\n")
-        for name in ("sweep.py", "py.typed", *(f"models/{i}.json" for i in range(8))):
+        for name in ("sweep.py", "py.typed"):
             z.writestr("rastermoves/" + name, "")
+        for name in tools.BUNDLED_MANIFESTS:
+            z.writestr("rastermoves/models/" + name, (project / "src/rastermoves/models" / name).read_bytes())
     sdist = dist / "rastermoves-0.2.0.tar.gz"
     with tarfile.open(sdist, "w:gz") as tar:
-        for name in ("PKG-INFO", "docs/RELEASING.md", "Dockerfile", "scripts/release_tools.py", ".github/workflows/release.yml"):
-            data = b"Name: rastermoves\nVersion: 0.2.0\n" if name == "PKG-INFO" else b"test"
+        files = {name: b"test" for name in ("docs/RELEASING.md", "Dockerfile", "scripts/release_tools.py", ".github/workflows/release.yml")}
+        files["PKG-INFO"] = b"Name: rastermoves\nVersion: 0.2.0\n"
+        for name in tools.BUNDLED_MANIFESTS:
+            files["src/rastermoves/models/" + name] = (project / "src/rastermoves/models" / name).read_bytes()
+        for name, data in files.items():
             info = tarfile.TarInfo("rastermoves-0.2.0/" + name)
             info.size, info.mtime = len(data), 123456
             tar.addfile(info, io.BytesIO(data))
@@ -194,3 +203,46 @@ def test_container_build_uses_wheel_and_smokes_before_login_push():
     push = next(i for i, s in enumerate(steps) if s.get("id") == "publish")
     assert smoke < push and "--network none" in steps[smoke]["run"]
     assert "imagetools create" in jobs["dockerhub"]["steps"][-1]["run"]
+
+
+def test_dist_rejects_missing_or_changed_manifest(project):
+    dist, wheel, sdist = make_dist(project)
+    name = sorted(tools.BUNDLED_MANIFESTS)[0]
+    manifest = project / "src/rastermoves/models" / name
+    manifest.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Wheel model manifests"):
+        tools.validate_dist(dist, project)
+    manifest.write_bytes(b"{}\n")
+    manifest.unlink()
+    with pytest.raises(ValueError, match="Source model manifest inventory"):
+        tools.validate_dist(dist, project)
+
+
+def test_catalogue_json_not_ignored_but_weights_remain_private(tmp_path):
+    if not shutil.which("git"):
+        pytest.skip("git is required")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    shutil.copyfile(ROOT / ".gitignore", tmp_path / ".gitignore")
+    def ignored(path):
+        result = subprocess.run(["git", "check-ignore", "--no-index", "-q", "--", path], cwd=tmp_path)
+        assert result.returncode in (0, 1)
+        return result.returncode == 0
+    assert not ignored("src/rastermoves/models/2x-realesrgan-x2plus.json")
+    assert ignored("src/rastermoves/models/test.pth")
+    assert ignored("src/rastermoves/models/private/metadata.json")
+    assert ignored("models/weights/catalog.json")
+    assert ignored("models/checkpoints/secret.safetensors")
+    assert not ignored("models/checkpoints/README.md")
+
+
+def test_dist_rejects_missing_sdist_manifest(project):
+    dist, wheel, sdist = make_dist(project)
+    name = sorted(tools.BUNDLED_MANIFESTS)[0]
+    with tarfile.open(sdist, "r:gz") as archive:
+        entries = [(member, archive.extractfile(member).read()) for member in archive.getmembers()
+                   if not member.name.endswith("/src/rastermoves/models/" + name)]
+    with tarfile.open(sdist, "w:gz") as archive:
+        for member, payload in entries:
+            archive.addfile(member, io.BytesIO(payload))
+    with pytest.raises(ValueError, match="Source distribution model manifests"):
+        tools.validate_dist(dist, project)

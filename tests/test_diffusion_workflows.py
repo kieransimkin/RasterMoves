@@ -148,7 +148,26 @@ def test_cli_arguments_dispatch(command, extra, monkeypatch, tmp_path):
 
 
 def test_workflow_classes_and_sd_base_reuse():
-    assert len(set(d.CLASSES.values())) == 16
+    assert set(d.CLASSES.values()) == {
+        "Flux2KleinKVPipeline",
+        "Flux2KleinPipeline",
+        "FluxImg2ImgPipeline",
+        "FluxKontextPipeline",
+        "FluxPipeline",
+        "PixArtAlphaPipeline",
+        "PixArtSigmaPipeline",
+        "SanaPipeline",
+        "SanaSprintPipeline",
+        "StableDiffusionImg2ImgPipeline",
+        "StableDiffusionInpaintPipeline",
+        "StableDiffusionPipeline",
+        "StableDiffusionXLImg2ImgPipeline",
+        "StableDiffusionXLInpaintPipeline",
+        "StableDiffusionXLPipeline",
+        "ZImageImg2ImgPipeline",
+        "ZImageInpaintPipeline",
+        "ZImagePipeline",
+    }
     for family in ("sd15", "sdxl"):
         for mode in ("generate", "edit"):
             options = d.DiffusionOptions(mode=mode, model=family, prompt="test")

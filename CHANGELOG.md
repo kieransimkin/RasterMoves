@@ -2,11 +2,17 @@
 
 ## Unreleased
 
+## 0.6.0
+
+- Add configurable gradient accumulation (effective batch size 1–64) across image and video trainers, including continuation, checkpoint recovery and the desktop training dialog.
+- Restore the four missing pinned Real-ESRGAN manifests, retain the existing AnimeVideo identifier and prevent the project model-cache ignore rule from hiding catalogue JSON.
+- Validate all twelve manifests in wheel and source distributions; include safetensors in the model-free development dependencies and test the full diffusion pipeline inventory.
+
 - Use the separately released VibeFlow 0.3.0 package for live bitmap IPC, workflow reconstruction and desktop monitoring; retain the RasterMoves producer identity, legacy imports and shared tray startup. Bundle the animated tray assets in native installers.
 - Add frozen-GGUF FLUX.1/FLUX.2 Klein dataset LoRA training and independently weighted CUDA Diffusers inference adapters.
 - Bound Generate/Edit/Repaint inference resolution independently of final dimensions for both engines; crop large repaint masks with context, preserve unselected pixels, and avoid oversized training crop intermediates.
 - Add private captioned training datasets, CUDA SD1.5/SDXL LoRA training, CLI and modal wizard with train-if-missing inference selection; keep all learned weights and provenance within each dataset.
-- Add native SD-Turbo, five additional Real-ESRGAN variants and updated descriptions for existing models and a dedicated SeedVR2/SUPIR still-image restoration wizard and CLI with model descriptions and provenance.
+- Add native SD-Turbo, four additional Real-ESRGAN variants and updated descriptions for existing models and a dedicated SeedVR2/SUPIR still-image restoration wizard and CLI with model descriptions and provenance.
 - Add image generation and editing with FLUX.1 Schnell and FLUX.2 Klein 4B, 9B, Base 4B, Base 9B and 9B KV GGUF Q5_K_S, model-specific sampling defaults and Diffusers 0.38.0.
 - Add FLUX.1 Kontext-dev GGUF Q5_K_S instruction-based Edit in the CLI and wizard, with pinned model-specific weights, group offload and source-size output.
 - Add FLUX.1-dev GGUF Q5_K_S for Generate and Edit with pinned weights, local-file reuse, CUDA BF16 and group offload.

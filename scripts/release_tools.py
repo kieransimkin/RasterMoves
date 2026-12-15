@@ -22,6 +22,21 @@ except ModuleNotFoundError:  # Python 3.10, only for developer tooling.
 TAG = re.compile(r"^v([0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+|\.dev[0-9]+|\.post[0-9]+)?)$")
 ROOT = Path(__file__).resolve().parents[1]
 
+BUNDLED_MANIFESTS = frozenset({
+    "2x-NomosUni-span-multijpg.json",
+    "2x-realesrgan-x2plus.json",
+    "4x-LexicaHAT.json",
+    "4x-Remacri.json",
+    "4x-SPANkendata.json",
+    "4x-UltraSharpV2.json",
+    "4x-realesr-animevideo-v3.json",
+    "4x-realesr-general-wdn-x4v3.json",
+    "4x-realesr-general-x4v3.json",
+    "4x-realesrgan-x4plus.json",
+    "4x-realesrgan-x4plus-anime-6b.json",
+    "4x-realesrnet-x4plus.json",
+})
+
 
 def version_from_source(root: Path = ROOT) -> str:
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
@@ -81,6 +96,10 @@ def validate_dist(directory: Path, root: Path = ROOT) -> list[Path]:
     if len(wheels) != 1 or len(sdists) != 1:
         raise ValueError("Expected exactly one wheel and one source distribution.")
     expected = {"Name": "rastermoves", "Version": version}
+    manifest_dir = root / "src/rastermoves/models"
+    manifests = {path.name: path.read_bytes() for path in manifest_dir.glob("*.json")}
+    if set(manifests) != BUNDLED_MANIFESTS:
+        raise ValueError("Source model manifest inventory differs from the required catalogue.")
     with zipfile.ZipFile(wheels[0]) as wheel:
         metadata_paths = [n for n in wheel.namelist() if n.endswith(".dist-info/METADATA")]
         if len(metadata_paths) != 1:
@@ -90,8 +109,11 @@ def validate_dist(directory: Path, root: Path = ROOT) -> list[Path]:
             raise ValueError("Wheel name/version does not match the tagged source.")
         if "rastermoves/sweep.py" not in wheel.namelist() or "rastermoves/py.typed" not in wheel.namelist():
             raise ValueError("Wheel is missing required package data.")
-        if len([n for n in wheel.namelist() if n.startswith("rastermoves/models/") and n.endswith(".json")]) != 8:
-            raise ValueError("Expected all eight bundled model manifests.")
+        prefix = "rastermoves/models/"
+        packaged = {n.removeprefix(prefix): wheel.read(n) for n in wheel.namelist()
+                    if n.startswith(prefix) and n.endswith(".json")}
+        if packaged != manifests:
+            raise ValueError("Wheel model manifests must match the complete source catalogue.")
     with tarfile.open(sdists[0], "r:gz") as archive:
         metadata_paths = [n for n in archive.getnames() if n.count("/") == 1 and n.endswith("/PKG-INFO")]
         if len(metadata_paths) != 1:
@@ -103,6 +125,11 @@ def validate_dist(directory: Path, root: Path = ROOT) -> list[Path]:
         required = ("docs/RELEASING.md", "Dockerfile", "scripts/release_tools.py", ".github/workflows/release.yml")
         if any(f"{prefix}/{p}" not in archive.getnames() for p in required):
             raise ValueError("Source distribution is missing release tooling or documentation.")
+        model_prefix = f"{prefix}/src/rastermoves/models/"
+        packaged = {n.removeprefix(model_prefix): archive.extractfile(n).read()
+                    for n in archive.getnames() if n.startswith(model_prefix) and n.endswith(".json")}
+        if packaged != manifests:
+            raise ValueError("Source distribution model manifests must match the complete source catalogue.")
     return wheels + sdists
 
 
