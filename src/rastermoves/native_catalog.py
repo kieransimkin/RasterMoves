@@ -138,6 +138,15 @@ def add(mid, label, modes, strengths, weaknesses, hardware, assets, **kw):
     NATIVE[mid] = Model(mid, label, modes, strengths, weaknesses, hardware, tuple(assets), **kw)
 
 
+add("sd-turbo", "SD-Turbo · SD 2.1 distilled", GE,
+    "Fast 512 px text-to-image and img2img previews in one to four steps.",
+    "Less detailed and weaker prompt adherence than newer models; no negative prompts or SD1.5/SDXL LoRAs.",
+    "4–8 GB VRAM starting target with native automatic fitting; larger images need more memory.",
+    (A("--model", "stabilityai/sd-turbo", "sd_turbo.safetensors",
+       sha256="3f067a1b943cf162f2b8f8588f6cf5824bd5b4c7d1d88d87164b9ca123616549"),),
+    steps=2, guidance=1, resolution=512, multiple=8, negative=False, fixed_guidance=True,
+    extra=("--prediction", "eps"), source="https://huggingface.co/stabilityai/sd-turbo")
+
 add("z-image-turbo", "Z-Image Turbo · Q4_K", G,
     "Eight-step photorealistic generation, good prompt adherence and text.", "Less flexible than Base; native recipe is generation only.",
     "8 GB starting target; 12–16 GB more headroom.",

@@ -11,7 +11,7 @@
     "jpeg",
     "restoration"
   ],
-  "description": "Small general-scene Real-ESRGAN model.",
+  "description": "Strengths: very small and fast general-purpose restoration. Weaknesses: less powerful denoising/deblurring than x4plus. Hardware: low VRAM, typically 2–4 GB with tiling.",
   "resources": [
     {
       "format": "pth",

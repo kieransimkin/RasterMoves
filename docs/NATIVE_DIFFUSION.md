@@ -123,9 +123,11 @@ current wizard. Dedicated mask repaint always restores unselected pixels.
 
 ### Deferred routes
 
-SUPIR, SeedVR2, Iris Turbo, FLUX Canny/Depth/Redux and specialist restoration,
-structural conditioning, multi-reference and layout-box inputs are not included
-as runnable recipes. They need separate input/output contracts and integration
+SD-Turbo is now a native Generate/Edit recipe. SeedVR2 and the separately
+configured SUPIR runtime use the dedicated [restoration workflow](RESTORATION.md),
+not this diffusion picker. Iris Turbo, FLUX Canny/Depth/Redux and other specialist
+restoration, structural conditioning, multi-reference and layout-box inputs are
+not included as runnable recipes. They need separate input/output contracts and integration
 tests. Upstream architecture support alone does not establish a RasterMoves
 workflow or performance. No unsupported placeholder entries appear in the picker.
 

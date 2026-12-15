@@ -11,7 +11,7 @@
     "jpeg",
     "restoration"
   ],
-  "description": "General image restoration with an RRDB/ESRGAN network.",
+  "description": "Strengths: sharp general photographic restoration with an RRDB/ESRGAN network. Weaknesses: can invent fine textures or oversharpen. Hardware: typically 2–4 GB with tiled FP16; 8 GB comfortable.",
   "resources": [
     {
       "format": "pth",

@@ -99,6 +99,8 @@ def parser():
     add_arguments(commands, up)
     from .diffusion import add_arguments as add_diffusion_arguments
     add_diffusion_arguments(commands)
+    from .restoration import add_arguments as add_restoration_arguments
+    add_restoration_arguments(commands)
     return p
 
 
@@ -217,6 +219,9 @@ def _all_models(args) -> int:
 
 
 def run(args) -> int:
+    if args.command == "restore":
+        from .restoration import run_command
+        return run_command(args)
     if args.command in {"generate", "edit", "repaint"}:
         from .diffusion import run_command
         return run_command(args)

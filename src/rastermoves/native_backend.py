@@ -272,8 +272,8 @@ def build_command(exe, recipe, options, runtime, assets, output, size, *, source
             args += ["--init-img", str(source), "--strength", str(options.strength)]
     if mask is not None:
         args += ["--mask", str(mask)]
-    if recipe.id.startswith("sdxl-lightning-"):
-        # Euler trailing timesteps, from SDXL's scaled-linear training schedule.
+    if recipe.id.startswith("sdxl-lightning-") or recipe.id == "sd-turbo":
+        # Euler trailing timesteps, from the published scaled-linear training schedule.
         import math
         alpha = 1.0
         sigmas = []
@@ -281,7 +281,7 @@ def build_command(exe, recipe, options, runtime, assets, output, size, *, source
             beta = (math.sqrt(0.00085) + i / 999 * (math.sqrt(0.012) - math.sqrt(0.00085))) ** 2
             alpha *= 1 - beta
             sigmas.append(math.sqrt((1 - alpha) / alpha))
-        trailing = [sigmas[round(1000 - i * 1000 / recipe.steps) - 1] for i in range(recipe.steps)]
+        trailing = [sigmas[round(1000 - i * 1000 / options.steps) - 1] for i in range(options.steps)]
         args += ["--sigmas", ",".join(f"{v:.9g}" for v in (*trailing, 0.0))]
     args += list(recipe.extra)
     return args
@@ -290,16 +290,16 @@ def build_command(exe, recipe, options, runtime, assets, output, size, *, source
 _SAMPLE = re.compile(r"(?<![\d/])(\d+)\s*/\s*(\d+)(?![\d/])")
 
 
-def run_process(args, *, cwd, status, cancel):
+def run_process(args, *, cwd, status, cancel, env=None, engine_label="sd.cpp"):
     """Drain native stdout/stderr concurrently, even during slow GPU transfers."""
     lines = queue.Queue()
     tail = deque(maxlen=20)
     try:
         proc = subprocess.Popen(args, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, shell=False,
+                                stdin=subprocess.DEVNULL, shell=False, env=env,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError as exc:
-        raise UpscaleError(f"Cannot start sd-cli: {exc}") from exc
+        raise UpscaleError(f"Cannot start inference executable: {exc}") from exc
     def reader():
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         pending = ""
@@ -345,9 +345,10 @@ def run_process(args, *, cwd, status, cancel):
             if match and 0 < int(match[2]) <= 1000 and 0 <= int(match[1]) <= int(match[2]):
                 done, total = map(int, match.groups())
                 completed = done
-                status(f"Native sampling · {done}/{total} · {line}", 100 * done / total)
+                label = "Native" if engine_label == "sd.cpp" else engine_label
+                status(f"{label} sampling · {done}/{total} · {line}", 100 * done / total)
             else:
-                status(f"sd.cpp · {line}", None)
+                status(f"{engine_label} · {line}", None)
         while proc.poll() is None:
             cancel()
             try:
@@ -356,7 +357,7 @@ def run_process(args, *, cwd, status, cancel):
                 pass
         cancel()
         if proc.returncode:
-            raise UpscaleError(f"sd-cli failed (exit {proc.returncode}). " + " | ".join(tail)[-1600:])
+            raise UpscaleError(f"Inference executable failed (exit {proc.returncode}). " + " | ".join(tail)[-1600:])
     finally:
         if proc.poll() is None:
             proc.terminate()

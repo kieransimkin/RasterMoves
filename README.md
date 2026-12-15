@@ -162,6 +162,13 @@ See [Native diffusion setup, full catalogue and compatibility](docs/NATIVE_DIFFU
 for installation, additional Z-Image, SANA, MOSS, FLUX, Qwen, SD3.5, Lightning,
 PixArt and Iris image models, license notes and test limitations.
 
+SD-Turbo adds native one-to-four-step generation and editing. **Restore / generative
+upscale** offers SeedVR2 3B/7B Sharp INT8 through stable-diffusion.cpp DGL and
+SUPIR v0Q/v0F through an explicitly configured local CUDA runtime. Ordinary Upscale
+adds the Real-ESRGAN x2plus, anime, RealESRNet and compact WDN/AnimeVideo
+variants, retaining x4plus and General x4v3. See [restoration models, strengths, limitations and
+setup](docs/RESTORATION.md), including estimated hardware targets and SUPIR licensing.
+
 Install the existing diffusion extra (`pip install "rastermoves[refine]"`) and use
 SD1.5 (`sd15`) or SDXL (`sdxl`) locally. SD generation and edit reuse the pinned base
 weights used by ControlNet Tile; repaint uses dedicated inpainting weights.

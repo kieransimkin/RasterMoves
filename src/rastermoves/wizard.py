@@ -23,6 +23,7 @@ from .lora_ui import LoraPages
 from .mask_editor import MaskPages
 from .paths import cache_dir, project_root
 from .pipeline import _prepare
+from .restoration import RESTORATION, SUPIR_PROMPT, RestorationOptions, run_restoration
 
 
 class WorkflowWizard:
@@ -59,13 +60,14 @@ class WorkflowWizard:
         self.active = None
         self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
         self._choice("Improve existing image or generate a new one", [
-            ("Improve existing image", "Upscale, edit the full image, or repaint selected areas.", self.show_improve),
+            ("Improve existing image", "Upscale, restore, edit the full image, or repaint selected areas.", self.show_improve),
             ("Generate a new one", "Create an original image from a text prompt.", lambda: self.open_mode("generate")),
         ])
 
     def show_improve(self):
         self._choice("How would you like to improve the image?", [
             ("Upscale", "Enlarge or enhance an image or video using the existing model catalogue.", lambda: self.open_mode("upscale")),
+            ("Restore / generative upscale", "Recover photographic detail with SeedVR2 or SUPIR; compare original and restored images.", lambda: self.open_mode("restore")),
             ("Edit", "Run the entire image through a diffusion image-to-image model.", lambda: self.open_mode("edit")),
             ("Repaint", "Mark an area to replace with a dedicated diffusion inpainting model.", lambda: self.open_mode("repaint")),
         ], back=self.show_home)
@@ -114,8 +116,14 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.source_image = None
         self.mask = None
         self.output = None
-        self.model = tk.StringVar(root, "sd15")
-        self._model_family = "sd15"
+        self.model = tk.StringVar(root, "seedvr2-3b-int8" if mode == "restore" else "sd15")
+        self._model_family = self.model.get()
+        self.restore_factor = tk.StringVar(root, "2")
+        self.accept_supir_terms = tk.BooleanVar(root, False)
+        self.restore_prompt = SUPIR_PROMPT
+        self.restore_negative = tk.StringVar(root)
+        self.restore_steps = tk.StringVar(root, "50")
+        self.restore_guidance = tk.StringVar(root, "4.0")
         self.local_models = {}
         self.init_loras()
         self.prompt = ""
@@ -146,6 +154,8 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.init_mask_editor()
         self.pages = ((["source"] if mode != "generate" else []) + (["mask"] if mode == "repaint" else [])
                       + ["model", "loras", "lora_weights", "prompt", "result"])
+        if mode == "restore":
+            self.pages = ["source", "model", "prompt", "result"]
         self.index = 0
         self.frame = ttk.Frame(root, padding=18)
         self.frame.pack(fill="both", expand=True)
@@ -183,10 +193,11 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.body = ttk.Frame(self.frame)
         self.body.pack(fill="both", expand=True)
         titles = {"source": "Choose the source image", "mask": "Select the area to replace",
-                  "model": {"edit": "Choose an image-to-image model", "repaint": "Choose an inpainting model"}.get(
+                  "model": {"edit": "Choose an image-to-image model", "repaint": "Choose an inpainting model",
+                            "restore": "Choose a restoration model"}.get(
                       self.mode, "Choose a diffusion model"),
                   "loras": "Choose optional LoRA adapters",
-                  "lora_weights": "Set LoRA weights", "prompt": "Describe the image and settings",
+                  "lora_weights": "Set LoRA weights", "prompt": "Restoration settings" if self.mode == "restore" else "Describe the image and settings",
                   "result": "Result"}
         self.heading.configure(text=f"{self.mode.title()} — {self.index + 1}/{len(self.pages)} — {titles[self.page]}")
         self.status.set("")
@@ -242,6 +253,9 @@ class DiffusionWizard(LoraPages, MaskPages):
             self.source_preview.configure(image=self.photo)
 
     def page_model(self):
+        if self.mode == "restore":
+            self.page_restore_model()
+            return
         message = ("Choose an img2img-capable base model or a compatible local checkpoint. "
                    "Dedicated inpainting checkpoints are available only in Repaint."
                    if self.mode == "edit" else "Choose a built-in model or start from a local checkpoint.")
@@ -336,6 +350,10 @@ class DiffusionWizard(LoraPages, MaskPages):
 
     def selected_model(self):
         """Revalidate the selection before advancing or starting any inference."""
+        if self.mode == "restore":
+            if self.model.get() not in RESTORATION:
+                raise UpscaleError("Choose a restoration model.")
+            return self.model.get(), None
         selected = self.model.get()
         checkpoint = None
         if selected.startswith("local:"):
@@ -366,6 +384,9 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.describe_model()
 
     def page_prompt(self):
+        if self.mode == "restore":
+            self.page_restore_settings()
+            return
         # Multiple LoRAs can make this page taller than the minimum window size.
         # Keep all prompt, inference and output settings reachable by scrolling.
         canvas = tk.Canvas(self.body, highlightthickness=0,
@@ -456,6 +477,66 @@ class DiffusionWizard(LoraPages, MaskPages):
         ttk.Entry(row, textvariable=self.output_parent).pack(side="left", fill="x", expand=True)
         ttk.Button(row, text="Folder…", command=self.choose_output).pack(side="right", padx=5)
 
+    def page_restore_model(self):
+        ttk.Label(self.body, text=self.source_description(), wraplength=760).pack(anchor="w", pady=5)
+        ttk.Label(self.body, text="Choose a whole-frame generative restoration model. These may invent details; use ordinary Upscale for non-diffusion models.", wraplength=760).pack(anchor="w", pady=5)
+        selector = ttk.Combobox(self.body, textvariable=self.model, values=tuple(RESTORATION), state="readonly")
+        selector.pack(fill="x", pady=8)
+        self.model_selector = selector
+        self.model_description = ttk.Label(self.body, wraplength=760, justify="left")
+        self.model_description.pack(anchor="w", pady=6)
+        def describe(_event=None):
+            spec = RESTORATION[self.model.get()]
+            if self._model_family != self.model.get():
+                self.device.set("auto")
+                self.vram_gb.set("0")
+                self._model_family = self.model.get()
+            self.model_description.configure(text=spec.describe())
+        selector.bind("<<ComboboxSelected>>", describe)
+        describe()
+        ttk.Label(self.body, text="SeedVR2: installed DGL-capable sd-cli, automatic verified model downloads. SUPIR: separately configured trusted local runtime; see docs/RESTORATION.md.", wraplength=760).pack(anchor="w", pady=5)
+
+    def page_restore_settings(self):
+        spec = RESTORATION[self.model.get()]
+        is_supir = spec.backend == "supir"
+        ttk.Label(self.body, text=spec.label, wraplength=760).pack(anchor="w", pady=5)
+        ttk.Label(self.body, text=self.source_description(), wraplength=760).pack(anchor="w")
+        ttk.Label(self.body, text="Whole-frame restoration: maximum 4 MP working image, 4096 px per axis. Smaller inputs and 1–2× are recommended for limited VRAM.", wraplength=760).pack(anchor="w", pady=5)
+        fields = ttk.Frame(self.body)
+        fields.pack(fill="x", pady=5)
+        fields.columnconfigure(1, weight=1)
+        fields.columnconfigure(3, weight=1)
+        values = [("Scale", self.restore_factor, ("1", "2", "3", "4")), ("Seed", self.seed, None),
+                  ("Device", self.device, ("auto", "cuda") if is_supir else ("auto", "cuda", "vulkan", "metal", "cpu"))]
+        if is_supir:
+            values += [("EDM steps", self.restore_steps, None), ("Guidance", self.restore_guidance, None)]
+        else:
+            values += [("VRAM GiB (0=auto)", self.vram_gb, None)]
+        for i, (label, variable, choices) in enumerate(values):
+            row, col = divmod(i, 2)
+            col *= 2
+            ttk.Label(fields, text=label).grid(row=row, column=col, sticky="w", padx=(0, 8), pady=3)
+            widget = ttk.Combobox(fields, textvariable=variable, values=choices, state="readonly") if choices else ttk.Entry(fields, textvariable=variable)
+            widget.grid(row=row, column=col+1, sticky="ew", padx=(0, 12), pady=3)
+        if is_supir:
+            ttk.Label(self.body, text="Restoration prompt (SUPIR only)").pack(anchor="w")
+            self.prompt_box = tk.Text(self.body, height=3, wrap="word")
+            self.prompt_box.insert("1.0", self.restore_prompt)
+            self.prompt_box.pack(fill="x", pady=4)
+            ttk.Label(self.body, text="Negative prompt (optional)").pack(anchor="w")
+            ttk.Entry(self.body, textvariable=self.restore_negative).pack(fill="x", pady=4)
+            ttk.Checkbutton(self.body, text="I confirm my SUPIR use complies with its non-commercial terms or I have permission", variable=self.accept_supir_terms).pack(anchor="w")
+            ttk.Label(self.body, text="SUPIR runs local-only, without LLaVA; strict publisher verification is unavailable for manually configured weights.", wraplength=760).pack(anchor="w", pady=4)
+        else:
+            ttk.Label(self.body, text="SeedVR2 uses its fixed one-step sampler; no text prompt or LoRA applies.", wraplength=760).pack(anchor="w", pady=4)
+            ttk.Checkbutton(self.body, text="Offline: use cached weights only", variable=self.offline).pack(anchor="w")
+        ttk.Checkbutton(self.body, text="Require verifiable model checksums", variable=self.strict).pack(anchor="w")
+        ttk.Label(self.body, text="Output parent folder (blank = beside input)").pack(anchor="w", pady=(8, 0))
+        row = ttk.Frame(self.body)
+        row.pack(fill="x")
+        ttk.Entry(row, textvariable=self.output_parent).pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="Folder…", command=self.choose_output).pack(side="right", padx=5)
+
     def choose_output(self):
         path = filedialog.askdirectory(parent=self.root, initialdir=self.project)
         if path:
@@ -463,10 +544,24 @@ class DiffusionWizard(LoraPages, MaskPages):
 
     def save_prompt(self):
         if self.page == "prompt":
-            self.prompt = self.prompt_box.get("1.0", "end-1c")
+            if self.mode == "restore":
+                if RESTORATION[self.model.get()].backend == "supir":
+                    self.restore_prompt = self.prompt_box.get("1.0", "end-1c")
+            else:
+                self.prompt = self.prompt_box.get("1.0", "end-1c")
 
     def options(self):
         family, checkpoint = self.selected_model()
+        if self.mode == "restore":
+            is_supir = RESTORATION[family].backend == "supir"
+            return RestorationOptions(model=family, factor=int(self.restore_factor.get()),
+                device=self.device.get(), seed=int(self.seed.get()),
+                vram_gb=0.0 if is_supir else float(self.vram_gb.get()),
+                prompt=self.restore_prompt if is_supir else "",
+                negative_prompt=self.restore_negative.get() if is_supir else "",
+                steps=int(self.restore_steps.get()) if is_supir else 1,
+                guidance=float(self.restore_guidance.get()) if is_supir else 1.0,
+                accept_supir_terms=self.accept_supir_terms.get() if is_supir else False).validate()
         recipe = NATIVE[family] if family in NATIVE_ONLY else SPECIAL.get(family)
         no_negative = family in NO_NEGATIVE_PROMPT or (recipe is not None and not recipe.negative)
         fixed = flux_spec(family).guidance if family in FIXED_GUIDANCE_MODELS else recipe.guidance if recipe and recipe.fixed_guidance else None
@@ -488,7 +583,7 @@ class DiffusionWizard(LoraPages, MaskPages):
     def page_result(self):
         result_parent = self.body
         wraplength = 850
-        if self.mode in {"edit", "repaint"}:
+        if self.mode in {"edit", "repaint", "restore"}:
             comparison = ttk.Frame(self.body)
             comparison.pack(fill="both", expand=True)
             comparison.columnconfigure(0, weight=1, uniform="comparison")
@@ -496,7 +591,7 @@ class DiffusionWizard(LoraPages, MaskPages):
             comparison.rowconfigure(0, weight=1)
             original = ttk.LabelFrame(comparison, text="Original image", padding=6)
             original.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
-            result_parent = ttk.LabelFrame(comparison, text="Edited image" if self.mode == "edit" else "Repainted image", padding=6)
+            result_parent = ttk.LabelFrame(comparison, text={"edit": "Edited image", "repaint": "Repainted image", "restore": "Restored image"}[self.mode], padding=6)
             result_parent.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
             self.original_label = ttk.Label(original, anchor="center")
             self.original_label.pack(fill="both", expand=True)
@@ -520,7 +615,7 @@ class DiffusionWizard(LoraPages, MaskPages):
 
     def display_result(self, path):
         with Image.open(path) as image:
-            preview = ImageOps.contain(image, (360, 420) if self.mode in {"edit", "repaint"} else (920, 485))
+            preview = ImageOps.contain(image, (360, 420) if self.mode in {"edit", "repaint", "restore"} else (920, 485))
             dimensions = f"{image.width} × {image.height}"
             self.photo = ImageTk.PhotoImage(preview, master=self.root)
         self.result_label.configure(image=self.photo, text="")
@@ -597,13 +692,14 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.cancel_button.configure(state="normal")
         self.started_at = self.last_progress_at = time.monotonic()
         self.current_percent = None
-        self.current_stage = "Starting diffusion worker"
+        self.current_stage = "Starting restoration worker" if self.mode == "restore" else "Starting diffusion worker"
         self.show_progress(None, self.current_stage)
         def progress(percent, text):
             self.events.put(("progress", percent, text))
+        runner = run_restoration if self.mode == "restore" else run_diffusion
         def work():
             try:
-                path = run_diffusion(options, output, source=source, mask=mask_path, cache_dir=self.cache,
+                path = runner(options, output, source=source, mask=mask_path, cache_dir=self.cache,
                                      offline=offline, strict_checksums=strict, progress=progress,
                                      cancelled=self.stop.is_set)
                 self.events.put(("success", path))

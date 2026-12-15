@@ -457,6 +457,7 @@ class RasterMovesGUI:
         first = selected[0]
         self.model_details.set(f"{len(selected)} selected · {first.architecture}\n"
                                f"{first.id}: {first.license or 'licence unspecified'}\n"
+                               f"{first.description}\n"
                                "● cached file · ↓ download needed; verified before use.")
 
     def _set_busy(self, value: bool):

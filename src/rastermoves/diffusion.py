@@ -150,6 +150,8 @@ class DiffusionOptions:
             raise UpscaleError(f"This distilled FLUX model uses fixed guidance {flux_spec(self.model).guidance:g}.")
         if type(self.steps) is not int or not 1 <= self.steps <= 1000:
             raise UpscaleError("Steps must be an integer from 1 to 1000.")
+        if self.model == "sd-turbo" and self.steps > 4:
+            raise UpscaleError("SD-Turbo supports one to four sampling steps.")
         if type(self.seed) is not int or not 0 <= self.seed < 2**63:
             raise UpscaleError("Seed must be an integer from 0 to 2**63-1.")
         if not math.isfinite(self.effective_guidance()) or self.effective_guidance() < 0:
@@ -723,6 +725,12 @@ def render(options, *, source=None, mask=None, cache_dir=None, offline=False, st
 
 def run_diffusion(options, output, *, source=None, mask=None, overwrite=False, **runtime):
     """Publish lossless PNG and provenance, never overwrite an input or mask."""
+    return _run_image_workflow(render, options, output, source=source, mask=mask,
+                               overwrite=overwrite, **runtime)
+
+
+def _run_image_workflow(render_image, options, output, *, source=None, mask=None, overwrite=False, **runtime):
+    """Shared lossless result publication contract for local image workflows."""
     output = Path(output).expanduser()
     source = Path(source).expanduser() if source is not None else None
     mask = Path(mask).expanduser() if mask is not None else None
@@ -739,7 +747,7 @@ def run_diffusion(options, output, *, source=None, mask=None, overwrite=False, *
     progress = runtime.get("progress")
     _status(progress, "Checking output paths and input fingerprints")
     fingerprints = [sha256_file(p) for p in inputs]
-    image, report = render(options, source=source, mask=mask, **runtime)
+    image, report = render_image(options, source=source, mask=mask, **runtime)
     output.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(suffix=".png", prefix=".rastermoves-", dir=output.parent)
     os.close(fd)
