@@ -17,12 +17,15 @@ from typing import Callable
 import uuid
 
 from .moves import GROUP, SCHEMA, _private_directory, discover
+from .moves_workflow import ROLES, checked_workflow
 
 log = logging.getLogger(__name__)
 # 64 MP RGBA (the normal producer limit) fits comfortably; do not accept an
 # unbounded WebSocket or allow a tiny PNG to declare unbounded dimensions.
 MAX_MESSAGE = 512 * 1024 * 1024
 MAX_PIXELS = 128_000_000
+# A virtual canvas is only placement metadata; previews never allocate it at native size.
+MAX_CANVAS_PIXELS = 1_000_000_000_000
 HEX_ID = re.compile(r"[0-9a-f]{32}\Z")
 PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 
@@ -63,7 +66,7 @@ def validated_event(record, metadata, payload) -> dict:
     canvas, rect = metadata.get("canvas"), metadata.get("rect")
     if (not isinstance(canvas, list) or len(canvas) != 2
             or not all(_positive_int(v, maximum=MAX_PIXELS) for v in canvas)
-            or canvas[0] * canvas[1] > MAX_PIXELS):
+            or canvas[0] * canvas[1] > MAX_CANVAS_PIXELS):
         raise ValueError("Invalid canvas")
     if (not isinstance(rect, list) or len(rect) != 4 or any(type(v) is not int for v in rect)
             or rect[0] < 0 or rect[1] < 0 or rect[2:] != [width, height]
@@ -89,6 +92,17 @@ def validated_event(record, metadata, payload) -> dict:
         x, y, w, h = core
         if x >= 0 and y >= 0 and w > 0 and h > 0 and x + w <= canvas[0] and y + h <= canvas[1]:
             clean["core"] = core
+    # Reject a malformed core even when the attached bitmap is within canvas.
+    if "core" in clean:
+        x, y, w, h = clean["core"]
+        if x < rect[0] or y < rect[1] or x + w > rect[0] + width or y + h > rect[1] + height:
+            clean.pop("core")
+    workflow = checked_workflow(metadata.get("workflow"))
+    if workflow is not None:
+        clean["workflow"] = workflow
+        role = metadata.get("workflow_role")
+        if isinstance(role, str) and role in ROLES:
+            clean["workflow_role"] = role
     # Refinement pads edge tiles beyond the logical canvas, but its core
     # must be inside both the canvas and the attached bitmap.
     if rect[0] + width > canvas[0] or rect[1] + height > canvas[1]:
@@ -132,6 +146,12 @@ class History:
                 instance_id TEXT NOT NULL, sequence INTEGER NOT NULL,
                 stage TEXT NOT NULL, metadata TEXT NOT NULL, relative_path TEXT NOT NULL,
                 size_bytes INTEGER NOT NULL, UNIQUE(instance_id, sequence))""")
+            db.execute("CREATE INDEX IF NOT EXISTS workflow_lookup ON frames("
+                       "json_extract(metadata, '$.workflow.id'), id)")
+            db.execute("CREATE INDEX IF NOT EXISTS workflow_node_lookup ON frames("
+                       "json_extract(metadata, '$.workflow.id'), json_extract(metadata, '$.workflow.node'), id)")
+            db.execute("CREATE INDEX IF NOT EXISTS job_lookup ON frames(instance_id, "
+                       "json_extract(metadata, '$.job_id'), id)")
         # The parent is already private; also limit the database itself on Unix.
         if os.name != "nt":
             self.db.chmod(0o600)
@@ -222,6 +242,43 @@ class History:
             row = db.execute("SELECT id,received_ns,metadata,relative_path,size_bytes FROM frames WHERE id=?",
                              (frame_id,)).fetchone()
         return self._frame(row) if row else None
+
+    def workflow_keys(self, *, limit=100):
+        """Recently active registered workflows and ordinary standalone jobs."""
+        with self._connection() as db:
+            rows = db.execute("""SELECT COALESCE('run/' || json_extract(metadata,'$.workflow.id'),
+                                 'job/' || instance_id || ':' || json_extract(metadata,'$.job_id')) AS run,
+                                 MAX(id) FROM frames GROUP BY run ORDER BY MAX(id) DESC LIMIT ?""",
+                              (max(1, min(int(limit), 500)),)).fetchall()
+        return [(key, self.get(last)) for key, last in rows]
+
+    def workflow_frames(self, key):
+        """Stream all frame metadata for a run, including frames skipped by popups."""
+        with self._connection() as db:
+            cols = "SELECT id,received_ns,metadata,relative_path,size_bytes FROM frames "
+            if key.startswith("job/"):
+                instance, job = key[4:].split(":", 1)
+                rows = db.execute(cols + "WHERE instance_id=? AND json_extract(metadata,'$.job_id')=? "
+                                  "AND json_extract(metadata,'$.workflow.id') IS NULL ORDER BY id", (instance, job))
+            else:
+                rows = db.execute(cols + "WHERE json_extract(metadata,'$.workflow.id')=? ORDER BY id", (key[4:],))
+            for row in rows:
+                yield self._frame(row)
+
+    def related_frames(self, frame):
+        """Limit live popup reconstruction to the relevant node or model job."""
+        m = frame.metadata
+        w = m.get("workflow")
+        cols = "SELECT id,received_ns,metadata,relative_path,size_bytes FROM frames "
+        with self._connection() as db:
+            if w and m.get("workflow_role") in {"fragment", "output", "cached"}:
+                rows = db.execute(cols + "WHERE json_extract(metadata,'$.workflow.id')=? AND "
+                                  "json_extract(metadata,'$.workflow.node')=? ORDER BY id", (w["id"], w["node"]))
+            else:
+                rows = db.execute(cols + "WHERE instance_id=? AND json_extract(metadata,'$.job_id')=? ORDER BY id",
+                                  (m["instance_id"], m["job_id"]))
+            for row in rows:
+                yield self._frame(row)
 
     def stats(self) -> tuple[int, int]:
         with self._connection() as db:

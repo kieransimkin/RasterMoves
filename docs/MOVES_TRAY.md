@@ -172,3 +172,53 @@ The tray-specific tests cover exact binary archival, metadata filtering, PID
 reuse, padded edge tiles, disk failures, history pagination, notification burst
 coalescing, discovery/reconnect, real authenticated IPC, and offscreen Qt popup
 rendering. The final two require the socket and Qt dependencies to be installed.
+
+## Workflow image trees and assembled previews
+
+Open **Open workflow images** from the tray menu, or **View workflow** on a
+bitmap popup. The run selector includes normal RasterMoves jobs and explicitly
+registered multi-process workflows. Expand a logical image node to inspect its
+model calls, inference passes and separate RGB/alpha streams. Failed/retried
+passes are separate canvases, never blended into the successful attempt.
+
+Tile popups show the current assembled pass rather than just the last fragment.
+The workflow window reconstructs all recorded fragments, including those whose
+notifications were coalesced. Halos/padded borders are clipped to `core`; unknown
+regions are transparent. Overlaps in a provisional preview use the most recent
+core, not the producer's proprietary/model-specific blending or residual filter.
+A stitched image or declared workflow output replaces that preview. Very large
+outputs may be delivered as disjoint authoritative chunks. All original PNGs
+remain in the archive. Select a canvas to export its native-resolution PNG up to
+64 megapixels, or open the archived original for larger single-image outputs.
+Preview rendering is bounded to 1600 × 1000 (2 MP maximum) and runs off the GUI
+thread. The world coverage view places registered anchor/pan/atlas regions at
+one selected zoom using normalized source coordinates; it is a diagnostic view,
+not a recreation of FrameRudiments' camera, temporal opacity or seam algorithm.
+
+### Registration API (compatible wire extension)
+
+```python
+from rastermoves.moves import workflow_scope, publish_bitmap
+
+with workflow_scope("unique-render-run", "pan:32x", label="FrameRudiments zoom",
+                    title="32× pan expansion", kind="pan", zoom=32,
+                    parents=("anchor:left:16x",), world_xywh=(.25, .2, .1, .05)):
+    # Existing nested RasterMoves calls automatically inherit the node metadata.
+    # When the caller actually constructs a registered fragment:
+    publish_bitmap(tile, "tile", workflow_role="fragment",
+                   canvas=[4096, 2048], rect=[1024, 0, 512, 512])
+    publish_bitmap(stitched, "final", workflow_role="output")
+```
+
+`workflow` is an optional object (`schema: 1`, `id`, `node`, `label`, `title`,
+`kind`, `parents`, optional `zoom` and `world_xywh`). `id` identifies a particular
+run, not a project name; `node` identifies the logical registered image. The
+same ID can be explicitly shared by multiple cooperating producer processes.
+The existing `job_id`, `pass_id`, `attempt`, `stream`, `canvas` and `rect` remain
+local to each inference. `workflow_role` is `fragment`, `output`, `cached` or
+`intermediate`; only the first three target the logical registered canvas.
+A full `output`/`cached` image replaces the assembled fragments. Disjoint output
+chunks use the same canvas and `tile_index`/`tile_count`; the last may have stage
+`final`. No protocol version bump is necessary; older clients ignore the new
+fields. No producer replay is added. Use a new run ID for a new generation, and
+start the tray before beginning a render or importing checked cached outputs.

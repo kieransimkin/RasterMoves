@@ -49,6 +49,10 @@ rastermoves-tray
 The tray automatically subscribes to all local RasterMoves instances, displays actual image
 thumbnails as popups, and archives original PNGs plus their metadata for later inspection.
 Choose all images, final images only, or pause notifications without stopping reception.
+Open **Workflow images** from the tray menu to inspect assembled tile canvases,
+registered parent/child image trees, and world coverage at each zoom depth.
+The [workflow registration API](docs/MOVES_TRAY.md#registration-api-compatible-wire-extension)
+allows FrameRudiments and other callers to annotate logical image nodes and fragments.
 A shared `tray.pid` and interprocess election lock prevent duplicate trays. Renderers poll the
 tray's own authenticated IPC heartbeat and replace it only if no new heartbeat arrives for
 over 60 seconds and the recorded owner process is gone. Set `RASTERMOVES_TRAY_AUTOSTART=0`

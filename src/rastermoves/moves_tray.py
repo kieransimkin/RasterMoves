@@ -12,6 +12,7 @@ import sys
 
 from . import __version__
 from .moves_receiver import Frame, History, Receiver, history_directory
+from .moves_composite import Tree, compose, group_key
 
 
 def describe(frame: Frame) -> str:
@@ -19,7 +20,8 @@ def describe(frame: Frame) -> str:
     stage = m["stage"].capitalize()
     if "tile_index" in m and "tile_count" in m:
         stage += f" {m['tile_index']}/{m['tile_count']}"
-    return f"{stage} · {m['width']} × {m['height']} · PID {m['pid']}"
+    title = m.get("workflow", {}).get("title")
+    return (f"{title} · " if title else "") + f"{stage} · {m['width']} × {m['height']} · PID {m['pid']}"
 
 
 def details(frame: Frame) -> str:
@@ -37,7 +39,7 @@ def details(frame: Frame) -> str:
 # Keep PySide6 out of CLI/model imports and allow --help without the tray extra.
 def run_gui(args, owner=None):
     from PySide6.QtCore import Qt, QSize, QTimer, QSettings, QLockFile, QUrl
-    from PySide6.QtGui import QAction, QIcon, QPixmap, QImageReader, QDesktopServices, QPainter, QColor
+    from PySide6.QtGui import QAction, QIcon, QPixmap, QImage, QImageReader, QDesktopServices, QPainter, QColor
     from PySide6.QtWidgets import (QApplication, QSystemTrayIcon, QWidget, QVBoxLayout, QHBoxLayout,
                                   QLabel, QPushButton, QListWidget, QListWidgetItem, QMenu, QCheckBox,
                                   QSplitter, QMessageBox, QAbstractItemView, QSizePolicy, QComboBox)
@@ -66,10 +68,10 @@ def run_gui(args, owner=None):
             self.timer.timeout.connect(self.poll)
             self.timer.start(50)
 
-        def request(self, key, path, bounds, callback):
+        def request(self, key, path, bounds, callback, *, renderer=read_preview):
             generation = self.generation.get(key, 0) + 1
             self.generation[key] = generation
-            self.pending[key] = (generation, path, QSize(bounds), callback)
+            self.pending[key] = (generation, path, QSize(bounds), callback, renderer)
             self.poll()
 
         def cancel(self, key):
@@ -96,8 +98,8 @@ def run_gui(args, owner=None):
             if self.pending:
                 # A popup should not wait behind repeated history-window resizes.
                 key = "popup" if "popup" in self.pending else next(iter(self.pending))
-                generation, path, bounds, callback = self.pending.pop(key)
-                self.active = (key, generation, callback, self.executor.submit(read_preview, path, bounds))
+                generation, path, bounds, callback, renderer = self.pending.pop(key)
+                self.active = (key, generation, callback, self.executor.submit(renderer, path, bounds))
 
         def close(self):
             self.timer.stop()
@@ -158,7 +160,7 @@ def run_gui(args, owner=None):
             self.info.setStyleSheet("color: #bccddd; font-size: 11px;")
             layout.addWidget(self.info)
             bottom = QHBoxLayout()
-            view = QPushButton("View in history")
+            view = QPushButton("View workflow")
             view.clicked.connect(self.open_current)
             bottom.addWidget(view, 1)
             pause = QPushButton("Pause popups")
@@ -170,8 +172,27 @@ def run_gui(args, owner=None):
             self.timer.timeout.connect(self.hide)
 
         def show_frame(self, frame, backlog=0):
+            def assembled(_path, bounds):
+                # Rebuild from the archive, not the coalesced popup queue.
+                # An authoritative final for this pass automatically wins.
+                from io import BytesIO
+                tree = Tree()
+                key = group_key(frame)
+                for candidate in self.owner.history.related_frames(frame):
+                    if group_key(candidate) == key:
+                        tree.add(candidate)
+                node = tree.nodes.get(key[0])
+                canvas = node.groups.get(key) if node else None
+                if canvas is None:
+                    return read_preview(frame.path, bounds)
+                data = BytesIO()
+                compose(canvas, (bounds.width(), bounds.height())).save(data, "PNG")
+                return QImage.fromData(data.getvalue(), "PNG")
+
             self.owner.loader.request("popup", frame.path, self.preview.size(),
-                                      lambda pix: self.present(frame, backlog, pix))
+                                      lambda pix: self.present(frame, backlog, pix),
+                                      renderer=assembled if (frame.metadata["stage"] == "tile" or
+                                          frame.metadata.get("workflow_role") in {"output", "cached"}) else read_preview)
 
         def present(self, frame, backlog, pix):
             self.frame_id = frame.id
@@ -207,7 +228,7 @@ def run_gui(args, owner=None):
         def open_current(self):
             self.dismiss()
             if self.frame_id is not None:
-                self.owner.show_history(self.frame_id)
+                self.owner.show_workflow(self.owner.history.get(self.frame_id))
 
     class ArchiveWindow(QWidget):
         PAGE_SIZE = 100
@@ -390,6 +411,7 @@ def run_gui(args, owner=None):
             self.status_action.setEnabled(False)
             self.menu.addSeparator()
             self.menu.addAction("Open bitmap history", self.show_history)
+            self.menu.addAction("Open workflow images", lambda: self.show_workflow())
             self.menu.addAction("Open archive folder", lambda: self.open_path(history.images))
             self.menu.addSeparator()
             self.mode_actions = {}
@@ -407,6 +429,8 @@ def run_gui(args, owner=None):
             self.tray.activated.connect(self.activate)
             self.tray.messageClicked.connect(self.show_history)
             self.window = ArchiveWindow(self)
+            from .moves_tree_ui import make_window
+            self.workflow_window = make_window(self)
             self.popup = Popup(self)
             self.resize_timer = QTimer()
             self.resize_timer.setSingleShot(True)
@@ -424,6 +448,9 @@ def run_gui(args, owner=None):
             self.poll_timer.start(400)
             self.show_timer.start(750)
             app.aboutToQuit.connect(self.close)
+
+        def show_workflow(self, frame=None):
+            self.workflow_window.focus_frame(frame)
 
         def open_path(self, path):
             if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
@@ -501,6 +528,7 @@ def run_gui(args, owner=None):
             self.show_timer.stop()
             self.popup.dismiss()
             self.loader.close()
+            self.workflow_window.shutdown()
             self.tray.hide()
             if not self.receiver.close():
                 logging.warning("Receiver did not stop before shutdown deadline")

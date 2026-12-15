@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from io import BytesIO
@@ -26,6 +27,7 @@ SCHEMA = 1
 ACK_TIMEOUT = 5
 MAX_SUBSCRIBERS = 8
 _job: ContextVar[tuple[str, str] | None] = ContextVar("rastermoves_bitmap_job", default=None)
+_workflow: ContextVar[dict | None] = ContextVar("rastermoves_workflow", default=None)
 _guard = threading.RLock()
 _service = None
 _failed = False
@@ -298,6 +300,9 @@ class MovesService:
                 payload, width, height, mode = _encode(bitmap)
                 self.sequence += 1
                 job_id, operation = _job.get() or (uuid.uuid4().hex, "bitmap")
+                workflow = _workflow.get()
+                if workflow is not None:
+                    fields = {**fields, "workflow": workflow}
                 metadata = {**fields, "schema": SCHEMA, "pid": self.pid, "instance_id": self.instance_id,
                             "job_id": job_id, "operation": operation, "sequence": self.sequence,
                             "timestamp_ns": time.time_ns(), "stage": stage, "encoding": "png",
@@ -369,6 +374,35 @@ def bitmap_job(operation: str):
     return decorate
 
 
+@contextmanager
+def workflow_scope(workflow_id, node_id, *, label, title, kind="image", parents=(),
+                   zoom=None, world_xywh=None):
+    """Attach a logical image node to every nested RasterMoves operation.
+
+    Each nested bitmap job retains its independent job/pass ID. Direct workflow
+    producers can publish their registered fragments and authoritative output
+    with workflow_role="fragment", "output" or "cached". No model imports here.
+    """
+    from .moves_workflow import checked_workflow
+    info = checked_workflow(dict(schema=1, id=workflow_id, node=node_id, label=label,
+                                 title=title, kind=kind, parents=parents, zoom=zoom,
+                                 world_xywh=world_xywh))
+    if info is None:
+        raise ValueError("Invalid RasterMoves workflow registration")
+    ensure_service()
+    token = _workflow.set(info)
+    try:
+        yield
+    finally:
+        _workflow.reset(token)
+
+
+def has_subscribers() -> bool:
+    """True when a live client wants bitmap data (a hint, not a delivery guarantee)."""
+    service = _service
+    return bool(service is not None and service.interested.is_set() and not service.closed)
+
+
 def publish_bitmap(bitmap, stage: str, **fields):
     # A no-subscriber hot path does not encode, copy or synchronize a GPU.
     service = _service
@@ -382,6 +416,7 @@ def _after_fork():
     _service = None
     _failed = False
     _job.set(None)
+    _workflow.set(None)
 
 
 if hasattr(os, "register_at_fork"):
