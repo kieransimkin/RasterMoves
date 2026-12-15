@@ -130,10 +130,15 @@ def validate_index(model, root):
 
 
 def acquire_snapshot(model, cache_dir, offline, *, status, byte_progress, tqdm_class, cancel):
+    return acquire_data_snapshot(SPECIAL[model], cache_dir, offline, validate=lambda root: validate_index(model, root),
+                                 status=status, byte_progress=byte_progress, tqdm_class=tqdm_class, cancel=cancel)
+
+
+def acquire_data_snapshot(spec, cache_dir, offline, *, validate, status, byte_progress, tqdm_class, cancel):
+    """Acquire a pinned, checksum-verified data-only diffusion snapshot."""
     from huggingface_hub import hf_hub_download, try_to_load_from_cache
-    spec = SPECIAL[model]
     dl = Downloader(cache_dir, offline=offline)
-    status(f"Resolving image model snapshot · {spec.label}")
+    status(f"Resolving model snapshot · {spec.label}")
     receipt = _manifest(spec, dl.root, dl.offline)
     root = None
     inventory = []
@@ -162,7 +167,7 @@ def acquire_snapshot(model, cache_dir, offline, *, status, byte_progress, tqdm_c
             raise UpscaleError(f"Image model checksum or size mismatch: {name}")
         inventory.append({"filename": name, "sha256": digest, "content_address_verified": True})
         if name == "model_index.json":
-            validate_index(model, root)
+            validate(root)
     return root, {"repo_id": spec.repo, "revision": receipt["revision"], "files": inventory}
 
 

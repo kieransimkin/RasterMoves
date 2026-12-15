@@ -189,6 +189,14 @@ See [Native diffusion setup, full catalogue and compatibility](docs/NATIVE_DIFFU
 for installation, additional Z-Image, SANA, MOSS, FLUX, Qwen, SD3.5, Lightning,
 PixArt and Iris image models, license notes and test limitations.
 
+**Short video generation:** the desktop **Generate video** chooser and
+`rastermoves generate-video` support Wan 2.1 T2V 1.3B, LTX-Video 2B v0.9.5
+(text or first-image conditioning), and AnimateDiff-Lightning (four-step SD1.5
+preview). The default presets target short clips on 8 GB CUDA GPUs using CPU
+offload, but actual VRAM and speed require qualification. Run
+`rastermoves video-models` for defaults and see [video generation](docs/VIDEO_GENERATION.md)
+for setup and CLI examples. Existing `rastermoves video` still upscales footage.
+
 SD-Turbo adds native one-to-four-step generation and editing. **Restore / generative
 upscale** offers SeedVR2 3B/7B Sharp INT8 through stable-diffusion.cpp DGL and
 SUPIR v0Q/v0F through an explicitly configured local CUDA runtime. Ordinary Upscale

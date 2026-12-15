@@ -23,6 +23,12 @@ for distribution in importlib.metadata.distributions():
 hidden = collect_submodules("rastermoves") + collect_submodules("spandrel") + collect_submodules("av")
 hidden += collect_submodules("peft") + collect_submodules("gguf")
 hidden += ["engineio.async_drivers.aiohttp"]
+hidden += ["diffusers.pipelines.wan.pipeline_wan", "diffusers.pipelines.ltx.pipeline_ltx",
+           "diffusers.pipelines.ltx.pipeline_ltx_image2video", "diffusers.pipelines.animatediff.pipeline_animatediff",
+           "diffusers.models.transformers.transformer_wan", "diffusers.models.transformers.transformer_ltx",
+           "diffusers.models.autoencoders.autoencoder_kl_wan", "diffusers.models.autoencoders.autoencoder_kl_ltx",
+           "diffusers.models.unets.unet_motion_model", "diffusers.schedulers.scheduling_unipc_multistep",
+           "transformers.models.umt5.modeling_umt5", "ftfy"]
 hidden += ["diffusers.pipelines.flux.pipeline_flux", "diffusers.pipelines.flux.pipeline_flux_img2img",
            "diffusers.pipelines.flux.pipeline_flux_kontext",
            "diffusers.pipelines.flux2.pipeline_flux2_klein", "diffusers.pipelines.flux2.pipeline_flux2_klein_kv",

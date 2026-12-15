@@ -188,6 +188,11 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
                    and callable(getattr(getattr(diffusers, name), "set_adapters", None)) for (family, _), name in CLASSES.items()
                    if family in {"sd15", "sdxl"})
         result["diffusion_workflow_imports"] = True
+        from .video_generation import VIDEO_MODELS
+        assert all(callable(getattr(diffusers, name)) for spec in VIDEO_MODELS.values()
+                   for name in (spec.pipeline, spec.image_pipeline) if name)
+        assert callable(diffusers.MotionAdapter)
+        result["video_generation_imports"] = True
         result["lora_imports"] = True
         image = Image.new("RGB", (48, 36), "#18384c")
         ImageDraw.Draw(image).ellipse((6, 6, 28, 28), fill="#f5ce85")

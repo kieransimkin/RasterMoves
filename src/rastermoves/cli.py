@@ -104,6 +104,8 @@ def parser():
     add_restoration_arguments(commands)
     from .training_cli import add_arguments as add_training_arguments
     add_training_arguments(commands)
+    from .video_generation import add_arguments as add_video_generation_arguments
+    add_video_generation_arguments(commands)
     return p
 
 
@@ -222,6 +224,9 @@ def _all_models(args) -> int:
 
 
 def run(args) -> int:
+    if args.command in {"video-models", "generate-video"}:
+        from .video_generation import run_command
+        return run_command(args)
     if args.command == "training":
         from .training_cli import run_command
         return run_command(args)

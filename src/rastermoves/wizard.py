@@ -63,6 +63,7 @@ class WorkflowWizard:
         self._choice("Improve existing image or generate a new one", [
             ("Improve existing image", "Upscale, restore, edit the full image, or repaint selected areas.", self.show_improve),
             ("Generate a new one", "Create an original image from a text prompt.", lambda: self.open_mode("generate")),
+            ("Generate video", "Create short video clips from text or animate an image using small CUDA models.", lambda: self.open_mode("generate-video")),
             ("Training", "Create captioned datasets and train model-specific LoRAs.", lambda: self.open_mode("training")),
         ])
 
@@ -87,6 +88,10 @@ class WorkflowWizard:
                     self.project_dir = Path(project_root())
             # Resolve and validate the project before replacing the chooser.
             cache = cache_dir(self.project_dir / "models")
+            if mode == "generate-video":
+                from .video_generation_ui import VideoGenerationDialog
+                VideoGenerationDialog(self.root, cache, input_path=self.input_path)
+                return
             if mode == "training":
                 from .training_ui import TrainingDialog
                 TrainingDialog(self.root, cache)
