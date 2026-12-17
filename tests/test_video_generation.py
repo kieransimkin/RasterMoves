@@ -131,7 +131,12 @@ def test_job_guards_and_cancellation(tmp_path, monkeypatch):
     assert not cancelled.exists() and not cancelled.with_suffix(".mp4.json").exists()
 
 
-def test_full_job_with_fake_pipeline(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("model", "conditioned", "generator_device"), [
+    (vg.DEFAULT_VIDEO_MODEL, False, "cpu"),
+    ("ltx-2b-095", False, "cpu"),
+    ("ltx-2b-095", True, "cuda:1"),
+])
+def test_full_job_with_fake_pipeline(tmp_path, monkeypatch, model, conditioned, generator_device):
     torch = pytest.importorskip("torch")
     from rastermoves import video, moves
     import sys
@@ -139,15 +144,27 @@ def test_full_job_with_fake_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(moves, "ensure_service", lambda: None)
     monkeypatch.setattr(video, "_av", lambda: object())
     monkeypatch.setitem(sys.modules, "diffusers", SimpleNamespace())
-    options = vg.VideoGenerationOptions(prompt="Synthetic", width=128, height=128, frames=9, seed=123)
+    options = vg.VideoGenerationOptions(model=model, prompt="Synthetic", width=128, height=128,
+                                        frames=9, steps=4, seed=123)
+    source = tmp_path / "conditioning.png" if conditioned else None
+    if source is not None:
+        Image.new("RGB", (128, 128)).save(source)
+    cpu_generator = torch.Generator
+
+    def create_generator(*, device):
+        assert device == generator_device
+        return cpu_generator(device="cpu")
+
+    monkeypatch.setattr(torch, "Generator", create_generator)
     class Pipe:
         def __call__(self, **kwargs):
             assert kwargs["generator"].initial_seed() == 123
             assert kwargs["num_frames"] == 9
+            assert ("image" in kwargs) == conditioned
             for step in range(4):
                 assert kwargs["callback_on_step_end"](self, step, None, {}) == {}
             return SimpleNamespace(frames=[[Image.new("RGB", (128, 128)) for _ in range(9)]])
-    monkeypatch.setattr(vg, "_load_pipeline", lambda *a: (Pipe(), {"revision": "fixture"}, "cuda:0", "torch.float16"))
+    monkeypatch.setattr(vg, "_load_pipeline", lambda *a: (Pipe(), {"revision": "fixture"}, "cuda:1", "torch.float16"))
     def encoder(frames, stage, opts, progress, cancel):
         assert len(frames) == opts.frames
         cancel()
@@ -155,9 +172,9 @@ def test_full_job_with_fake_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(vg, "_encode_frames", encoder)
     progress = []
     output = tmp_path / "result.mp4"
-    assert vg.generate_video(options, output, cache_dir=tmp_path / "models",
+    assert vg.generate_video(options, output, source=source, cache_dir=tmp_path / "models",
                              progress=lambda p, m: progress.append((p, m))) == output
     report = json.loads(output.with_suffix(".mp4.json").read_text())
     assert report["options"]["seed"] == 123 and report["model_inventory"]["revision"] == "fixture"
-    assert report["duration_seconds"] == 9 / 8
+    assert report["duration_seconds"] == 9 / options.fps
     assert any("Denoising step 4/4" in m for _, m in progress)

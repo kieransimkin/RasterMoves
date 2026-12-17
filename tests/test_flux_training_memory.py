@@ -189,7 +189,7 @@ def test_training_offload_guard_all_flux_models():
     for name in FLUX_MODELS:
         assert TrainingOptions(model=name, mode="edit" if name == KONTEXT_MODEL else "generate",
                                training_offload="linear").validate().training_offload == "linear"
-    with pytest.raises(UpscaleError, match="currently supported only"):
+    with pytest.raises(UpscaleError, match="Frozen-linear training streaming is supported for"):
         TrainingOptions(model="sd15", training_offload="linear").validate()
 
 
