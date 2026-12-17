@@ -24,7 +24,7 @@ def toy(torch):
 
         def forward(self, x):
             return self.output(self.layers[0].feed_forward.w1(
-                self.layers[0].attention.to_q(x).tanh()))
+                input=self.layers[0].attention.to_q(x).tanh()))
 
     return Net().requires_grad_(False)
 
@@ -139,7 +139,7 @@ def test_training_options_guard():
     from rastermoves.training import TrainingOptions
     assert TrainingOptions(model=MODEL, training_offload="linear").validate().training_offload == "linear"
     assert TrainingOptions().validate().training_offload == "auto"
-    with pytest.raises(UpscaleError, match="currently supported only"):
+    with pytest.raises(UpscaleError, match="Frozen-linear training streaming is supported for"):
         TrainingOptions(model="sd15", training_offload="linear").validate()
     with pytest.raises(UpscaleError, match="Choose training offload"):
         TrainingOptions(training_offload="bad").validate()
