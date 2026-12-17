@@ -40,7 +40,7 @@ def test_invalid_requests_rejected_before_model_load(model, changes, source):
         vg.VideoGenerationOptions(model=model, prompt="Motion", **changes).validate(source)
 
 
-@pytest.mark.parametrize("name", ["wan21-1.3b", "ltx-2b-095"])
+@pytest.mark.parametrize("name", ["wan21-1.3b", "ltx-2b-095", "cogvideox-2b"])
 def test_snapshot_index_allowlist(tmp_path, name):
     record = {"_class_name": vg.VIDEO_MODELS[name].pipeline, **vg._expected_index(name)}
     index = tmp_path / "model_index.json"
@@ -50,6 +50,44 @@ def test_snapshot_index_allowlist(tmp_path, name):
     index.write_text(json.dumps(record))
     with pytest.raises(UpscaleError):
         vg._validate_index(name, tmp_path)
+
+
+@pytest.mark.parametrize("steps", [2, 4, 8])
+def test_lightning_checkpoint_pins_are_independent(tmp_path, steps):
+    model = f"animatediff-lightning-{steps}step"
+    options = vg.VideoGenerationOptions(model=model, prompt="Flying paper kite").validate()
+    assert options.steps == steps
+    filename = f"animatediff_lightning_{steps}step_diffusers.safetensors"
+    pin = tmp_path / "native-manifests" / f"{model}.json"
+    pin.parent.mkdir()
+    record = {"repo": options.spec.repo, "filename": filename, "revision": "1" * 40,
+              "sha256": "2" * 64, "size": 20}
+    pin.write_text(json.dumps(record))
+    assert vg._motion_manifest(tmp_path, True, lambda: None, model) == record
+    pin.write_text(json.dumps({**record, "filename": "other.safetensors"}))
+    with pytest.raises(UpscaleError, match="Invalid pinned motion"):
+        vg._motion_manifest(tmp_path, True, lambda: None, model)
+    with pytest.raises(UpscaleError, match=f"requires {steps} steps"):
+        vg.VideoGenerationOptions(model=model, prompt="Kite", steps=steps + 1).validate()
+
+
+@pytest.mark.parametrize("model", ["animatediff-lightning-2step", "animatediff-lightning-8step", "cogvideox-2b"])
+def test_generation_only_models_reject_training_and_conditioning(model):
+    from rastermoves.training import TRAINABLE
+    from rastermoves.video_training import select_video_datasets
+
+    assert model not in TRAINABLE
+    with pytest.raises(UpscaleError, match="does not support dataset adapters"):
+        select_video_datasets([("portraits", 0.8)], model, train_missing=True)
+    options = vg.VideoGenerationOptions(model=model, prompt="Kite")
+    with pytest.raises(UpscaleError, match="text-to-video only"):
+        options.validate(Path("input.png"))
+    kwargs = vg._inference_kwargs(options.validate(), None, object(), None)
+    assert kwargs["num_inference_steps"] == options.spec.steps
+    if model == "cogvideox-2b":
+        assert not {"frame_rate", "decode_timestep", "decode_chunk_size"} & kwargs.keys()
+    else:
+        assert kwargs["guidance_scale"] == 1 and kwargs["decode_chunk_size"] == 2
 
 
 def test_inference_kwargs_match_architecture():

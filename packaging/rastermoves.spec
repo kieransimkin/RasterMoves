@@ -34,6 +34,9 @@ hidden += ["diffusers.pipelines.wan.pipeline_wan", "diffusers.pipelines.ltx.pipe
            "diffusers.models.autoencoders.autoencoder_kl_wan", "diffusers.models.autoencoders.autoencoder_kl_ltx",
            "diffusers.models.unets.unet_motion_model", "diffusers.schedulers.scheduling_unipc_multistep",
            "transformers.models.umt5.modeling_umt5", "ftfy"]
+hidden += ["diffusers.pipelines.cogvideo.pipeline_cogvideox",
+           "diffusers.models.transformers.cogvideox_transformer_3d",
+           "diffusers.models.autoencoders.autoencoder_kl_cogvideox", "diffusers.schedulers.scheduling_ddim_cogvideox"]
 hidden += ["diffusers.pipelines.flux.pipeline_flux", "diffusers.pipelines.flux.pipeline_flux_img2img",
            "diffusers.pipelines.flux.pipeline_flux_kontext",
            "diffusers.pipelines.flux2.pipeline_flux2_klein", "diffusers.pipelines.flux2.pipeline_flux2_klein_kv",

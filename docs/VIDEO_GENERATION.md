@@ -9,6 +9,9 @@ not a change to the existing image generation, training or upscaler paths.
 
 | Model ID | Recipe | Preview defaults | Tradeoffs |
 |---|---|---|---|
+| `animatediff-lightning-2step` | SD1.5 + 2-step Lightning checkpoint | 512×288, 16 frames, 8 fps, 2 steps, CFG 1 | Quick storyboard previews, T2V only |
+| `animatediff-lightning-8step` | SD1.5 + 8-step Lightning checkpoint | 512×288, 16 frames, 8 fps, 8 steps, CFG 1 | More denoising steps for previews, T2V only |
+| `cogvideox-2b` | Official CogVideoX-2B Diffusers | 512×288, 25 frames, 8 fps, 50 steps, CFG 6 | T2V only. The upstream checkpoint uses about 13 GB of disk including T5-XXL |
 | `animatediff-lightning-4step` | SD1.5 + ByteDance AnimateDiff-Lightning | 512×288, 16 frames, 8 fps, 4 steps, CFG 1 | Fast storyboard/animation previews; limited motion fidelity; T2V only |
 | `wan21-1.3b` | Official Wan 2.1 T2V 1.3B | 512×288, 25 frames, 16 fps, 30 steps, CFG 5 | General text-to-video; much slower than the four-step preview model |
 | `ltx-2b-095` | Official LTX-Video 2B 0.9.5 (non-distilled) | 512×288, 25 frames, 24 fps, 30 steps, CFG 3 | Text-to-video and first-image conditioning; more temporally compressed latents |
@@ -18,8 +21,9 @@ The publisher reports 8.19 GB for the Wan 1.3B model under its own reference
 configuration; that is not a promise that a stock Diffusers pipeline fits in
 8 GiB. Wan and LTX use BF16 with leaf-level group CPU offload for both the
 large text encoder and transformer by default, plus VAE tiling where supported.
-Lightning uses FP16 and whole-model CPU offload. All three offer sequential
-CPU offload for a lower-memory, slower fallback. BF16-capable CUDA is required
+Lightning uses FP16 and whole-model CPU offload. CogVideoX uses FP16 and
+leaf-level group CPU offload with VAE tiling. All recipes offer sequential CPU
+offload for a lower-memory, slower fallback. BF16-capable CUDA is required
 for Wan/LTX. Close other GPU workloads, use short clips and start at the preview
 size. Even though the denoisers are small, T5/UMT5 text encoders require substantial
 host RAM and several GB of disk; allow at least 32 GB RAM, ideally more.
@@ -32,6 +36,9 @@ Install the matching CUDA PyTorch runtime and RasterMoves' optional extras:
 pip install -e '.[refine,video]'
 rastermoves video-models
 rastermoves generate-video -m animatediff-lightning-4step --prompt "A bright paper kite flying in a gentle breeze" -o preview.mp4
+rastermoves generate-video -m animatediff-lightning-2step --prompt "A bright paper kite flying in a gentle breeze" -o quick.mp4
+rastermoves generate-video -m animatediff-lightning-8step --prompt "A bright paper kite flying in a gentle breeze" -o eight-step.mp4
+rastermoves generate-video -m cogvideox-2b --prompt "The sun rises over a calm ocean, a slow camera pan" -o cogvideox.mp4
 rastermoves generate-video -m wan21-1.3b --prompt "The sun rises over a calm ocean, a slow camera pan" -o wan.mp4
 rastermoves generate-video -m ltx-2b-095 --image cover.png --prompt "Slow cinematic push in, subtle movement in the clouds" -o animated.mp4
 rastermoves generate-video -m ltx-2b-095 --frames 17 --width 384 --height 256 --offload sequential --prompt "A train rolls past" -o low-memory.mp4
@@ -40,7 +47,7 @@ rastermoves generate-video -m ltx-2b-095 --frames 17 --width 384 --height 256 --
 Use the project chooser or global `--cache-dir` (before the command) to place
 weights in that project's `models/` directory. The first online use resolves a
 publisher revision and records a manifest; subsequent runs use that same
-revision. Wan/LTX snapshots and the Lightning motion adapter are verified against
+revision. Wan, LTX and CogVideoX snapshots and each Lightning motion adapter are verified against
 their pinned file digests. Lightning reuses RasterMoves' pinned, checksum-verified
 SD1.5 base. Only approved pipeline/component types and safetensors weights load;
 remote code and pickle weights are not used. `--offline` (or `RASTERMOVES_OFFLINE`)
@@ -49,13 +56,13 @@ RasterMoves' license; review the exact model-card terms before redistribution or
 commercial use.
 
 `--seed` controls the local generator. `--width` and `--height` must be divisible
-by 16 for Wan, 32 for LTX, and 8 for Lightning. The initial integration limits
-total pixels per frame to 832×480 and each side to 128–1280 pixels. Wan frame
-counts must be `4n+1`, LTX `8n+1`, between 9 and 81; Lightning permits 9–16 frames.
+by 16 for Wan or CogVideoX, 32 for LTX, and 8 for Lightning. The initial integration limits
+total pixels per frame to 832×480 and each side to 128–1280 pixels. Wan and
+CogVideoX frame counts must be `4n+1`, LTX `8n+1`, between 9 and 81; Lightning permits 9–16 frames.
 FPS controls playback duration (and LTX's frame-rate conditioning). LTX fits the
 source image to the requested aspect ratio using a centered crop. Lightning is
-fixed to four inference steps and guidance 1; negative prompts are not supported
-for that CFG-free recipe. Wan and LTX support negative prompting with CFG > 1.
+fixed to the chosen checkpoint's step count and guidance 1. Negative prompts
+require CFG > 1, available with Wan, LTX and CogVideoX.
 
 The output has no audio. An adjacent `.mp4.json` records the effective recipe,
 seed, dimensions, frame count, FPS, precision, device, offload and pinned model
@@ -80,6 +87,7 @@ Model references:
 
 - [Wan 2.1 T2V 1.3B Diffusers](https://huggingface.co/Wan-AI/Wan2.1-T2V-1.3B-Diffusers)
 - [LTX-Video 2B v0.9.5](https://huggingface.co/Lightricks/LTX-Video-0.9.5)
+- [CogVideoX-2B](https://huggingface.co/zai-org/CogVideoX-2b)
 - [AnimateDiff-Lightning](https://huggingface.co/ByteDance/AnimateDiff-Lightning)
 - [LTX official checkpoint catalogue](https://github.com/Lightricks/LTX-Video)
 
@@ -91,7 +99,8 @@ hardware. No model downloads or video inference run automatically in tests.
 ## Train from an existing dataset
 
 Use the same **Training** chooser, dataset name, trigger phrase and captions as
-for SD/FLUX. Choose Generate and one of the video model IDs. No dataset migration
+for SD/FLUX. Choose Generate and Wan, LTX or 4-step Lightning. CogVideoX and the
+2-step and 8-step Lightning checkpoints support generation only. No dataset migration
 or re-import is required. Each model receives independent run records and learned
 weights under `training/<dataset>/runs/<run-id>/adapter.safetensors`. Existing
 image-model adapters cannot be substituted for video-model adapters.
