@@ -422,7 +422,7 @@ class TrainingOptions:
         if self.training_offload not in {"auto", "none", "linear"}:
             raise UpscaleError("Choose training offload auto, none or linear.")
         if self.training_offload == "linear" and self.model not in (*SPECIAL_TRAINABLE, *FLUX_MODELS, *VIDEO_MODELS, *LIGHTNING_MODELS):
-            raise UpscaleError("Frozen-linear training streaming is supported for SANA, Z-Image, PixArt, SD3.5, FLUX GGUF, video and SDXL Lightning recipes.")
+            raise UpscaleError("Frozen-linear training streaming is currently supported only for SANA, Z-Image, PixArt, SD3.5, FLUX GGUF, video and SDXL Lightning recipes.")
         if self.model in LIGHTNING_MODELS and (self.checkpoint or self.precision not in {"auto", "bf16"}):
             raise UpscaleError("Lightning training requires its pinned distilled base and BF16-capable CUDA.")
         if self.model in SPECIAL_TRAINABLE:
