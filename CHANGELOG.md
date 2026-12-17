@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - Add a dedicated image-to-video wizard and CLI with Stable Video Diffusion, SVD-XT, I2VGen-XL and first-image LTX conditioning.
 
