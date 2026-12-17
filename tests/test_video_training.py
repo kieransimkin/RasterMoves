@@ -10,7 +10,7 @@ from rastermoves import training as t, video_training as vt, video_generation as
 from rastermoves.errors import DownloadCancelled, UpscaleError
 
 
-@pytest.mark.parametrize("model", list(vg.VIDEO_MODELS))
+@pytest.mark.parametrize("model", vg.TRAINABLE_VIDEO_MODELS)
 def test_training_settings(model):
     options = t.TrainingOptions(model=model).validate()
     assert options.resolution == 256 and options.video_frames == 9
@@ -75,7 +75,7 @@ def _tensors(model, torch):
     return {stem + ".lora_A.weight": torch.ones(2, 4), stem + ".lora_B.weight": torch.ones(4, 2)}
 
 
-@pytest.mark.parametrize("model", list(vg.VIDEO_MODELS))
+@pytest.mark.parametrize("model", vg.TRAINABLE_VIDEO_MODELS)
 def test_publish_reuse_exact_model_and_caption_change(tmp_path, monkeypatch, model):
     torch = pytest.importorskip("torch")
     sf = pytest.importorskip("safetensors.torch")
@@ -97,7 +97,7 @@ def test_publish_reuse_exact_model_and_caption_change(tmp_path, monkeypatch, mod
     path = t.resolve_trained_adapter(ref, cache, family=model, mode="generate", verify_target=True)
     assert path.parent.parent == folder / "runs"
     assert inspect_lora(path).supports(model, "generate")
-    assert t.ready_adapter("subject", next(m for m in vg.VIDEO_MODELS if m != model), None, "generate", cache) is None
+    assert t.ready_adapter("subject", next(m for m in vg.TRAINABLE_VIDEO_MODELS if m != model), None, "generate", cache) is None
     t.set_caption("subject", image, "A red object in motion", cache)
     assert t.ready_adapter("subject", model, None, "generate", cache) is None
     assert t.resolve_trained_adapter(ref, cache, family=model, mode="generate", verify_target=True) == path
