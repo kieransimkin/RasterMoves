@@ -119,3 +119,32 @@ def test_result_progress_switches_modes_and_shows_elapsed(root, tmp_path):
     active.stop.set()
     active.update_progress_detail()
     assert "Cancellation requested" in active.result_label.cget("text")
+
+
+def test_animate_an_image_opens_filtered_video_wizard(root, tmp_path, monkeypatch):
+    from rastermoves import video_generation_ui
+    from rastermoves.video_generation import IMAGE_VIDEO_MODELS
+
+    source = tmp_path / "rocket.png"
+    Image.new("RGB", (128, 128)).save(source)
+    opened = []
+    dialog_class = video_generation_ui.VideoGenerationDialog
+
+    def capture(*args, **kwargs):
+        opened.append(dialog_class(*args, **kwargs))
+
+    monkeypatch.setattr(video_generation_ui, "VideoGenerationDialog", capture)
+    app = wizard.WorkflowWizard(root, project_dir=tmp_path, input_path=source)
+    button = next(widget for widget in app.frame.winfo_children()
+                  if isinstance(widget, wizard.ttk.Button) and widget.cget("text") == "Animate an image")
+    button.invoke()
+    dialog, = opened
+    assert dialog.model_choices == IMAGE_VIDEO_MODELS
+    assert dialog.source.get() == str(source)
+    assert dialog.model.get() == "svd"
+    assert str(dialog.prompt.cget("state")) == "disabled"
+    dialog.model.set("i2vgen-xl")
+    dialog.model_defaults()
+    assert str(dialog.prompt.cget("state")) == "normal"
+    assert str(dialog.dataset_picker.cget("state")) == "disabled"
+    dialog.close()

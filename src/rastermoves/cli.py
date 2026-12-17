@@ -224,7 +224,7 @@ def _all_models(args) -> int:
 
 
 def run(args) -> int:
-    if args.command in {"video-models", "generate-video"}:
+    if args.command in {"video-models", "generate-video", "image-to-video-models", "image-to-video"}:
         from .video_generation import run_command
         return run_command(args)
     if args.command == "training":

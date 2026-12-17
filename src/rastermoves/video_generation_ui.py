@@ -7,15 +7,21 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .errors import UpscaleError, DownloadCancelled
-from .video_generation import DEFAULT_VIDEO_MODEL, VIDEO_MODELS, VideoGenerationOptions, generate_video
+from .video_generation import (
+    DEFAULT_IMAGE_VIDEO_MODEL, DEFAULT_VIDEO_MODEL, IMAGE_VIDEO_MODELS, TEXT_VIDEO_MODELS,
+    VIDEO_MODELS, VideoGenerationOptions, generate_video,
+)
 
 
 class VideoGenerationDialog:
-    def __init__(self, parent, cache, input_path=None):
+    def __init__(self, parent, cache, input_path=None, *, image_route=False):
         self.parent = parent
         self.cache = cache
+        self.image_route = image_route
+        self.model_choices = IMAGE_VIDEO_MODELS if image_route else TEXT_VIDEO_MODELS
+        self.action = "Animate an image" if image_route else "Generate video"
         self.window = tk.Toplevel(parent)
-        self.window.title("RasterMoves · Generate video")
+        self.window.title(f"RasterMoves · {self.action}")
         self.window.transient(parent)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.window.geometry("830x790")
@@ -30,10 +36,11 @@ class VideoGenerationDialog:
         self.timer = None
         self.fields = {}
         self.controls = []
-        self.model = tk.StringVar(self.window, DEFAULT_VIDEO_MODEL)
+        default_model = DEFAULT_IMAGE_VIDEO_MODEL if image_route else DEFAULT_VIDEO_MODEL
+        self.model = tk.StringVar(self.window, default_model)
         source = str(input_path) if input_path and Path(input_path).suffix.lower() in {
             ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"} else ""
-        if source:
+        if source and not image_route:
             self.model.set("ltx-2b-095")
         self.source = tk.StringVar(self.window, source)
         self.output = tk.StringVar(self.window)
@@ -52,10 +59,10 @@ class VideoGenerationDialog:
     def _build(self):
         frame = ttk.Frame(self.window, padding=16)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="Short video generation", font=("TkDefaultFont", 17, "bold")).pack(anchor="w")
+        ttk.Label(frame, text=self.action, font=("TkDefaultFont", 17, "bold")).pack(anchor="w")
         ttk.Label(frame, text="8 GB preview presets · silent MP4 · NVIDIA CUDA · project-local model cache",
                   wraplength=760).pack(anchor="w", pady=(4, 10))
-        picker = self._track(ttk.Combobox(frame, textvariable=self.model, values=tuple(VIDEO_MODELS), state="readonly"))
+        picker = self._track(ttk.Combobox(frame, textvariable=self.model, values=self.model_choices, state="readonly"))
         picker.pack(fill="x")
         picker.bind("<<ComboboxSelected>>", lambda _event: self.model_defaults())
         ttk.Label(frame, textvariable=self.description, wraplength=760, justify="left").pack(anchor="w", pady=6)
@@ -63,9 +70,11 @@ class VideoGenerationDialog:
         self.prompt = self._track(tk.Text(frame, height=3, wrap="word"))
         self.prompt.pack(fill="x", pady=(0, 5))
         self.negative = tk.StringVar(self.window)
-        self._track(ttk.Entry(frame, textvariable=self.negative)).pack(fill="x")
-        ttk.Label(frame, text="Optional negative prompt (not for CFG-free Lightning)").pack(anchor="w")
-        for label, var, browse in (("First image (LTX only; optional)", self.source, self.browse_source),
+        self.negative_entry = self._track(ttk.Entry(frame, textvariable=self.negative))
+        self.negative_entry.pack(fill="x")
+        ttk.Label(frame, text="Negative prompt (optional, guidance above 1)").pack(anchor="w")
+        source_label = "Input image (required)" if self.image_route else "First image (optional, LTX)"
+        for label, var, browse in ((source_label, self.source, self.browse_source),
                                    ("Output MP4", self.output, self.browse_output)):
             row = ttk.Frame(frame)
             row.pack(fill="x", pady=4)
@@ -79,9 +88,11 @@ class VideoGenerationDialog:
         self.dataset_picker = self._track(ttk.Combobox(adapters, textvariable=self.dataset,
                                                        values=("", *datasets(self.cache)), state="readonly"))
         self.dataset_picker.pack(side="left", fill="x", expand=True)
-        self._track(ttk.Entry(adapters, textvariable=self.dataset_weight, width=6)).pack(side="left", padx=5)
-        self._track(ttk.Button(adapters, text="Refresh", command=lambda: self.dataset_picker.configure(
-            values=("", *datasets(self.cache))))).pack(side="left")
+        self.dataset_weight_entry = self._track(ttk.Entry(adapters, textvariable=self.dataset_weight, width=6))
+        self.dataset_weight_entry.pack(side="left", padx=5)
+        self.refresh_datasets = self._track(ttk.Button(adapters, text="Refresh", command=lambda: self.dataset_picker.configure(
+            values=("", *datasets(self.cache)))))
+        self.refresh_datasets.pack(side="left")
         settings = ttk.Frame(frame)
         settings.pack(fill="x", pady=5)
         for index, (key, label) in enumerate((("width", "Width"), ("height", "Height"), ("frames", "Frames"),
@@ -98,7 +109,7 @@ class VideoGenerationDialog:
         self._track(ttk.Checkbutton(frame, text="Offline — use pinned cached weights only", variable=self.offline)).pack(anchor="w")
         nav = ttk.Frame(frame)
         nav.pack(side="bottom", fill="x", pady=(8, 0))
-        self.run_button = self._track(ttk.Button(nav, text="Generate video", command=self.start))
+        self.run_button = self._track(ttk.Button(nav, text=self.action, command=self.start))
         self.run_button.pack(side="right")
         self.cancel_button = ttk.Button(nav, text="Cancel", command=self.close, state="normal")
         self.cancel_button.pack(side="left")
@@ -114,6 +125,15 @@ class VideoGenerationDialog:
         for key, var in self.fields.items():
             var.set(str(getattr(options, key)))
         self.description.set(f"{spec.label} — {spec.note}\nDefault: {spec.frames} frames / {spec.fps} fps, {spec.steps} steps; {spec.offload} offload. Not a guaranteed VRAM bound.")
+        self._apply_model_controls()
+
+    def _apply_model_controls(self):
+        spec = VIDEO_MODELS[self.model.get()]
+        for widget in (self.prompt, self.negative_entry):
+            widget.configure(state="normal" if spec.accepts_prompt else "disabled")
+        self.dataset_picker.configure(state="readonly" if spec.trainable else "disabled")
+        for widget in (self.dataset_weight_entry, self.refresh_datasets):
+            widget.configure(state="normal" if spec.trainable else "disabled")
 
     def browse_source(self):
         path = filedialog.askopenfilename(parent=self.window, filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff")])
@@ -133,6 +153,8 @@ class VideoGenerationDialog:
             return
         try:
             source = Path(self.source.get()) if self.source.get().strip() else None
+            if self.image_route and source is None:
+                raise UpscaleError("Choose an input image.")
             if source is not None and not source.is_file():
                 raise UpscaleError("Choose an existing first image.")
             if not self.output.get().strip():
@@ -140,8 +162,11 @@ class VideoGenerationDialog:
             output = Path(self.output.get())
             if output.suffix.lower() != ".mp4" or output.is_symlink() or output.with_suffix(output.suffix + ".json").is_symlink():
                 raise UpscaleError("Choose a regular .mp4 output and sidecar location.")
-            options = VideoGenerationOptions(model=self.model.get(), prompt=self.prompt.get("1.0", "end-1c"),
-                                             negative_prompt=self.negative.get(),
+            model = self.model.get()
+            spec = VIDEO_MODELS[model]
+            options = VideoGenerationOptions(model=model,
+                                             prompt=self.prompt.get("1.0", "end-1c") if spec.accepts_prompt else "",
+                                             negative_prompt=self.negative.get() if spec.accepts_prompt else "",
                                              **{k: int(v.get()) for k, v in self.fields.items()
                                                 if k not in {"guidance", "device", "offload"}},
                                              guidance=float(self.fields["guidance"].get()), device=self.fields["device"].get(),
@@ -151,9 +176,7 @@ class VideoGenerationDialog:
                 return
             offline = self.offline.get()
             requests, train_missing = (), False
-            if self.dataset.get():
-                if not options.spec.trainable:
-                    raise UpscaleError(f"{options.spec.label} does not support dataset adapters. Clear the dataset selection.")
+            if spec.trainable and self.dataset.get():
                 from .training import ready_adapter, dataset_dir, require_captioned, TrainingOptions
                 from .lora import LoraSelection
                 selection = LoraSelection(self.dataset.get(), float(self.dataset_weight.get())).validate()
@@ -225,6 +248,7 @@ class VideoGenerationDialog:
                 self.busy = False
                 for widget, state in self.controls:
                     widget.configure(state=state)
+                self._apply_model_controls()
                 self.cancel_button.configure(text="Close")
                 if self.closing:
                     self.close()
