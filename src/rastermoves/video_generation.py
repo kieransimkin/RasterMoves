@@ -399,7 +399,8 @@ def generate_video(options, output, *, source=None, cache_dir=None, offline=Fals
             return values
         if progress:
             progress(0, f"Generating {options.frames} frames; VAE decoding follows denoising")
-        generator = torch.Generator(device="cpu").manual_seed(options.seed)
+        # LTX image conditioning draws decode noise directly on the CUDA device.
+        generator = torch.Generator(device=device if image is not None else "cpu").manual_seed(options.seed)
         with torch.inference_mode():
             frames = pipe(**_inference_kwargs(options, image, generator, callback)).frames[0]
         cancel()
