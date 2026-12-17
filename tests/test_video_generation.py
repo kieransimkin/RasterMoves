@@ -40,6 +40,21 @@ def test_invalid_requests_rejected_before_model_load(model, changes, source):
         vg.VideoGenerationOptions(model=model, prompt="Motion", **changes).validate(source)
 
 
+@pytest.mark.parametrize("model,expected", [
+    ("svd", []),
+    ("svd-xt", []),
+    ("i2vgen-xl", ["tiling", "slicing"]),
+])
+def test_video_decoder_only_enables_supported_memory_options(model, expected):
+    from types import SimpleNamespace
+
+    calls = []
+    vae = SimpleNamespace(enable_tiling=lambda: calls.append("tiling"),
+                          enable_slicing=lambda: calls.append("slicing"))
+    vg._configure_video_decoder(SimpleNamespace(vae=vae), vg.VIDEO_MODELS[model])
+    assert calls == expected
+
+
 @pytest.mark.parametrize("name", ["wan21-1.3b", "ltx-2b-095", "cogvideox-2b"])
 def test_snapshot_index_allowlist(tmp_path, name):
     record = {"_class_name": vg.VIDEO_MODELS[name].pipeline, **vg._expected_index(name)}

@@ -298,6 +298,17 @@ def _motion_adapter(model, cache, offline, progress, cancel, dtype, diffusers):
     return adapter, record
 
 
+def _configure_video_decoder(pipe, spec):
+    # The SVD temporal decoder exposes these mixin methods but cannot use
+    # either of them. SVD already limits VAE memory with decode_chunk_size.
+    if spec.pipeline == SVD_PIPELINE:
+        return
+    for method in ("enable_tiling", "enable_slicing"):
+        enable = getattr(pipe.vae, method, None)
+        if callable(enable):
+            enable()
+
+
 def _load_pipeline(options, source, cache, offline, progress, cancelled, torch, *, training=False):
     from .diffusion import DiffusionOptions, download_pipeline, _byte_progress, _hub_progress_class
     from .refinement.diffusers_backend import select_device
@@ -353,10 +364,7 @@ def _load_pipeline(options, source, cache, offline, progress, cancelled, torch, 
             enable_chunking = getattr(pipe.unet, "enable_forward_chunking", None)
             if callable(enable_chunking):
                 enable_chunking()
-        for method in ("enable_tiling", "enable_slicing"):
-            fn = getattr(pipe.vae, method, None)
-            if callable(fn):
-                fn()
+        _configure_video_decoder(pipe, spec)
         if training:
             # Training stages its own frozen encoder/VAE and does not install
             # inference offload hooks on the differentiable denoiser.
