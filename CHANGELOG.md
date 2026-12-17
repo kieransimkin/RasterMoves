@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a dedicated image-to-video wizard and CLI with Stable Video Diffusion, SVD-XT, I2VGen-XL and first-image LTX conditioning.
+
 ## 0.7.0
 
 - Add local CogVideoX-2B text-to-video and 2-step and 8-step AnimateDiff-Lightning checkpoints to the CLI and desktop. Keep the 4-step preset and its adapter cache as the default.

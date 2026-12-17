@@ -212,6 +212,13 @@ CUDA device for seeded noise. The default presets target short clips on 8 GB CUD
 offload, but actual VRAM and speed require qualification. Run
 `rastermoves video-models` for defaults and see [video generation](docs/VIDEO_GENERATION.md)
 for setup and CLI examples. Existing `rastermoves video` still upscales footage.
+
+**Animate an image:** choose **Animate an image** in the desktop wizard or run
+`rastermoves image-to-video --image still.png -o clip.mp4`. The picker offers
+Stable Video Diffusion and SVD-XT for image-only motion, plus I2VGen-XL and LTX
+for a motion prompt. Use `rastermoves image-to-video-models` for supported IDs
+and defaults. The existing `generate-video --image` LTX command still works.
+The image-to-video recipes use local CUDA and reuse the project model cache.
 Train Wan/LTX video LoRAs or AnimateDiff-Lightning appearance LoRAs from the same
 captioned datasets in **Training**, including optional captioned video clips.
 Use `rastermoves generate-video --dataset NAME WEIGHT` to reuse matching weights on Wan, LTX or the 4-step AnimateDiff preset.

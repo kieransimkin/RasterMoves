@@ -64,7 +64,8 @@ class WorkflowWizard:
         self._choice("Improve existing image or generate a new one", [
             ("Improve existing image", "Upscale, restore, edit the full image, or repaint selected areas.", self.show_improve),
             ("Generate a new one", "Create an original image from a text prompt.", lambda: self.open_mode("generate")),
-            ("Generate video", "Create short video clips from text or animate an image using small CUDA models.", lambda: self.open_mode("generate-video")),
+            ("Generate video", "Create short videos from a text prompt.", lambda: self.open_mode("generate-video")),
+            ("Animate an image", "Use a still image as the starting point for a short video.", lambda: self.open_mode("image-to-video")),
             ("Training", "Create captioned datasets and train model-specific LoRAs.", lambda: self.open_mode("training")),
         ])
 
@@ -89,9 +90,9 @@ class WorkflowWizard:
                     self.project_dir = Path(project_root())
             # Resolve and validate the project before replacing the chooser.
             cache = cache_dir(self.project_dir / "models")
-            if mode == "generate-video":
+            if mode in {"generate-video", "image-to-video"}:
                 from .video_generation_ui import VideoGenerationDialog
-                VideoGenerationDialog(self.root, cache, input_path=self.input_path)
+                VideoGenerationDialog(self.root, cache, input_path=self.input_path, image_route=mode == "image-to-video")
                 return
             if mode == "training":
                 from .training_ui import TrainingDialog

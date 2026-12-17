@@ -111,7 +111,7 @@ def test_cli_arguments_and_model_list(capsys, monkeypatch):
     vg.add_arguments(parser.add_subparsers(dest="command", required=True))
     args = parser.parse_args(["video-models"])
     assert vg.run_command(args) == 0
-    assert {item["id"] for item in json.loads(capsys.readouterr().out)} == set(vg.VIDEO_MODELS)
+    assert {item["id"] for item in json.loads(capsys.readouterr().out)} == set(vg.TEXT_VIDEO_MODELS)
     called = {}
     def run(options, output, **kwargs):
         called.update(options=options, output=output, **kwargs)
@@ -216,3 +216,55 @@ def test_full_job_with_fake_pipeline(tmp_path, monkeypatch, model, conditioned, 
     assert report["options"]["seed"] == 123 and report["model_inventory"]["revision"] == "fixture"
     assert report["duration_seconds"] == 9 / options.fps
     assert any("Denoising step 4/4" in m for _, m in progress)
+
+
+@pytest.mark.parametrize("model", ["svd", "svd-xt", "i2vgen-xl"])
+def test_image_only_recipes_require_image_and_pin_fp16(model, tmp_path):
+    from rastermoves.special_diffusion import _validate_manifest
+
+    prompt = "Move" if model == "i2vgen-xl" else ""
+    options = vg.VideoGenerationOptions(model=model, prompt=prompt)
+    with pytest.raises(UpscaleError, match="requires an input image"):
+        options.validate()
+    source = tmp_path / "source.png"
+    options.validate(source)
+    args = vg._inference_kwargs(options, source, object(), None)
+    assert args["image"] == source
+    if model == "i2vgen-xl":
+        assert args["target_fps"] == options.fps and args["prompt"] == "Move"
+        assert "callback_on_step_end" not in args
+    else:
+        assert args["fps"] == options.fps and args["max_guidance_scale"] == options.guidance
+        assert "prompt" not in args and "guidance_scale" not in args
+        with pytest.raises(UpscaleError, match="without text prompts"):
+            vg.VideoGenerationOptions(model=model, prompt="Move").validate(source)
+    spec = options.spec
+    record = {"repo": spec.repo, "revision": spec.snapshot_revision,
+              "files": [{"filename": name, "sha256": "b" * 64} for name in spec.snapshot_files]}
+    _validate_manifest(spec, record)
+    record["files"].pop()
+    with pytest.raises(UpscaleError, match="Incomplete"):
+        _validate_manifest(spec, record)
+
+
+def test_dedicated_image_to_video_cli(tmp_path, capsys, monkeypatch):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cache-dir")
+    vg.add_arguments(parser.add_subparsers(dest="command", required=True))
+    assert vg.run_command(parser.parse_args(["image-to-video-models"])) == 0
+    models = json.loads(capsys.readouterr().out)
+    assert {item["id"] for item in models} == set(vg.IMAGE_VIDEO_MODELS)
+    assert next(item for item in models if item["id"] == "svd")["accepts_prompt"] is False
+    with pytest.raises(SystemExit):
+        parser.parse_args(["image-to-video", "-o", "out.mp4"])
+    source = tmp_path / "source.png"
+    Image.new("RGB", (128, 128)).save(source)
+    output = tmp_path / "out.mp4"
+    call = {}
+    def run(options, destination, **kwargs):
+        call.update(options=options, destination=destination, **kwargs)
+        return destination
+    monkeypatch.setattr(vg, "generate_video", run)
+    args = parser.parse_args(["image-to-video", "--image", str(source), "-o", str(output), "--offline"])
+    assert vg.run_command(args) == 0
+    assert call["options"].model == "svd" and call["source"] == source and call["offline"]

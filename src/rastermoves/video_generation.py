@@ -39,6 +39,30 @@ class VideoModel:
     note: str
     motion_adapter: str | None = None
     trainable: bool = True
+    snapshot_revision: str | None = None
+    snapshot_files: tuple[str, ...] = ()
+
+    @property
+    def image_only(self):
+        return self.pipeline == self.image_pipeline
+
+    @property
+    def accepts_prompt(self):
+        return self.pipeline != SVD_PIPELINE
+
+
+SVD_PIPELINE = "StableVideoDiffusionPipeline"
+I2VGEN_PIPELINE = "I2VGenXLPipeline"
+IMAGE_FP16_FILES = (
+    "model_index.json", "feature_extractor/preprocessor_config.json",
+    "image_encoder/config.json", "image_encoder/model.fp16.safetensors",
+    "scheduler/scheduler_config.json", "unet/config.json",
+    "unet/diffusion_pytorch_model.fp16.safetensors", "vae/config.json",
+    "vae/diffusion_pytorch_model.fp16.safetensors",
+)
+I2VGEN_FP16_FILES = (*IMAGE_FP16_FILES, "text_encoder/config.json", "text_encoder/model.fp16.safetensors",
+                    "tokenizer/merges.txt", "tokenizer/vocab.json", "tokenizer/tokenizer_config.json",
+                    "tokenizer/special_tokens_map.json")
 
 
 VIDEO_MODELS = {
@@ -69,7 +93,28 @@ VIDEO_MODELS = {
         "zai-org/CogVideoX-2b", "CogVideoX-2B", "CogVideoXPipeline", None,
         16, 4, 25, 50, 8, 6.0, "group", "Apache-2.0",
         "Text-to-video with a 2B denoiser and a separate T5-XXL encoder.", trainable=False),
+    "svd": VideoModel(
+        "stabilityai/stable-video-diffusion-img2vid", "Stable Video Diffusion", SVD_PIPELINE, SVD_PIPELINE,
+        8, 1, 14, 25, 7, 3.0, "model", "Stability AI model terms",
+        "Image-only motion with a 14-frame reference recipe. Prompts are unavailable.",
+        trainable=False, snapshot_revision="9cf024d5bfa8f56622af86c884f26a52f6676f2e",
+        snapshot_files=IMAGE_FP16_FILES),
+    "svd-xt": VideoModel(
+        "stabilityai/stable-video-diffusion-img2vid-xt", "Stable Video Diffusion XT", SVD_PIPELINE, SVD_PIPELINE,
+        8, 1, 25, 25, 7, 3.0, "model", "Stability AI model terms",
+        "Image-only motion with a 25-frame reference recipe. Prompts are unavailable.",
+        trainable=False, snapshot_revision="9e43909513c6714f1bc78bcb44d96e733cd242aa",
+        snapshot_files=IMAGE_FP16_FILES),
+    "i2vgen-xl": VideoModel(
+        "ali-vilab/i2vgen-xl", "I2VGen-XL", I2VGEN_PIPELINE, I2VGEN_PIPELINE,
+        32, 1, 16, 30, 16, 9.0, "model", "MIT (publisher model card)",
+        "Animate a still with a motion prompt. Uses CLIP for both text and image conditioning.",
+        trainable=False, snapshot_revision="39e1979ea27be737b0278c06755e321f2b4360d5",
+        snapshot_files=I2VGEN_FP16_FILES),
 }
+TEXT_VIDEO_MODELS = tuple(name for name, spec in VIDEO_MODELS.items() if not spec.image_only)
+IMAGE_VIDEO_MODELS = tuple(name for name, spec in VIDEO_MODELS.items() if spec.image_pipeline)
+DEFAULT_IMAGE_VIDEO_MODEL = "svd"
 DEFAULT_VIDEO_MODEL = "animatediff-lightning-4step"
 LIGHTNING = DEFAULT_VIDEO_MODEL
 TRAINABLE_VIDEO_MODELS = tuple(name for name, spec in VIDEO_MODELS.items() if spec.trainable)
@@ -119,17 +164,23 @@ class VideoGenerationOptions:
             validate_selections(self.loras)
             if any(not item.name.startswith(TRAINING_PREFIX) for item in self.loras):
                 raise UpscaleError("Video LoRAs must reference RasterMoves training runs.")
-        if not isinstance(self.prompt, str) or not self.prompt.strip():
-            raise UpscaleError("Enter a video prompt.")
-        if not isinstance(self.negative_prompt, str):
-            raise UpscaleError("Negative prompt must be text.")
+        if source is None and spec.image_only:
+            raise UpscaleError(f"{spec.label} requires an input image.")
         if source is not None and not spec.image_pipeline:
-            raise UpscaleError(f"{spec.label} supports text-to-video only; choose LTX for an input image.")
+            raise UpscaleError(f"{spec.label} supports text-to-video only. Choose an image-to-video model.")
+        if not isinstance(self.prompt, str) or not isinstance(self.negative_prompt, str):
+            raise UpscaleError("Video prompts must be text.")
+        if spec.accepts_prompt and not self.prompt.strip():
+            raise UpscaleError("Enter a video prompt.")
+        if not spec.accepts_prompt and (self.prompt.strip() or self.negative_prompt.strip()):
+            raise UpscaleError(f"{spec.label} uses the input image without text prompts.")
         if any(type(v) is not int or not 128 <= v <= 1280 or v % spec.multiple
                for v in (self.width, self.height)) or self.width * self.height > 832 * 480:
             raise UpscaleError(f"Use dimensions divisible by {spec.multiple}, 128–1280 per axis, at most 832×480 pixels total.")
         if type(self.frames) is not int or not 9 <= self.frames <= 81 or (self.frames - 1) % spec.frame_stride:
             raise UpscaleError(f"Use 9–81 frames of the form 1 + n×{spec.frame_stride} (e.g. {spec.frames}).")
+        if spec.image_only and self.frames > spec.frames:
+            raise UpscaleError(f"{spec.label} is limited to {spec.frames} preview frames.")
         if spec.motion_adapter and not 9 <= self.frames <= 16:
             raise UpscaleError("AnimateDiff-Lightning preview clips are limited to 16 frames.")
         if type(self.steps) is not int or not 1 <= self.steps <= 100:
@@ -148,13 +199,27 @@ class VideoGenerationOptions:
             raise UpscaleError("Video generation currently requires NVIDIA CUDA (cuda or cuda:N).")
         if self.offload not in {"auto", "group", "model", "sequential", "none"}:
             raise UpscaleError("Choose auto, group, model, sequential or none offload.")
-        if spec.motion_adapter and self.effective_offload == "group":
-            raise UpscaleError("Use model or sequential offload for AnimateDiff-Lightning.")
+        if (spec.motion_adapter or spec.image_only) and self.effective_offload == "group":
+            raise UpscaleError(f"Use model or sequential offload for {spec.label}.")
         return self
 
 
 def _expected_index(model):
     pipeline = VIDEO_MODELS[model].pipeline
+    if pipeline in {SVD_PIPELINE, I2VGEN_PIPELINE}:
+        components = {
+            "feature_extractor": ["transformers", "CLIPImageProcessor"],
+            "image_encoder": ["transformers", "CLIPVisionModelWithProjection"],
+        }
+        if pipeline == SVD_PIPELINE:
+            return {**components, "scheduler": ["diffusers", "EulerDiscreteScheduler"],
+                    "unet": ["diffusers", "UNetSpatioTemporalConditionModel"],
+                    "vae": ["diffusers", "AutoencoderKLTemporalDecoder"]}
+        return {**components, "scheduler": ["diffusers", "DDIMScheduler"],
+                "text_encoder": ["transformers", "CLIPTextModel"],
+                "tokenizer": ["transformers", "CLIPTokenizer"],
+                "unet": ["diffusers", "I2VGenXLUNet"],
+                "vae": ["diffusers", "AutoencoderKL"]}
     scheduler, transformer, vae = {
         "WanPipeline": ("UniPCMultistepScheduler", "WanTransformer3DModel", "AutoencoderKLWan"),
         "LTXPipeline": ("FlowMatchEulerDiscreteScheduler", "LTXVideoTransformer3DModel", "AutoencoderKLLTXVideo"),
@@ -251,7 +316,7 @@ def _load_pipeline(options, source, cache, offline, progress, cancelled, torch, 
     if not device.startswith("cuda:"):
         raise UpscaleError("CUDA is required for the current video recipes.")
     spec = options.spec
-    fp16 = not training and (spec.motion_adapter or spec.pipeline == "CogVideoXPipeline")
+    fp16 = not training and (spec.motion_adapter or spec.image_only or spec.pipeline == "CogVideoXPipeline")
     with torch.cuda.device(device):
         if not fp16 and not torch.cuda.is_bf16_supported():
             raise UpscaleError("Video training, Wan and LTX require BF16-capable CUDA.")
@@ -275,13 +340,19 @@ def _load_pipeline(options, source, cache, offline, progress, cancelled, torch, 
                 status=status, byte_progress=lambda label, **kw: _byte_progress(progress, label, **kw),
                 tqdm_class=_hub_progress_class, cancel=cancel)
             cancel()
-            status(f"Loading {options.spec.label} in host memory")
+            status(f"Loading {spec.label} in host memory")
+            if spec.snapshot_files:
+                kwargs["variant"] = "fp16"
             if spec.pipeline == "WanPipeline":
                 vae = diffusers.AutoencoderKLWan.from_pretrained(str(root / "vae"), torch_dtype=torch.float32,
                                                                  local_files_only=True, use_safetensors=True)
                 kwargs["vae"] = vae
             pipe = cls.from_pretrained(str(root), **kwargs)
         cancel()
+        if spec.image_only:
+            enable_chunking = getattr(pipe.unet, "enable_forward_chunking", None)
+            if callable(enable_chunking):
+                enable_chunking()
         for method in ("enable_tiling", "enable_slicing"):
             fn = getattr(pipe.vae, method, None)
             if callable(fn):
@@ -333,12 +404,19 @@ def _prepare_image(source, options):
 
 
 def _inference_kwargs(options, image, generator, callback):
-    result = dict(prompt=options.prompt, height=options.height, width=options.width,
-                  num_frames=options.frames, num_inference_steps=options.steps, guidance_scale=options.guidance,
-                  generator=generator, output_type="pil", callback_on_step_end=callback,
-                  callback_on_step_end_tensor_inputs=[])
-    if options.negative_prompt.strip():
-        result["negative_prompt"] = options.negative_prompt
+    spec = options.spec
+    result = dict(height=options.height, width=options.width, num_frames=options.frames,
+                  num_inference_steps=options.steps, generator=generator, output_type="pil")
+    if spec.pipeline != I2VGEN_PIPELINE:
+        result.update(callback_on_step_end=callback, callback_on_step_end_tensor_inputs=[])
+    if spec.accepts_prompt:
+        result.update(prompt=options.prompt, guidance_scale=options.guidance)
+        if options.negative_prompt.strip():
+            result["negative_prompt"] = options.negative_prompt
+    else:
+        result.update(max_guidance_scale=options.guidance, fps=options.fps, decode_chunk_size=2)
+    if spec.pipeline == I2VGEN_PIPELINE:
+        result.update(target_fps=options.fps, decode_chunk_size=1)
     if options.spec.pipeline == "LTXPipeline":
         result.update(frame_rate=options.fps, decode_timestep=0.05, decode_noise_scale=0.025)
     elif options.spec.motion_adapter:
@@ -428,7 +506,8 @@ def generate_video(options, output, *, source=None, cache_dir=None, offline=Fals
         if progress:
             progress(0, f"Generating {options.frames} frames; VAE decoding follows denoising")
         # LTX image conditioning draws decode noise directly on the CUDA device.
-        generator = torch.Generator(device=device if image is not None else "cpu").manual_seed(options.seed)
+        rng_device = device if image is not None and options.spec.pipeline == "LTXPipeline" else "cpu"
+        generator = torch.Generator(device=rng_device).manual_seed(options.seed)
         with torch.inference_mode():
             frames = pipe(**_inference_kwargs(options, image, generator, callback)).frames[0]
         cancel()
@@ -465,11 +544,21 @@ def generate_video(options, output, *, source=None, cache_dir=None, offline=Fals
 
 def add_arguments(commands):
     commands.add_parser("video-models", help="List short-video generation recipes and defaults.")
-    p = commands.add_parser("generate-video", help="Generate a short silent video from text or an image.")
-    p.add_argument("-m", "--model", choices=VIDEO_MODELS, default=DEFAULT_VIDEO_MODEL)
-    p.add_argument("--prompt", required=True)
+    commands.add_parser("image-to-video-models", help="List recipes that animate an input image.")
+    text = commands.add_parser("generate-video", help="Generate a short silent video from text or an LTX input image.")
+    images = commands.add_parser("image-to-video", help="Animate an input image into a short silent MP4.")
+    for parser, choices, default in ((text, TEXT_VIDEO_MODELS, DEFAULT_VIDEO_MODEL),
+                                     (images, IMAGE_VIDEO_MODELS, DEFAULT_IMAGE_VIDEO_MODEL)):
+        image_route = parser is images
+        parser.add_argument("-m", "--model", choices=choices, default=default)
+        parser.add_argument("--prompt", required=not image_route, default="",
+                            help="Motion prompt for models that accept text.")
+        parser.add_argument("--image", type=Path, required=image_route, help="Image to animate.")
+        _add_video_settings(parser)
+
+
+def _add_video_settings(p):
     p.add_argument("--negative-prompt", default="")
-    p.add_argument("--image", type=Path, help="First-frame conditioning with LTX only.")
     p.add_argument("-o", "--output", required=True, type=Path)
     for name, default in (("width", 512), ("height", 288), ("frames", None), ("steps", None), ("fps", None), ("seed", 0)):
         p.add_argument("--" + name, type=int, default=default)
@@ -486,8 +575,11 @@ def add_arguments(commands):
 
 
 def run_command(args: argparse.Namespace):
-    if args.command == "video-models":
-        print(json.dumps([{"id": name, **asdict(spec)} for name, spec in VIDEO_MODELS.items()], indent=2))
+    if args.command in {"video-models", "image-to-video-models"}:
+        names = IMAGE_VIDEO_MODELS if args.command == "image-to-video-models" else TEXT_VIDEO_MODELS
+        print(json.dumps([{"id": name, **asdict(VIDEO_MODELS[name]),
+                           "accepts_prompt": VIDEO_MODELS[name].accepts_prompt,
+                           "requires_image": VIDEO_MODELS[name].image_only} for name in names], indent=2))
         return 0
     from dataclasses import replace
     explicit = ()
@@ -504,7 +596,7 @@ def run_command(args: argparse.Namespace):
     # Guard output before an explicitly authorized but expensive train-if-missing.
     if not args.overwrite and (args.output.exists() or args.output.with_suffix(args.output.suffix + ".json").exists()):
         raise UpscaleError(f"Output or its report already exists: {args.output}")
-    if args.dataset and args.image is not None and not args.image.is_file():
+    if (args.command == "image-to-video" or args.dataset) and args.image is not None and not args.image.is_file():
         raise UpscaleError("Choose an existing first image.")
     if explicit:
         from .training import resolve_trained_adapter

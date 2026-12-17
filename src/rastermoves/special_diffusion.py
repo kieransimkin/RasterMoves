@@ -101,6 +101,9 @@ def _allowed(name):
 
 
 def _recipe_allowed(spec, filename):
+    exact_files = getattr(spec, "snapshot_files", ())
+    if exact_files:
+        return filename in exact_files
     if spec.repo == sd35.REPO:
         return filename in sd35.FILES
     return _allowed(filename) and not (getattr(spec, "default_weights_only", False)
@@ -117,7 +120,9 @@ def _manifest(spec, cache, offline):
             raise UpscaleError("Offline: no pinned snapshot manifest. Download this model once online.")
         else:
             from huggingface_hub import HfApi
-            info = HfApi().model_info(spec.repo, files_metadata=True)
+            revision = getattr(spec, "snapshot_revision", None)
+            options = {"revision": revision} if revision else {}
+            info = HfApi().model_info(spec.repo, files_metadata=True, **options)
             files = []
             for f in info.siblings:
                 if _recipe_allowed(spec, f.rfilename):
@@ -142,6 +147,11 @@ def _validate_manifest(spec, record):
                 or (not name.endswith(".safetensors") and re.fullmatch(r"[0-9a-f]{40}", f.get("blob_id") or "")))):
             raise UpscaleError(f"Unsafe or unverifiable image model file: {name}")
         names.add(name)
+    exact_files = getattr(spec, "snapshot_files", ())
+    if exact_files:
+        if names != set(exact_files) or record["revision"] != spec.snapshot_revision:
+            raise UpscaleError("Incomplete or unexpected pinned model snapshot.")
+        return
     if spec.repo == sd35.REPO and names != sd35.FILES:
         raise UpscaleError("Incomplete SD3.5 Medium three-encoder snapshot manifest.")
     if "model_index.json" not in names or any(not any(n.startswith(c + "/") for n in names)

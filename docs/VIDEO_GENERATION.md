@@ -2,7 +2,7 @@
 
 RasterMoves has two separate video workflows: `video` upscales existing footage;
 `generate-video` generates new silent H.264 MP4 clips. The desktop chooser also
-has **Generate video**. The video generator is an optional Diffusers workflow,
+has **Generate video** and **Animate an image**. The video generator is an optional Diffusers workflow,
 not a change to the existing image generation, training or upscaler paths.
 
 ## Model selection for 8 GB NVIDIA CUDA GPUs
@@ -73,6 +73,40 @@ safe boundaries. Decoded bitmap frames are published to the `moves` IPC group
 as they are passed to the MP4 encoder. Diffusers decodes the clip as a batch;
 this does not expose intermediate latents as bitmap previews. Use the existing
 `rastermoves video` command to upscale a generated clip if needed.
+
+## Animate a still image
+
+The **Animate an image** wizard and `image-to-video` command require a source
+image. Both use the same prepared centre crop, CUDA options, MP4 writer and
+provenance sidecar as `generate-video`. The output is generated from the image
+conditioning. A model can redraw the first frame.
+
+| ID | Conditioning | Defaults at 512×288 |
+|---|---|---|
+| `svd` (default) | Image only | 14 frames, 7 fps, 25 steps |
+| `svd-xt` | Image only | 25 frames, 7 fps, 25 steps |
+| `i2vgen-xl` | Image and motion prompt | 16 frames, 16 fps, 30 steps |
+| `ltx-2b-095` | Image and motion prompt | 25 frames, 24 fps, 30 steps |
+
+The SVD recipes use the supplied FPS as conditioning and cap the preview at
+their reference frame counts. I2VGen-XL uses FPS as a motion condition and
+offers cancellation before and after its inference call. Diffusers 0.38.0
+does not expose a per-step callback for that pipeline. LTX retains the
+dataset adapter workflow. The three new recipes use pinned FP16 safetensors
+and model offload. Use sequential offload for a smaller GPU footprint.
+
+```sh
+rastermoves image-to-video-models
+rastermoves image-to-video --image cover.png -o motion.mp4
+rastermoves image-to-video -m svd-xt --image cover.png -o motion-xt.mp4
+rastermoves image-to-video -m i2vgen-xl --image cover.png --prompt "Slow camera push toward the rocket" -o guided.mp4
+```
+
+First-run downloads are about 4.5 GB for either SVD checkpoint and 5.0 GB
+for I2VGen-XL. Review the publisher terms for [SVD](https://huggingface.co/stabilityai/stable-video-diffusion-img2vid),
+[SVD-XT](https://huggingface.co/stabilityai/stable-video-diffusion-img2vid-xt)
+and [I2VGen-XL](https://huggingface.co/ali-vilab/i2vgen-xl). LTX
+`generate-video --image` remains supported.
 
 ## Further models and qualification
 
