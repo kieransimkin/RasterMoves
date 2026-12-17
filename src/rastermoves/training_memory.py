@@ -160,11 +160,11 @@ def install(root, names, wrappers, torch):
             # weights remain CPU and retain their explicitly prepared dtype.
             return self
 
-        def forward(self, inputs):
+        def forward(self, input):
             if self.weight.device.type != "cpu" or self.weight.requires_grad or (
                     self.bias is not None and self.bias.requires_grad):
                 raise UpscaleError("Frozen host projection has invalid placement or trainability.")
-            return HostLinearFunction.apply(inputs, self.weight, self.bias)
+            return HostLinearFunction.apply(input, self.weight, self.bias)
 
     # Validate everything before changing any layer. Adapter wrappers hold the
     # original projection under .base; their A/B leaves must not be streamed.

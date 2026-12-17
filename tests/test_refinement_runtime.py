@@ -72,3 +72,52 @@ def test_tiny_real_diffusers(tmp_path, family, mix, weight):
         assert stats['refine_denoising_seconds']>=0
     finally:
         backend.close()
+
+
+def test_tiny_cogvideox_encodes_playable_video(tmp_path):
+    try:
+        import av
+        import torch
+        from diffusers import (
+            AutoencoderKLCogVideoX, CogVideoXDDIMScheduler, CogVideoXPipeline,
+            CogVideoXTransformer3DModel,
+        )
+    except ImportError:
+        if os.environ.get("RASTERMOVES_REQUIRE_DIFFUSERS") == "1":
+            raise
+        pytest.skip("Optional Diffusers or video runtime not installed")
+
+    from rastermoves.video_generation import VideoGenerationOptions, _encode_frames, _inference_kwargs
+
+    torch.set_num_threads(2)
+    torch.manual_seed(17)
+    transformer = CogVideoXTransformer3DModel(
+        num_attention_heads=2, attention_head_dim=16, in_channels=4, out_channels=4,
+        time_embed_dim=32, text_embed_dim=32, num_layers=1, sample_width=20,
+        sample_height=16, sample_frames=13, max_text_seq_length=8,
+    )
+    vae = AutoencoderKLCogVideoX(block_out_channels=(8, 8, 8, 8), layers_per_block=1,
+                                norm_num_groups=4, latent_channels=4, sample_height=128, sample_width=128)
+    pipe = CogVideoXPipeline(tokenizer=None, text_encoder=None, vae=vae, transformer=transformer,
+                             scheduler=CogVideoXDDIMScheduler())
+    pipe.set_progress_bar_config(disable=True)
+    options = VideoGenerationOptions(model="cogvideox-2b", prompt="Synthetic", width=128, height=128,
+                                     frames=9, steps=2, guidance=1).validate()
+    steps_seen = []
+
+    def callback(_pipe, step, _timestep, fields):
+        steps_seen.append(step)
+        return fields
+
+    kwargs = _inference_kwargs(options, None, torch.Generator().manual_seed(options.seed), callback)
+    # Frozen prompt embeddings let the real video stack run without T5-XXL weights.
+    kwargs.update(prompt=None, prompt_embeds=torch.randn(1, 8, 32))
+    with torch.inference_mode():
+        frames = pipe(**kwargs).frames[0]
+    assert steps_seen == [0, 1]
+    output = tmp_path / "synthetic.mp4"
+    _encode_frames(frames, output, options, None, lambda: None)
+    with av.open(str(output)) as reader:
+        stream = reader.streams.video[0]
+        assert (stream.width, stream.height, stream.average_rate) == (128, 128, 8)
+        assert len(list(reader.decode(stream))) == 9
