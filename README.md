@@ -219,6 +219,8 @@ Stable Video Diffusion and SVD-XT for image-only motion, plus I2VGen-XL and LTX
 for a motion prompt. Use `rastermoves image-to-video-models` for supported IDs
 and defaults. The existing `generate-video --image` LTX command still works.
 The image-to-video recipes use local CUDA and reuse the project model cache.
+For native installations, use the Windows console launcher or pass `--cli`
+on Linux and macOS. See [commands from the installer](docs/NATIVE-DESKTOP.md#run-commands-from-the-installer).
 Train Wan/LTX video LoRAs or AnimateDiff-Lightning appearance LoRAs from the same
 captioned datasets in **Training**, including optional captioned video clips.
 Use `rastermoves generate-video --dataset NAME WEIGHT` to reuse matching weights on Wan, LTX or the 4-step AnimateDiff preset.

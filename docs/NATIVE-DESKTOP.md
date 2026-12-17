@@ -55,6 +55,28 @@ later launches. Weights, provider caches and partial downloads are stored under 
 project's `models/`; they are not written into Program Files, Applications or the
 read-only AppImage. An explicit `--project-dir` remains available for controlled use.
 
+## Run commands from the installer
+
+On Windows, run `RasterMovesCLI.exe` from the installation directory. The CUDA
+edition normally installs to the path shown below. Keep the project cache
+outside the application directory.
+
+~~~powershell
+& "$env:LOCALAPPDATA\Programs\RasterMoves\CUDA\RasterMovesCLI.exe" image-to-video-models
+& "$env:LOCALAPPDATA\Programs\RasterMoves\CUDA\RasterMovesCLI.exe" --cache-dir "./models" image-to-video --image still.png -o clip.mp4
+~~~
+
+On Linux, pass `--cli` to the AppImage. On macOS, pass it to the executable inside
+the application bundle.
+
+~~~sh
+./RasterMoves-0.8.0-Linux-x86_64-CUDA.AppImage --cli image-to-video-models
+/Applications/RasterMoves.app/Contents/MacOS/RasterMoves --cli image-to-video-models
+~~~
+
+The wizard and CLI catalogue are available in all editions. Running the current
+image-to-video models requires a compatible NVIDIA GPU and the CUDA edition.
+
 ## Signing and published state
 
 Every native `.build.json` records the exact source, format, runtime edition,
