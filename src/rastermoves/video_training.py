@@ -16,7 +16,7 @@ from PIL import Image, ImageOps
 from .errors import UpscaleError
 from . import training_checkpoint, training_cache
 from . import linear_lora, training_memory
-from .video_generation import VIDEO_MODELS, LIGHTNING
+from .video_generation import VIDEO_MODELS, LIGHTNING, TRAINABLE_VIDEO_MODELS
 
 FORMAT = "rastermoves-video-lora-v1"
 WAN = "wan21-1.3b"
@@ -64,7 +64,7 @@ def is_target(model, name):
 
 def inspect_video_header(reader, metadata):
     model = metadata.get("rastermoves.video_model")
-    if metadata.get("rastermoves.format") != FORMAT or model not in VIDEO_MODELS:
+    if metadata.get("rastermoves.format") != FORMAT or model not in TRAINABLE_VIDEO_MODELS:
         raise UpscaleError("Unknown RasterMoves video adapter format or model.")
     try:
         identity = json.loads(metadata["rastermoves.video_identity"])
@@ -434,6 +434,8 @@ def select_video_datasets(requests, model, cache_dir=None, *, train_missing=Fals
     """Resolve independent dataset weights; never train without permission."""
     if not requests:
         return ()
+    if model not in TRAINABLE_VIDEO_MODELS:
+        raise UpscaleError(f"{model} does not support dataset adapters.")
     from .training import TrainingOptions, dataset_dir, ready_adapter, require_captioned, train_dataset
     from .lora import LoraSelection
     names = [name for name, _ in requests]

@@ -152,6 +152,8 @@ class VideoGenerationDialog:
             offline = self.offline.get()
             requests, train_missing = (), False
             if self.dataset.get():
+                if not options.spec.trainable:
+                    raise UpscaleError(f"{options.spec.label} does not support dataset adapters. Clear the dataset selection.")
                 from .training import ready_adapter, dataset_dir, require_captioned, TrainingOptions
                 from .lora import LoraSelection
                 selection = LoraSelection(self.dataset.get(), float(self.dataset_weight.get())).validate()

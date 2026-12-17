@@ -158,6 +158,7 @@ def test_workflow_classes_and_sd_base_reuse():
         "PixArtSigmaPipeline",
         "SanaPipeline",
         "SanaSprintPipeline",
+        "StableDiffusion3Pipeline",
         "StableDiffusionImg2ImgPipeline",
         "StableDiffusionInpaintPipeline",
         "StableDiffusionPipeline",

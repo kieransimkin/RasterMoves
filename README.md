@@ -205,14 +205,15 @@ PixArt and Iris image models, license notes and test limitations.
 
 **Short video generation:** the desktop **Generate video** chooser and
 `rastermoves generate-video` support Wan 2.1 T2V 1.3B, LTX-Video 2B v0.9.5
-(text or first-image conditioning), and AnimateDiff-Lightning (four-step SD1.5
-preview). The default presets target short clips on 8 GB CUDA GPUs using CPU
+(text or first-image conditioning), CogVideoX-2B (text-to-video), and SD1.5
+AnimateDiff-Lightning with 2-step, 4-step and 8-step motion checkpoints. The
+4-step preset remains the default. The default presets target short clips on 8 GB CUDA GPUs using CPU
 offload, but actual VRAM and speed require qualification. Run
 `rastermoves video-models` for defaults and see [video generation](docs/VIDEO_GENERATION.md)
 for setup and CLI examples. Existing `rastermoves video` still upscales footage.
 Train Wan/LTX video LoRAs or AnimateDiff-Lightning appearance LoRAs from the same
 captioned datasets in **Training**, including optional captioned video clips.
-Use `rastermoves generate-video --dataset NAME WEIGHT` to reuse matching weights.
+Use `rastermoves generate-video --dataset NAME WEIGHT` to reuse matching weights on Wan, LTX or the 4-step AnimateDiff preset.
 Video training starts at 256px / 9 clip frames / rank 8 on BF16-capable CUDA;
 8 GB training is a target, not a guaranteed memory bound.
 

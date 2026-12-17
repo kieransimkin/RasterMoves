@@ -37,6 +37,8 @@ class VideoModel:
     offload: str
     license: str
     note: str
+    motion_adapter: str | None = None
+    trainable: bool = True
 
 
 VIDEO_MODELS = {
@@ -51,11 +53,26 @@ VIDEO_MODELS = {
     "animatediff-lightning-4step": VideoModel(
         "ByteDance/AnimateDiff-Lightning", "AnimateDiff-Lightning 4-step (SD1.5)", "AnimateDiffPipeline", None,
         8, 1, 16, 4, 8, 1.0, "model", "Motion adapter and SD1.5 base licenses apply",
-        "Fast storyboard/animation previews; lower motion fidelity, fixed four-step CFG-free recipe."),
+        "Fast storyboard/animation previews; lower motion fidelity, fixed four-step CFG-free recipe.",
+        motion_adapter="animatediff_lightning_4step_diffusers.safetensors"),
+    "animatediff-lightning-2step": VideoModel(
+        "ByteDance/AnimateDiff-Lightning", "AnimateDiff-Lightning 2-step (SD1.5)", "AnimateDiffPipeline", None,
+        8, 1, 16, 2, 8, 1.0, "model", "Motion adapter and SD1.5 base licenses apply",
+        "Two-step storyboard previews with the matching distilled motion checkpoint.",
+        motion_adapter="animatediff_lightning_2step_diffusers.safetensors", trainable=False),
+    "animatediff-lightning-8step": VideoModel(
+        "ByteDance/AnimateDiff-Lightning", "AnimateDiff-Lightning 8-step (SD1.5)", "AnimateDiffPipeline", None,
+        8, 1, 16, 8, 8, 1.0, "model", "Motion adapter and SD1.5 base licenses apply",
+        "Eight-step preview recipe with the matching distilled motion checkpoint.",
+        motion_adapter="animatediff_lightning_8step_diffusers.safetensors", trainable=False),
+    "cogvideox-2b": VideoModel(
+        "zai-org/CogVideoX-2b", "CogVideoX-2B", "CogVideoXPipeline", None,
+        16, 4, 25, 50, 8, 6.0, "group", "Apache-2.0",
+        "Text-to-video with a 2B denoiser and a separate T5-XXL encoder.", trainable=False),
 }
 DEFAULT_VIDEO_MODEL = "animatediff-lightning-4step"
 LIGHTNING = DEFAULT_VIDEO_MODEL
-MOTION_FILE = "animatediff_lightning_4step_diffusers.safetensors"
+TRAINABLE_VIDEO_MODELS = tuple(name for name, spec in VIDEO_MODELS.items() if spec.trainable)
 
 
 @dataclass(frozen=True)
@@ -95,6 +112,8 @@ class VideoGenerationOptions:
     def validate(self, source=None):
         spec = self.spec
         if self.loras:
+            if not spec.trainable:
+                raise UpscaleError(f"{spec.label} does not support dataset adapters.")
             from .lora import validate_selections
             from .training import TRAINING_PREFIX
             validate_selections(self.loras)
@@ -111,7 +130,7 @@ class VideoGenerationOptions:
             raise UpscaleError(f"Use dimensions divisible by {spec.multiple}, 128–1280 per axis, at most 832×480 pixels total.")
         if type(self.frames) is not int or not 9 <= self.frames <= 81 or (self.frames - 1) % spec.frame_stride:
             raise UpscaleError(f"Use 9–81 frames of the form 1 + n×{spec.frame_stride} (e.g. {spec.frames}).")
-        if self.model == LIGHTNING and not 9 <= self.frames <= 16:
+        if spec.motion_adapter and not 9 <= self.frames <= 16:
             raise UpscaleError("AnimateDiff-Lightning preview clips are limited to 16 frames.")
         if type(self.steps) is not int or not 1 <= self.steps <= 100:
             raise UpscaleError("Use 1–100 inference steps.")
@@ -121,27 +140,33 @@ class VideoGenerationOptions:
             raise UpscaleError("Guidance must be between 1 and 20.")
         if self.negative_prompt.strip() and self.guidance <= 1:
             raise UpscaleError("Negative prompting requires guidance greater than 1.")
-        if self.model == LIGHTNING and (self.steps != 4 or self.guidance != 1):
-            raise UpscaleError("This Lightning motion adapter requires four steps and guidance 1.")
+        if spec.motion_adapter and (self.steps != spec.steps or self.guidance != 1):
+            raise UpscaleError(f"This Lightning motion adapter requires {spec.steps} steps and guidance 1.")
         if type(self.seed) is not int or not 0 <= self.seed < 2**63:
             raise UpscaleError("Seed must be an integer in 0..2^63-1.")
         if not isinstance(self.device, str) or not re.fullmatch(r"cuda(?::[0-9]+)?", self.device):
             raise UpscaleError("Video generation currently requires NVIDIA CUDA (cuda or cuda:N).")
         if self.offload not in {"auto", "group", "model", "sequential", "none"}:
             raise UpscaleError("Choose auto, group, model, sequential or none offload.")
-        if self.model == LIGHTNING and self.effective_offload == "group":
+        if spec.motion_adapter and self.effective_offload == "group":
             raise UpscaleError("Use model or sequential offload for AnimateDiff-Lightning.")
         return self
 
 
 def _expected_index(model):
-    wan = model == "wan21-1.3b"
+    pipeline = VIDEO_MODELS[model].pipeline
+    scheduler, transformer, vae = {
+        "WanPipeline": ("UniPCMultistepScheduler", "WanTransformer3DModel", "AutoencoderKLWan"),
+        "LTXPipeline": ("FlowMatchEulerDiscreteScheduler", "LTXVideoTransformer3DModel", "AutoencoderKLLTXVideo"),
+        "CogVideoXPipeline": ("CogVideoXDDIMScheduler", "CogVideoXTransformer3DModel", "AutoencoderKLCogVideoX"),
+    }[pipeline]
+    wan = pipeline == "WanPipeline"
     return {
-        "scheduler": ["diffusers", "UniPCMultistepScheduler" if wan else "FlowMatchEulerDiscreteScheduler"],
+        "scheduler": ["diffusers", scheduler],
         "text_encoder": ["transformers", "UMT5EncoderModel" if wan else "T5EncoderModel"],
         "tokenizer": ["transformers", "T5TokenizerFast" if wan else "T5Tokenizer"],
-        "transformer": ["diffusers", "WanTransformer3DModel" if wan else "LTXVideoTransformer3DModel"],
-        "vae": ["diffusers", "AutoencoderKLWan" if wan else "AutoencoderKLLTXVideo"],
+        "transformer": ["diffusers", transformer],
+        "vae": ["diffusers", vae],
     }
 
 
@@ -154,12 +179,13 @@ def _validate_index(model, root):
         raise UpscaleError("Unexpected video model pipeline or component configuration.")
 
 
-def _motion_manifest(cache, offline, cancel):
+def _motion_manifest(cache, offline, cancel, model=LIGHTNING):
     from filelock import FileLock
     from .network import atomic_json
 
-    repo = VIDEO_MODELS[LIGHTNING].repo
-    pin = cache / "native-manifests" / "animatediff-lightning-4step.json"
+    spec = VIDEO_MODELS[model]
+    repo, filename = spec.repo, spec.motion_adapter
+    pin = cache / "native-manifests" / f"{model}.json"
     pin.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(pin) + ".lock", timeout=60):
         cancel()
@@ -170,12 +196,12 @@ def _motion_manifest(cache, offline, cancel):
         else:
             from huggingface_hub import HfApi
             info = HfApi().model_info(repo, files_metadata=True)
-            file = next((s for s in info.siblings if s.rfilename == MOTION_FILE), None)
+            file = next((s for s in info.siblings if s.rfilename == filename), None)
             if file is None or file.lfs is None:
                 raise UpscaleError("Publisher did not provide a verifiable motion adapter.")
-            record = {"repo": repo, "revision": info.sha, "filename": MOTION_FILE,
+            record = {"repo": repo, "revision": info.sha, "filename": filename,
                       "sha256": file.lfs.sha256, "size": file.size}
-        if (record.get("repo") != repo or record.get("filename") != MOTION_FILE
+        if (record.get("repo") != repo or record.get("filename") != filename
                 or not re.fullmatch(r"[0-9a-f]{40}", record.get("revision") or "")
                 or not re.fullmatch(r"[0-9a-f]{64}", record.get("sha256") or "")
                 or type(record.get("size")) is not int or record["size"] <= 0):
@@ -185,19 +211,19 @@ def _motion_manifest(cache, offline, cancel):
     return record
 
 
-def _motion_adapter(cache, offline, progress, cancel, dtype, diffusers):
+def _motion_adapter(model, cache, offline, progress, cancel, dtype, diffusers):
     from huggingface_hub import hf_hub_download
     from safetensors.torch import load_file
     from .downloads import sha256_file
     from .diffusion import _byte_progress, _hub_progress_class
-    record = _motion_manifest(cache, offline, cancel)
+    record = _motion_manifest(cache, offline, cancel, model)
     repo = record["repo"]
     if progress:
         progress(None, "Checking/downloading AnimateDiff-Lightning motion adapter")
     kwargs = dict(revision=record["revision"], cache_dir=str(cache / "diffusion-hub"), local_files_only=offline)
     if not offline and "tqdm_class" in inspect.signature(hf_hub_download).parameters:
         kwargs["tqdm_class"] = _hub_progress_class(_byte_progress(progress, "Motion adapter", rate=True))
-    path = Path(hf_hub_download(repo, MOTION_FILE, **kwargs))
+    path = Path(hf_hub_download(repo, record["filename"], **kwargs))
     cancel()
     report = _byte_progress(progress, "Verifying motion adapter")
     if path.stat().st_size != record["size"] or sha256_file(path, progress=lambda a, b: (cancel(), report(a, b))) != record["sha256"]:
@@ -224,18 +250,20 @@ def _load_pipeline(options, source, cache, offline, progress, cancelled, torch, 
     device, _ = select_device(torch, options.device, "fp32")
     if not device.startswith("cuda:"):
         raise UpscaleError("CUDA is required for the current video recipes.")
+    spec = options.spec
+    fp16 = not training and (spec.motion_adapter or spec.pipeline == "CogVideoXPipeline")
     with torch.cuda.device(device):
-        if (training or options.model != LIGHTNING) and not torch.cuda.is_bf16_supported():
+        if not fp16 and not torch.cuda.is_bf16_supported():
             raise UpscaleError("Video training, Wan and LTX require BF16-capable CUDA.")
-    dtype = torch.float16 if options.model == LIGHTNING and not training else torch.bfloat16
+    dtype = torch.float16 if fp16 else torch.bfloat16
     kwargs = dict(torch_dtype=dtype, local_files_only=True, use_safetensors=True, low_cpu_mem_usage=True)
     try:
         cls = getattr(diffusers, options.spec.image_pipeline if source is not None else options.spec.pipeline)
-        if options.model == LIGHTNING:
+        if options.spec.motion_adapter:
             root, base = download_pipeline(DiffusionOptions(model="sd15", mode="generate"),
                                            cache_dir=cache, offline=offline, strict_checksums=True,
                                            progress=progress, cancelled=cancelled)
-            adapter, motion = _motion_adapter(cache, offline, progress, cancel, dtype, diffusers)
+            adapter, motion = _motion_adapter(options.model, cache, offline, progress, cancel, dtype, diffusers)
             status("Loading SD1.5 with the verified Lightning motion adapter")
             pipe = cls.from_pretrained(str(root), motion_adapter=adapter, **kwargs)
             pipe.scheduler = diffusers.EulerDiscreteScheduler.from_config(
@@ -248,7 +276,7 @@ def _load_pipeline(options, source, cache, offline, progress, cancelled, torch, 
                 tqdm_class=_hub_progress_class, cancel=cancel)
             cancel()
             status(f"Loading {options.spec.label} in host memory")
-            if options.model == "wan21-1.3b":
+            if spec.pipeline == "WanPipeline":
                 vae = diffusers.AutoencoderKLWan.from_pretrained(str(root / "vae"), torch_dtype=torch.float32,
                                                                  local_files_only=True, use_safetensors=True)
                 kwargs["vae"] = vae
@@ -311,9 +339,9 @@ def _inference_kwargs(options, image, generator, callback):
                   callback_on_step_end_tensor_inputs=[])
     if options.negative_prompt.strip():
         result["negative_prompt"] = options.negative_prompt
-    if options.model == "ltx-2b-095":
+    if options.spec.pipeline == "LTXPipeline":
         result.update(frame_rate=options.fps, decode_timestep=0.05, decode_noise_scale=0.025)
-    elif options.model == LIGHTNING:
+    elif options.spec.motion_adapter:
         result["decode_chunk_size"] = 2
     if image is not None:
         result["image"] = image

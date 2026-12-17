@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.0
+
+- Add local CogVideoX-2B text-to-video and 2-step and 8-step AnimateDiff-Lightning checkpoints to the CLI and desktop. Keep the 4-step preset and its adapter cache as the default.
+- Add SD3.5 Medium Diffusers generation and dataset LoRA training from the post-0.6.0 development branch.
+
 ## 0.6.0
 
 - Update LoRA trigger metadata without PyTorch or tensor conversion; validate the SUPIR source pin consistently for LF and CRLF checkouts. Compare path and handle file identities separately on Windows.

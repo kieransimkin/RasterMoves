@@ -27,11 +27,11 @@ from .network import atomic_json
 from .paths import cache_dir as resolve_cache
 
 from .flux import FLUX_MODELS, KONTEXT_MODEL, flux_spec, resolve_flux_component
-from .video_generation import VIDEO_MODELS, LIGHTNING
+from .video_generation import VIDEO_MODELS, LIGHTNING, TRAINABLE_VIDEO_MODELS
 from .special_training import SPECIAL_TRAINABLE, supports_training as special_supports_training
 from .lightning import LIGHTNING_MODELS
 
-TRAINABLE = ("sd15", "sdxl", *FLUX_MODELS, *VIDEO_MODELS, *SPECIAL_TRAINABLE, *LIGHTNING_MODELS)
+TRAINABLE = ("sd15", "sdxl", *FLUX_MODELS, *TRAINABLE_VIDEO_MODELS, *SPECIAL_TRAINABLE, *LIGHTNING_MODELS)
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 VIDEO_SUFFIXES = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
 TRAINING_PREFIX = "training:"
