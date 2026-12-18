@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rastermoves"
-version = "0.8.1"
+version = "0.8.2"
 description = "Local image upscaling with PyTorch/ONNX model plugins and optional refinement. https://kieransimkin.co.uk/"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -32,7 +32,7 @@ dev = ["safetensors>=0.4.5", "av>=16,<17", "psutil>=5.9.8,<8", "pytest>=8", "bui
 
 [project.urls]
 "DanceFlow ecosystem" = "https://kieransimkin.co.uk/danceflow/"
-Homepage = "https://kieransimkin.co.uk/"
+Homepage = "https://kieransimkin.co.uk/danceflow/rastermoves/"
 Repository = "https://github.com/kieransimkin/RasterMoves"
 Issues = "https://github.com/kieransimkin/RasterMoves/issues"
 Changelog = "https://github.com/kieransimkin/RasterMoves/blob/main/CHANGELOG.md"

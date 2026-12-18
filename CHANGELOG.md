@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.2 - 2026-12-18
+
+- Link the package homepage to the dedicated project guide.
+
 ## 0.8.1
 
 - Pass a fractional seed to a diffusion refiner to generate an intermediate noise pattern. Integer seeds keep their original tile streams. [Watch the noise change](docs/noise-path.mp4).
