@@ -14,6 +14,14 @@ from .specs import BUILTINS, get_spec
 OPTION_FIELDS = ("strength", "steps", "guidance", "control_scale", "prompt_mix", "prompt_strength", "prompt_to_strength", "tile", "overlap", "blend", "mask_feather")
 
 
+def parse_seed(text: str) -> int | float:
+    """Keep the full 63-bit range when a CLI seed is an integer."""
+    try:
+        return int(text)
+    except ValueError:
+        return float(text)
+
+
 def add_arguments(commands, upscale):
     refiners = commands.add_parser("refiners", help="List pinned same-size refinement workflows (no downloads).")
     refiners.add_argument("--json", action="store_true")
@@ -52,7 +60,7 @@ def add_arguments(commands, upscale):
         command.add_argument("--refine-color-match", action="store_true", help="Match global RGB means before compositing.")
         command.add_argument("--refine-mask-feather", type=float, help="Outward protection-mask feather radius in pixels; default 0.")
         command.add_argument("--protect-mask", type=Path, help="Working-size opaque mask: white protects, black permits changes.")
-        command.add_argument("--seed", type=int, help="Reproducible root seed; default 0 (tile seeds are coordinate-derived).")
+        command.add_argument("--seed", type=parse_seed, help="Refinement seed. A fraction blends noise toward the next seed.")
         command.add_argument("--refine-prompt", "--prompt", dest="refine_prompt", help="Optional content description; default empty.")
         command.add_argument("--refine-negative-prompt", "--negative-prompt", dest="refine_negative_prompt")
         command.add_argument("--refine-prompt-to", "--prompt-to", dest="refine_prompt_to")

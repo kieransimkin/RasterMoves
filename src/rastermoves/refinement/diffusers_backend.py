@@ -17,6 +17,7 @@ from ..downloads import Downloader, sha256_file
 from ..errors import UpscaleError
 from ..tracing import event, span
 from .specs import Component, RefineOptions, RefinerSpec
+from .noise import mix_noise
 
 log = logging.getLogger(__name__)
 BIN_SHA256 = "eb05b4c3665bd76dad70a90652014a9b3aab391abd8a5bb484e860330f9492fb"
@@ -366,7 +367,7 @@ class DiffusersTileBackend:
             if original is not None:
                 model.forward = original
 
-    def predict(self, image, *, options: RefineOptions, seed: int):
+    def predict(self, image, *, options: RefineOptions, seed: int, next_seed: int | None = None):
         pipe, torch = self.pipe, self.torch
         self._sync()
         cuda = self.device.startswith("cuda")
@@ -391,12 +392,18 @@ class DiffusersTileBackend:
                                                      before=finish_denoising))
                 stack.enter_context(torch.inference_mode())
                 conditioning = prompt_conditioning(pipe, self.spec.family, options, self._prompt_cache)
+                generator = torch.Generator(device="cpu").manual_seed(seed)
+                noise = None
+                if next_seed is not None:
+                    noise = stack.enter_context(mix_noise(torch, generator, next_seed, options.seed % 1))
                 result = pipe(**conditioning,
                               image=image, control_image=image, width=image.width, height=image.height,
                               strength=options.strength, num_inference_steps=options.steps,
                               guidance_scale=options.guidance, controlnet_conditioning_scale=options.control_scale,
-                              generator=torch.Generator(device="cpu").manual_seed(seed),
+                              generator=generator,
                               callback_on_step_end=callback, output_type="pil")
+                if noise is not None:
+                    timings["blended_noise_draws"] = noise.draws
             self._sync()
         except Exception as e:
             if isinstance(e, torch.OutOfMemoryError) or "out of memory" in str(e).lower():

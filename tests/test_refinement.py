@@ -58,7 +58,7 @@ def source(tmp_path):
 @pytest.mark.parametrize("field,value", [
     ("strength", -0.1), ("strength", 1.1), ("strength", float("nan")), ("blend", 2),
     ("steps", 0), ("steps", 1001), ("steps", True), ("steps", 2.3), ("seed", -1),
-    ("seed", 2**63), ("seed", 1.2), ("seed", True), ("tile", 60), ("tile", 257),
+    ("seed", 2**63), ("seed", float("nan")), ("seed", float("inf")), ("seed", True), ("tile", 60), ("tile", 257),
     ("overlap", -1), ("overlap", 512), ("guidance", float("inf")), ("guidance", -1),
     ("control_scale", -1), ("mask_feather", -1), ("max_output_mp", 0), ("prompt", 3),
 ])

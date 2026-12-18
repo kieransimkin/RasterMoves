@@ -209,6 +209,28 @@ def test_adapter_conditioning_seed_and_actual_steps(adapter_env):
     assert backend.pipe is None
 
 
+def test_fractional_seed_reaches_the_pipeline_and_metrics(adapter_env, monkeypatch):
+    torch = pytest.importorskip('torch')
+    spec, state = adapter_env
+    backend = db.DiffusersTileBackend(spec, device='cpu')
+    original = type(backend.pipe).__call__
+    draws = []
+
+    def sample(pipe, **kwargs):
+        draws.append(torch.randn((2, 8), generator=kwargs['generator']))
+        return original(pipe, **kwargs)
+
+    monkeypatch.setattr(type(backend.pipe), '__call__', sample)
+    try:
+        _, stats = backend.predict(Image.new('RGB', (64, 64)), options=RefineOptions(seed=7.5), seed=123, next_seed=456)
+        first, second = [torch.randn((2, 8), generator=torch.Generator().manual_seed(seed)) for seed in (123, 456)]
+        assert len(state['calls']) == 1
+        assert stats['blended_noise_draws'] == 1
+        assert torch.allclose(draws[0], (first + second) / 2**.5, atol=1e-6)
+    finally:
+        backend.close()
+
+
 def test_adapter_safety_flags_not_saved(adapter_env):
     spec, state = adapter_env
     state['flagged'] = True

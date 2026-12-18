@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1
+
+- Pass a fractional seed to a diffusion refiner to generate an intermediate noise pattern. Integer seeds keep their original tile streams. [Watch the noise change](docs/noise-path.mp4).
+
 ## 0.8.0
 
 - Run RasterMoves CLI commands from native installers with RasterMovesCLI on Windows and the --cli switch on Linux and macOS.
