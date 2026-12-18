@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
+- Run RasterMoves CLI commands from native installers with RasterMovesCLI on Windows and the --cli switch on Linux and macOS.
 - Add a dedicated image-to-video wizard and CLI with Stable Video Diffusion, SVD-XT, I2VGen-XL and first-image LTX conditioning.
 
 ## 0.7.0

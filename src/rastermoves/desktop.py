@@ -74,6 +74,26 @@ def _audio_packets(path):
                 for packet in container.demux(audio=0) if packet.size]
 
 
+def _image_to_video_wizard_probe(root, project, source):
+    from tkinter import ttk
+
+    from .video_generation import IMAGE_VIDEO_MODELS
+    from .wizard import WorkflowWizard
+
+    wizard = WorkflowWizard(root, project_dir=project, input_path=source)
+    button = next(widget for widget in wizard.frame.winfo_children()
+                  if isinstance(widget, ttk.Button) and widget.cget("text") == "Animate an image")
+    button.invoke()
+    root.update()
+    dialog = root.grab_current()
+    assert dialog is not None and dialog.winfo_viewable()
+    assert dialog.title() == "RasterMoves · Animate an image"
+    form, = dialog.winfo_children()
+    picker, = (widget for widget in form.winfo_children() if isinstance(widget, ttk.Combobox))
+    assert tuple(picker.cget("values")) == IMAGE_VIDEO_MODELS and picker.get() == "svd"
+    return list(IMAGE_VIDEO_MODELS)
+
+
 def _video_probe(project, models, registry):
     from fractions import Fraction
     import av
@@ -291,6 +311,12 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
                 result["gui_video_processing"] = True
             app.close()
             result["gui"] = True
+            root = create_root()
+            try:
+                result["image_to_video_wizard"] = _image_to_video_wizard_probe(root, project, source)
+                assert not errors, "; ".join(errors)
+            finally:
+                root.destroy()
         result["status"] = "passed"
     except Exception as exc:
         import traceback

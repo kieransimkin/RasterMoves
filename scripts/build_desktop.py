@@ -256,6 +256,22 @@ def package():
                                                   "signing": signing}, indent=2), encoding="utf-8")
 
 
+def validate_native_cli(command, environment, version):
+    def output(*arguments):
+        return subprocess.check_output([str(part) for part in (*command, *arguments)], env=environment,
+                                       text=True, encoding="utf-8", timeout=120)
+
+    if output("--version").strip() != f"RasterMoves {version}":
+        raise RuntimeError("The installed CLI reported the wrong release version")
+    models = [model["id"] for model in json.loads(output("image-to-video-models"))]
+    if not {"svd", "svd-xt", "i2vgen-xl", "ltx-2b-095"}.issubset(models):
+        raise RuntimeError(f"The installed CLI is missing image-to-video models: {models}")
+    help_text = output("image-to-video", "--help")
+    if "image-to-video" not in help_text or "--image" not in help_text:
+        raise RuntimeError("The installed CLI is missing the image-to-video command")
+    return {"version": version, "image_to_video_models": models}
+
+
 def validate():
     data = json.loads((WORK / "package.json").read_text(encoding="utf-8"))
     info = data["identity"]
@@ -277,6 +293,7 @@ def validate():
         run([installer, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
              f"/DIR={destination}", f"/LOG={smoke / 'install.log'}"], timeout=1200)
         executable = destination / "RasterMoves.exe"
+        cli_command = [destination / "RasterMovesCLI.exe"]
         try:
             run([executable, *arguments], env=environment, timeout=600)
         except subprocess.CalledProcessError:
@@ -286,20 +303,25 @@ def validate():
     elif sys.platform == "darwin":
         installer = Path(data["files"][0])
         run(["sudo", "installer", "-pkg", installer, "-target", "/"], timeout=600)
-        run(["/Applications/RasterMoves.app/Contents/MacOS/RasterMoves", *arguments], env=environment, timeout=600)
+        executable = Path("/Applications/RasterMoves.app/Contents/MacOS/RasterMoves")
+        run([executable, *arguments], env=environment, timeout=600)
+        cli_command = [executable, "--cli"]
     else:
         image = Path(data["files"][0])
         environment["APPIMAGE_EXTRACT_AND_RUN"] = "1"
         run(["xvfb-run", "-a", image, *arguments], env=environment, timeout=600)
+        cli_command = [image, "--cli"]
     result = json.loads(report.read_text(encoding="utf-8"))
-    if result.get("status") != "passed" or not result.get("frozen") or not result.get("gui_processing"):
+    if (result.get("status") != "passed" or not result.get("frozen")
+            or not result.get("gui_processing") or not result.get("image_to_video_wizard")):
         raise RuntimeError(json.dumps(result, indent=2))
+    result["cli"] = validate_native_cli(cli_command, environment, info["version"])
     if sys.platform == "win32":
         run([smoke / "installer-test/unins000.exe", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], timeout=180)
         if not (project / "models/weights").is_dir():
             raise RuntimeError("Uninstall removed the user's project models")
         result["uninstall_preserves_project"] = True
-        report.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    report.write_text(json.dumps(result, indent=2), encoding="utf-8")
     files = []
     for name in data["files"]:
         files += split_asset(Path(name), repository="kieransimkin/RasterMoves", tag="v" + info["version"])

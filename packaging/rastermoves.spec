@@ -98,7 +98,12 @@ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="RasterMoves", debug=F
           icon=str(icon) if sys.platform in {"darwin", "win32"} else None,
           codesign_identity=os.environ.get("MACOS_APPLICATION_IDENTITY") or None,
           entitlements_file=str(root / "packaging/macos.entitlements.plist") if sys.platform == "darwin" else None)
-coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="RasterMoves")
+executables = [exe]
+if sys.platform == "win32":
+    cli = EXE(pyz, a.scripts, [], exclude_binaries=True, name="RasterMovesCLI",
+              debug=False, strip=False, upx=False, console=True, icon=str(icon))
+    executables.append(cli)
+coll = COLLECT(*executables, a.binaries, a.datas, strip=False, upx=False, name="RasterMoves")
 if sys.platform == "darwin":
     app = BUNDLE(coll, name="RasterMoves.app", icon=str(icon),
                  bundle_identifier="uk.co.kieransimkin.RasterMoves",
