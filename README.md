@@ -634,7 +634,10 @@ upscaling can invent or alter detail; it is not forensic reconstruction.
 
 ## Optional generative detail refinement
 
-Blend model-encoded prompts with `--prompt-to` and `--prompt-mix`; see [the refinement guide](docs/REFINEMENT.md#morph-between-two-prompts).
+Blend model-encoded prompts with `--prompt-to` and `--prompt-mix`.
+For diffusion refinement, `--seed 1842.5` starts halfway between the noise
+of seeds 1842 and 1843. [See the settings](docs/REFINEMENT.md#fractional-refinement-seeds)
+or [watch the actual noise change at 60 fps](docs/noise-path.mp4).
 
 RasterMoves can now **upscale, then refine at the same dimensions**, or refine an
 already enlarged image. The independent `sd15-tile` and `sdxl-tile` workflows use

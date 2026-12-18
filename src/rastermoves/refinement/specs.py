@@ -86,7 +86,7 @@ class RefineOptions:
     steps: int = 40
     guidance: float = 5.0
     control_scale: float = 1.0
-    seed: int = 0
+    seed: int | float = 0
     prompt: str = ""
     negative_prompt: str = ""
     tile: int | None = None
@@ -112,8 +112,8 @@ class RefineOptions:
             raise UpscaleError("Refinement steps must be an integer between 1 and 1000.")
         if self.strength > 0 and int(self.steps * self.strength) < 1:
             raise UpscaleError("Refinement strength * steps must permit at least one denoising step.")
-        if isinstance(self.seed, bool) or not isinstance(self.seed, int) or not 0 <= self.seed < 2**63:
-            raise UpscaleError("Seed must be an integer from 0 through 2**63-1.")
+        if type(self.seed) not in (int, float) or not 0 <= self.seed <= 2**63 - 1:
+            raise UpscaleError("Seed must be a finite number from 0 through 2**63-1.")
         tile = self.tile if self.tile is not None else spec.default_tile
         if isinstance(tile, bool) or not isinstance(tile, int) or tile < 64 or tile % 8:
             raise UpscaleError("Diffusion tile must be >=64 and a multiple of 8; it is separate from --tile.")
@@ -147,7 +147,8 @@ class RefineOptions:
 
 class RefinerBackend(Protocol):
     """Locally installed backend contract. Returned tiles must be RGB and same-size."""
-    def predict(self, image: Image.Image, *, options: RefineOptions, seed: int) -> tuple[Image.Image, dict]: ...
+    def predict(self, image: Image.Image, *, options: RefineOptions, seed: int,
+                next_seed: int | None = None) -> tuple[Image.Image, dict]: ...
     def close(self) -> None: ...
 
 

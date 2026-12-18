@@ -87,7 +87,7 @@ command itself explicitly requests refinement.
 | `--refine-steps` | 40 | Scheduler steps before strength truncation |
 | `--refine-guidance` | 5 | Classifier-free guidance scale |
 | `--refine-control-scale` | 1 | ControlNet conditioning weight |
-| `--seed` | 0 | Integer root seed; recorded per-tile seeds derive from coordinates |
+| `--seed` | 0 | Root refinement seed. A fraction moves toward the next seed before diffusion. |
 | `--refine-prompt` / `--prompt` | empty | Optional content description |
 | `--refine-negative-prompt` / `--negative-prompt` | empty | Optional negative prompt |
 | `--refine-tile` | 512 for SD1.5; 1024 for SDXL | Independent diffusion tile in working-image pixels |
@@ -333,6 +333,41 @@ RASTERMOVES_REFINE_LIVE=1 RASTERMOVES_REFINE_DEVICE=cuda \
 In PowerShell, set the two environment variables with `$env:NAME="value"`, then run
 pytest normally. See [TESTING.md](TESTING.md) for what was and was not actually executed
 for this patch. None of the synthetic/no-op tests is a visual quality benchmark.
+
+### Fractional refinement seeds
+
+Use a whole seed to reproduce its normal noise stream. For an intermediate
+sample, use a decimal. These two calls use the same input and model.
+
+```bash
+rastermoves refine upscaled.png -o quarter.png --refiner sd15-tile --seed 1842.25
+rastermoves refine upscaled.png -o half.png --refiner sd15-tile --seed 1842.5
+```
+
+![One channel of the actual CPU noise at the two anchors and halfway](noise-path.png)
+
+[Watch 121 samples at 60 fps](noise-path.mp4). The centre moves from
+1842 to 1843 over two seconds. The outer panels show the endpoints.
+The silent test displays one noise channel before diffusion. The numbers
+below it measure correlation and standard deviation.
+
+`RefineOptions(seed=1842.25)` gives the same position in Python.
+The integer part selects the first root. RasterMoves derives the two
+tile seeds independently at the same coordinates. For fraction *t*,
+the two normal draws get weights cos(πt/2) and sin(πt/2). Their squared
+weights sum to one, preserving expected noise variance through the middle.
+Each requested sample runs the full refinement. The model can still
+change shapes abruptly. Keep the input, scheduler, prompts, dimensions
+and tile layout fixed when comparing seeds.
+
+Whole seeds from 0 through 2⁶³ − 1 keep the original generator call. Use
+smaller numbers for fractional control because floating-point precision
+decreases at large magnitudes. The upscaler's separate `--upscale-seed`
+remains integral. For fractional refinement, external backend implementations
+must accept the additional `next_seed` keyword and use the fraction from
+`options.seed`. Tile reports record `seed`, `next_seed` and `seed_mix`.
+The built-in backend records `blended_noise_draws` and rejects a fractional
+run if the model never consumes the mixed stream.
 
 ### Morph between two prompts
 

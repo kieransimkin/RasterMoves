@@ -77,7 +77,8 @@ def refine_tiles(image: Image.Image, predict: Callable, options: RefineOptions, 
     for y in ys:
         for x in xs:
             ch, cw = min(tile, h - y), min(tile, w - x)
-            seed = tile_seed(options.seed, x, y)
+            root = int(options.seed)
+            seed = tile_seed(root, x, y)
             src = base[y:y + ch, x:x + cw]
             row = {"x": x, "y": y, "width": cw, "height": ch, "seed": seed}
             if protection is not None and np.all(protection[y:y + ch, x:x + cw] == 1):
@@ -89,7 +90,13 @@ def refine_tiles(image: Image.Image, predict: Callable, options: RefineOptions, 
                 generated = None
                 try:
                     with span("refine_tile", x=x, y=y, width=cw, height=ch, seed=seed):
-                        generated, stats = predict(padded, options=options, seed=seed)
+                        if options.seed == root:
+                            # Keep the original call contract for integer-only plug-ins.
+                            generated, stats = predict(padded, options=options, seed=seed)
+                        else:
+                            target = tile_seed(root + 1, x, y)
+                            row.update(next_seed=target, seed_mix=options.seed - root)
+                            generated, stats = predict(padded, options=options, seed=seed, next_seed=target)
                     if not isinstance(generated, Image.Image) or generated.mode != "RGB" or generated.size != padded.size:
                         raise UpscaleError("Refiner returned invalid tile geometry/mode; expected same-size RGB.")
                     publish_bitmap(generated, "tile", **info, tile_index=len(rows) + 1,
