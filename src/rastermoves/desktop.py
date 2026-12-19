@@ -199,7 +199,7 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
         result["refinement_imports"] = True
         import diffusers
         import peft
-        from .diffusion import CLASSES
+        from .diffusion import CLASSES, CONTROLNET_CLASSES
         from diffusers import FluxTransformer2DModel, GGUFQuantizationConfig
         from diffusers.hooks import apply_group_offloading
         from transformers import T5EncoderModel, T5TokenizerFast
@@ -215,6 +215,14 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
                    and callable(getattr(getattr(diffusers, name), "set_adapters", None)) for (family, _), name in CLASSES.items()
                    if family in {"sd15", "sdxl"})
         result["diffusion_workflow_imports"] = True
+        from transformers import CLIPVisionModelWithProjection
+        import cv2
+        assert callable(CLIPVisionModelWithProjection)
+        assert all(callable(getattr(diffusers, name))
+                   and callable(getattr(getattr(diffusers, name), "load_ip_adapter", None))
+                   for name in CONTROLNET_CLASSES.values())
+        assert cv2.Canny(np.zeros((8, 8), dtype=np.uint8), 100, 200).shape == (8, 8)
+        result["conditioning_imports"] = True
         from .video_generation import VIDEO_MODELS
         assert all(callable(getattr(diffusers, name)) for spec in VIDEO_MODELS.values()
                    for name in (spec.pipeline, spec.image_pipeline) if name)

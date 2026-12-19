@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 — source update
+
+- Add 16 pinned SD1.5/SDXL ControlNet presets across Generate, Edit and Repaint, with multiple ordered guides, independent strengths/timing, optional Canny preparation, and compatible checkpoint/LoRA loading.
+- Add IP-Adapter Plus/Plus Face reference images for SD1.5/SDXL and ordered native image references for Klein Edit. Expose the source, mask, structural guide and portrait inputs needed by LikenessForge through paths, Pillow images and seekable streams.
+- Keep control maps aligned through source-region cropping, resize and padding; bound portrait references independently and preserve source alpha and unselected repaint pixels.
+- Add matching CLI options, model catalogues and a desktop conditioning editor. CUDA Auto uses sequential offload for conditioned SD pipelines; unsupported engines and families reject before model work.
+- Record conditioning recipes, geometry and file hashes; protect reference/control inputs from output/report aliases and changes during inference. Add synthetic loader/geometry tests and real tiny-model Diffusers API checks without production model downloads.
+
 ## 0.8.1
 
 - Pass a fractional seed to a diffusion refiner to generate an intermediate noise pattern. Integer seeds keep their original tile streams. [Watch the noise change](docs/noise-path.mp4).

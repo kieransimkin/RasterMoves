@@ -10,7 +10,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EXTRAS = ".[all,refine,extra-arches,gui]"
+EXTRAS = ".[all,refine,controlnet,extra-arches,gui]"
 PROBE = """
 import json
 result = {"torch": None, "cuda_build": None, "hip_build": None,

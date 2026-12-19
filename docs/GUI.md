@@ -119,3 +119,53 @@ catalogue model, accelerator, provider account or optional refiner.
 ### Video input
 
 Browse or drop a video and choose one model with refinement set to None. The original and result panes show the first frame. The output folder contains the upscaled MKV with its compatible audio tracks. Cancel stops at a frame boundary. See the [CLI example and demonstration](../README.md#upscale-a-video).
+
+## ControlNet guides and extra reference images
+
+In **Generate**, **Edit** or **Repaint**, choose your model and open **ControlNet and
+reference images…** from the prompt/settings page. The dialog edits a temporary
+selection; **Apply** accepts it and **Cancel** keeps your previous selection. The
+prompt page remains scrollable at the minimum window size.
+
+For SD1.5 or SDXL, the **ControlNet guides** tab lets you add several guides, each
+with its own image, matching model, strength and start/end fraction of denoising.
+Select a row to update it, or remove and reorder guides with the list buttons.
+The guide order is the model order passed to inference. Controls are validated
+against the selected base family before the worker starts.
+
+Use **none** preprocessing for an already prepared pose, depth, line, normal,
+segmentation or edge map. **Canny** creates an edge guide from a photograph for a
+compatible Canny model; its low/high thresholds are editable. Choosing a depth
+or pose model does not itself estimate depth or pose. For Edit and Repaint, guide
+images must match the oriented source dimensions; the engine applies the same
+working crop, resize and padding to the source and its guides. For Generate,
+guides must match the requested output dimensions.
+
+The **Reference images** tab accepts multiple images in a visible, reorderable
+list. SD1.5 and SDXL use a matching **IP-Adapter**; choose Plus Face for face
+references or Plus for broader image reference conditioning, then set its
+strength. A face reference guides appearance and does not guarantee identity.
+Klein **Edit** uses its own image conditioning: the source comes first and these
+extra references follow in the displayed order. Extra references retain their
+own framing instead of receiving the source's repaint crop. IP-Adapter strength
+does not apply to Klein.
+
+ControlNet and extra references currently use **Diffusers**. **Auto** chooses
+that backend for these inputs; an explicit incompatible backend or retained
+selection after a model change produces a clear error before model work.
+Unsupported model choices disable adding new conditioning, while existing
+selections remain accessible so you can remove them. Restoration and video
+workflows keep their existing input routes.
+
+For conditioned SD1.5/SDXL on CUDA, **Auto** memory offload uses sequential CPU
+offload. CPU and MPS do not receive CUDA offload hooks. More guides and reference
+images still increase memory use and runtime, so an 8 GB GPU is not a universal
+fit guarantee. The shared preflight also rejects more than eight extra references
+or a native VRAM budget with conditioning before the worker creates any output.
+
+The wizard passes the same `DiffusionOptions`, ordered control images and ordered
+reference images as the CLI and Python API. It does not load a second inference
+engine or download weights when the conditioning dialog opens. Synthetic GUI
+tests cover ordering, editing, cancellation, model-change validation and the
+handoff to the shared runner; they do not establish GPU memory usage or likeness
+quality for pretrained models.
