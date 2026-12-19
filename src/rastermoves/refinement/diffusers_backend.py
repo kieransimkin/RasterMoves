@@ -12,6 +12,9 @@ from pathlib import Path, PurePosixPath
 import re
 import sys
 import time
+from types import SimpleNamespace
+
+from PIL import Image
 
 from ..downloads import Downloader, sha256_file
 from ..errors import UpscaleError
@@ -125,9 +128,9 @@ def _read(path: Path) -> dict:
     return data
 
 
-def validate_bundle(spec: RefinerSpec, roots: dict[str, Path]) -> None:
+def validate_bundle(spec: RefinerSpec, roots: dict[str, Path], *, include_controlnet=True) -> None:
     """Reject mismatched model families and custom/dynamic component class loaders."""
-    base, control = roots["base"], roots["controlnet"]
+    base = roots["base"]
     index = _read(base / "model_index.json")
     expected = "StableDiffusionPipeline" if spec.family == "sd15" else "StableDiffusionXLPipeline"
     if index.get("_class_name") != expected:
@@ -156,16 +159,19 @@ def validate_bundle(spec: RefinerSpec, roots: dict[str, Path]) -> None:
     if not isinstance(index.get("scheduler"), list):
         raise UpscaleError("Required scheduler configuration is missing.")
     dimension = 768 if spec.family == "sd15" else 2048
-    for label, config in (("UNet", _read(base / "unet/config.json")),
-                          ("ControlNet", _read(control / "config.json"))):
+    configs = [("UNet", _read(base / "unet/config.json"))]
+    if include_controlnet:
+        control = _read(roots["controlnet"] / "config.json")
+        if control.get("_class_name") != "ControlNetModel":
+            raise UpscaleError("Expected a standard ControlNetModel, not a custom architecture.")
+        configs.append(("ControlNet", control))
+    for label, config in configs:
         if config.get("cross_attention_dim") != dimension or config.get("in_channels") != 4:
             raise UpscaleError(f"{label} is incompatible with {spec.family}; mixed families are not supported.")
-    if _read(control / "config.json").get("_class_name") != "ControlNetModel":
-        raise UpscaleError("Expected a standard ControlNetModel, not a custom architecture.")
 
 
 def download_bundle(spec: RefinerSpec, *, cache_dir=None, offline=False, strict_checksums=False,
-                    progress=None) -> tuple[dict, list]:
+                    progress=None, include_controlnet=True) -> tuple[dict, list]:
     """Fetch only required component files, never full repos or executable code.
 
     Every request uses an immutable revision. HF_TOKEN authentication stays inside
@@ -174,8 +180,9 @@ def download_bundle(spec: RefinerSpec, *, cache_dir=None, offline=False, strict_
     from huggingface_hub import hf_hub_download
     dl = Downloader(cache_dir, offline=offline)
     cache = dl.root / "diffusion-hub"
-    roots, records = {}, {"base": {}, "controlnet": {}}
-    total_files = sum(len(component_files(component, spec.family)) for component in (spec.base, spec.controlnet))
+    components = (spec.base, spec.controlnet) if include_controlnet else (spec.base,)
+    roots, records = {}, {component.role: {} for component in components}
+    total_files = sum(len(component_files(component, spec.family)) for component in components)
     completed = 0
 
     def fetch(component, name):
@@ -206,14 +213,15 @@ def download_bundle(spec: RefinerSpec, *, cache_dir=None, offline=False, strict_
         # Validate the architecture and loader metadata BEFORE any multi-GB weights.
         fetch(spec.base, "model_index.json")
         fetch(spec.base, "unet/config.json")
-        fetch(spec.controlnet, "config.json")
-        validate_bundle(spec, roots)
-        for component in (spec.base, spec.controlnet):
+        if include_controlnet:
+            fetch(spec.controlnet, "config.json")
+        validate_bundle(spec, roots, include_controlnet=include_controlnet)
+        for component in components:
             for name in component_files(component, spec.family):
                 if name not in records[component.role]:
                     fetch(component, name)
     inventory = [{**component.to_dict(), "files": list(records[component.role].values())}
-                 for component in (spec.base, spec.controlnet)]
+                 for component in components]
     return roots, inventory
 
 
@@ -251,9 +259,12 @@ def restricted_state_dict(path: Path, torch) -> dict:
 
 class DiffusersTileBackend:
     def __init__(self, spec: RefinerSpec, *, cache_dir=None, offline=False, device="auto", precision="auto",
-                 offload="none", vae_tiling=True, scheduler="ddim", strict_checksums=False):
+                 offload="none", vae_tiling=True, scheduler="ddim", strict_checksums=False,
+                 controlnets=()):
+        selections = RefineOptions(controlnets=controlnets).validate(spec).controlnets
         try:
             import torch
+            import diffusers
             from diffusers import (ControlNetModel, DDIMScheduler, EulerDiscreteScheduler,
                                    StableDiffusionControlNetImg2ImgPipeline,
                                    StableDiffusionXLControlNetImg2ImgPipeline)
@@ -264,6 +275,7 @@ class DiffusersTileBackend:
         self.torch, self.pipe = torch, None
         self.device, self.precision = select_device(torch, device, precision)
         self.spec = spec
+        self.controlnet_models = tuple(selection.model for selection in selections)
         self._prompt_cache = OrderedDict()
         if offload not in {"none", "model", "sequential"} or (offload != "none" and not self.device.startswith("cuda")):
             raise UpscaleError("Model/sequential CPU offload is supported only with CUDA; use offload=none otherwise.")
@@ -271,11 +283,21 @@ class DiffusersTileBackend:
             raise UpscaleError("Refinement scheduler must be ddim or euler.")
         dtype = torch.float16 if self.precision == "fp16" else torch.float32
         self.offload, self.scheduler = offload, scheduler
+        extra = {"include_controlnet": False} if selections else {}
         self.roots, self.inventory = download_bundle(spec, cache_dir=cache_dir, offline=offline,
-                                                     strict_checksums=strict_checksums)
+                                                     strict_checksums=strict_checksums, **extra)
         with span("refine_load", refiner=spec.id, device=self.device, precision=self.precision):
             try:
-                if spec.controlnet.format == "restricted-bin":
+                if selections:
+                    # Local import avoids the catalogue/backend import cycle.
+                    # The same pinned, verified loader serves all diffusion APIs.
+                    from ..conditioning import load_controlnets
+                    cn, inventory = load_controlnets(
+                        SimpleNamespace(model=spec.family, controlnets=selections), cache_dir=cache_dir,
+                        offline=offline, strict_checksums=strict_checksums,
+                        torch=torch, diffusers=diffusers, dtype=dtype)
+                    self.inventory.extend(inventory)
+                elif spec.controlnet.format == "restricted-bin":
                     cn = ControlNetModel.from_config(_read(self.roots["controlnet"] / "config.json"))
                     state = restricted_state_dict(self.roots["controlnet"] / "diffusion_pytorch_model.bin", torch)
                     cn.load_state_dict(state, strict=True)
@@ -367,7 +389,25 @@ class DiffusersTileBackend:
             if original is not None:
                 model.forward = original
 
-    def predict(self, image, *, options: RefineOptions, seed: int, next_seed: int | None = None):
+    def predict(self, image, *, options: RefineOptions, seed: int, next_seed: int | None = None,
+                control_images=()):
+        options.validate(self.spec)
+        if len(control_images) != len(options.controlnets):
+            raise UpscaleError("Provide one prepared refinement guide per ControlNet.")
+        if any(not isinstance(guide, Image.Image) or guide.mode != "RGB" or guide.size != image.size
+               for guide in control_images):
+            raise UpscaleError("Prepared refinement guides must be same-size RGB images.")
+        models = tuple(selection.model for selection in options.controlnets)
+        if hasattr(self, "controlnet_models") and self.controlnet_models != models:
+            raise UpscaleError("Refinement ControlNet models changed; reload the backend before prediction.")
+        controls = {"control_image": image, "controlnet_conditioning_scale": options.control_scale}
+        if options.controlnets:
+            multiple = len(options.controlnets) > 1
+            controls["control_image"] = list(control_images) if multiple else control_images[0]
+            for argument, field in (("controlnet_conditioning_scale", "scale"),
+                                    ("control_guidance_start", "start"), ("control_guidance_end", "end")):
+                values = [float(getattr(selection, field)) for selection in options.controlnets]
+                controls[argument] = values if multiple else values[0]
         pipe, torch = self.pipe, self.torch
         self._sync()
         cuda = self.device.startswith("cuda")
@@ -397,9 +437,9 @@ class DiffusersTileBackend:
                 if next_seed is not None:
                     noise = stack.enter_context(mix_noise(torch, generator, next_seed, options.seed % 1))
                 result = pipe(**conditioning,
-                              image=image, control_image=image, width=image.width, height=image.height,
+                              image=image, width=image.width, height=image.height,
                               strength=options.strength, num_inference_steps=options.steps,
-                              guidance_scale=options.guidance, controlnet_conditioning_scale=options.control_scale,
+                              guidance_scale=options.guidance, **controls,
                               generator=generator,
                               callback_on_step_end=callback, output_type="pil")
                 if noise is not None:

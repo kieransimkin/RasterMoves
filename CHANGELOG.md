@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1 — source update
+
+- Extend reusable tiled refinement with the same pinned SD1.5/SDXL ControlNet catalogue used by image generation. Explicit selections replace the implicit Tile network; omitted selections retain the existing result and call contract.
+- Derive Tile and Canny guidance from each current source image, or accept aligned prepared maps. Preprocess once before identical source/guide tile cropping and padding. Preserve fractional seeds, prompt interpolation, alpha, protection masks and colour matching.
+- Reuse resident models for scale/schedule changes, reload on model changes, and record guide identities. This supports source structure guidance in FrameRudiments' AI zoom and AI effect nodes.
+
 ## 0.9.0 — source update
 
 - Add 16 pinned SD1.5/SDXL ControlNet presets across Generate, Edit and Repaint, with multiple ordered guides, independent strengths/timing, optional Canny preparation, and compatible checkpoint/LoRA loading.

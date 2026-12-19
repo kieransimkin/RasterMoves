@@ -58,7 +58,7 @@ def _weight(length: int, start: int, extent: int, overlap: int) -> np.ndarray:
 
 @bitmap_job("refine_tiles")
 def refine_tiles(image: Image.Image, predict: Callable, options: RefineOptions, *, tile: int,
-                 protection: np.ndarray | None = None) -> tuple[Image.Image, dict]:
+                 protection: np.ndarray | None = None, control_images=()) -> tuple[Image.Image, dict]:
     """Process stable crops from the baseline, blend spatial overlap, then composite.
 
     Keeps output buffers in host RAM. Tile size bounds diffusion work, not total RAM.
@@ -66,6 +66,12 @@ def refine_tiles(image: Image.Image, predict: Callable, options: RefineOptions, 
     """
     base = np.asarray(image.convert("RGB"), dtype=np.uint8)
     h, w = base.shape[:2]
+    if len(control_images) != len(options.controlnets):
+        raise UpscaleError("Prepared refinement guides must match the selected ControlNets.")
+    if any(not isinstance(guide, Image.Image) or guide.mode != "RGB" or guide.size != image.size
+           for guide in control_images):
+        raise UpscaleError("Prepared refinement guides must be same-size RGB images.")
+    guides = tuple(np.asarray(guide, dtype=np.uint8) for guide in control_images)
     if options.strength == 0 or options.blend == 0 or (protection is not None and np.all(protection == 1)):
         return Image.fromarray(base.copy()), {"skipped": "no editable pixels or zero strength/blend", "tiles": [],
                                               "executed_denoising_steps": 0}
@@ -88,15 +94,20 @@ def refine_tiles(image: Image.Image, predict: Callable, options: RefineOptions, 
                 ph, pw = max(64, (ch + 7) // 8 * 8), max(64, (cw + 7) // 8 * 8)
                 padded = Image.fromarray(np.pad(src, ((0, ph - ch), (0, pw - cw), (0, 0)), mode="edge"))
                 generated = None
+                control_tiles = []
                 try:
+                    for guide in guides:
+                        control_tiles.append(Image.fromarray(np.pad(
+                            guide[y:y + ch, x:x + cw], ((0, ph - ch), (0, pw - cw), (0, 0)), mode="edge")))
+                    extra = {"control_images": tuple(control_tiles)} if control_tiles else {}
                     with span("refine_tile", x=x, y=y, width=cw, height=ch, seed=seed):
                         if options.seed == root:
                             # Keep the original call contract for integer-only plug-ins.
-                            generated, stats = predict(padded, options=options, seed=seed)
+                            generated, stats = predict(padded, options=options, seed=seed, **extra)
                         else:
                             target = tile_seed(root + 1, x, y)
                             row.update(next_seed=target, seed_mix=options.seed - root)
-                            generated, stats = predict(padded, options=options, seed=seed, next_seed=target)
+                            generated, stats = predict(padded, options=options, seed=seed, next_seed=target, **extra)
                     if not isinstance(generated, Image.Image) or generated.mode != "RGB" or generated.size != padded.size:
                         raise UpscaleError("Refiner returned invalid tile geometry/mode; expected same-size RGB.")
                     publish_bitmap(generated, "tile", **info, tile_index=len(rows) + 1,
@@ -104,6 +115,8 @@ def refine_tiles(image: Image.Image, predict: Callable, options: RefineOptions, 
                     out = np.array(generated, dtype=np.float32)[:ch, :cw].copy()
                     row.update(stats)
                 finally:
+                    for guide in control_tiles:
+                        guide.close()
                     padded.close()
                     if isinstance(generated, Image.Image):
                         generated.close()
