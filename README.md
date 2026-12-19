@@ -13,7 +13,7 @@ Each model is an independent plugin, normally a small JSON manifest. Shared PyTo
 and ONNX Runtime backends handle architecture loading and inference. Weights are fetched
 from the model's recorded sources only when needed, verified, and cached for later use.
 
-**Source version:** 0.9.0. Distribution name: `rastermoves`. See [releases](https://github.com/kieransimkin/RasterMoves/releases)
+**Source version:** 0.9.1. Distribution name: `rastermoves`. See [releases](https://github.com/kieransimkin/RasterMoves/releases)
 for published builds and [release setup](docs/RELEASING.md)
 for PyPI, TestPyPI, GitHub Releases and container publishing.
 It is an independent implementation, not an official OpenModelDB product.
@@ -705,6 +705,18 @@ orientation has been applied and stale dimensions/GPS fields are omitted. Neural
 upscaling can invent or alter detail; it is not forensic reconstruction.
 
 ## Optional generative detail refinement
+
+The reusable Python refiner also accepts the [ControlNet catalogue](docs/CONDITIONING.md#source-structure-guidance-in-tiled-refinement)
+in source version 0.9.1. Add `RefineOptions(controlnets=(ControlNetSelection("sd15-canny",
+scale=0.75, end=0.85, preprocessor="canny"),))` to anchor generated detail to the
+current image's edges. It builds the edge map before splitting the image into
+overlapping tiles; source and guide receive identical crops and padding.
+Explicit selections replace the implicit Tile network, so a single Canny model
+does not load an unused Tile model. Tile + Canny and externally prepared maps
+are also supported. Omitted selections keep existing refinement behaviour.
+Fractional seeds, prompt morphs, source alpha, protection masks and colour
+matching still use the same reusable session. See the
+[runnable example](examples/source_structure_refinement.py).
 
 Blend model-encoded prompts with `--prompt-to` and `--prompt-mix`.
 For diffusion refinement, `--seed 1842.5` starts halfway between the noise

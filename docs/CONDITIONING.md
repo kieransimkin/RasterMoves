@@ -61,7 +61,8 @@ SDXL presets use [Xinsir's models](https://huggingface.co/xinsir). The catalogue
 records full immutable commit hashes, licences and publisher URLs. Run
 `rastermoves controlnet-models --json` for exact records. These standard
 `ControlNetModel` pipelines do not load ControlNet Union or arbitrary custom
-architectures. The separate tiled refinement workflow is unchanged.
+architectures. Source version 0.9.1 also exposes these selections through the
+reusable tiled refinement API, described below.
 
 Choose preprocessing **none** when supplying a finished map. Canny is explicitly
 available for Canny presets and SDXL Scribble. It runs after the guide receives
@@ -170,6 +171,66 @@ rejects extra references. This RasterMoves change provides the required input
 contract; that adapter and dependency pin must be updated together before its
 CLI/GUI can expose the new routes. No existing LikenessForge installation is
 silently changed by installing this source update.
+
+## Source structure guidance in tiled refinement
+
+Source version **0.9.1** extends `RefineOptions` and `Refiner`; check the release
+page for availability before requesting this version from a package registry.
+This is the API used by FrameRudiments' AI zoom and AI effect nodes. It retains
+tile overlap, fractional seeds, independent prompt weights and loaded-model reuse.
+
+```python
+from rastermoves.conditioning import ControlNetSelection
+from rastermoves.refinement.api import Refiner
+from rastermoves.refinement.specs import RefineOptions
+
+options = RefineOptions(
+    strength=0.35, steps=40, seed=1842.5, tile=512, overlap=64,
+    prompt="intricate copper engraving", color_match=True,
+    controlnets=(ControlNetSelection("sd15-canny", scale=0.75, end=0.85,
+                                    preprocessor="canny"),),
+)
+with Refiner("sd15-tile", options=options, cache_dir="models", offline=True,
+             device="cuda", offload="model") as refiner:
+    refiner.refine_file("source.png", "guided.png")
+```
+
+The refiner ID still selects the base pipeline and its SD1.5/SDXL family.
+An explicit nonempty `controlnets` list **replaces** the default Tile control.
+For both controls, select `sd15-tile` and `sd15-canny` in the same list, with
+separate scales and windows. `control_scale` applies only to the legacy implicit
+Tile path; explicit selections use their own `scale`. JSON configuration accepts
+ordinary dictionaries under `refinement.options.controlnets`.
+
+With no `control_images`, Tile uses prepared source RGB and Canny derives edges
+from that same image. The edge map is calculated once for the complete working
+image before each guide receives the source's exact overlapping tile rectangle
+and edge padding. Source alpha stays separate. Refining another zoom crop derives
+a fresh guide from that crop. There is no implicit root-image reprojection.
+
+Prepared depth, pose, lineart and other catalogue maps can be supplied with
+`refiner.refine_image(image, control_images=[map_1, map_2])`, one Pillow image
+per selection in the same order. Each map must match the oriented working RGB
+image size; it is never silently resized. Set `preprocessor="none"` for finished
+maps. Semantic models without a prepared map fail before model loading. Guides
+remain caller-owned and are identified by pixel hashes in refinement reports.
+
+Increasing `scale` makes the ControlNet contribution stronger; increasing
+`strength` allows more denoising/change. These are independent settings.
+`start` and `end` refer to the normalized denoising window, not frame time or
+zoom depth. A 0.75 edge weight through 0.85 of the window is an initial recipe,
+not a measured optimum. Strong edges can also restrain useful newly generated
+forms. Each additional ControlNet adds model memory and compute.
+
+This refiner keeps its original white-**protects** mask convention; the separate
+Repaint API uses white-**regenerates**. Fully protected and transparent pixels
+remain protected. Legacy plugins retain their original calls for unconditioned
+refinement; explicit new conditioning requires a supported built-in backend.
+
+Use the [offline example](../examples/source_structure_refinement.py) with
+already provisioned weights. Tests validate the pipeline and geometry with
+synthetic inputs and tiny random networks. Pretrained visual quality and the
+VRAM cost on a particular accelerator still require a real render.
 
 ## Storage, provenance and verification
 

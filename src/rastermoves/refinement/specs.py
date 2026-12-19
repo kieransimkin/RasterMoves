@@ -9,11 +9,14 @@ from dataclasses import asdict, dataclass
 from importlib.metadata import entry_points
 import math
 import re
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from PIL import Image
 
 from ..errors import UpscaleError
+
+if TYPE_CHECKING:
+    from ..conditioning import ControlNetSelection
 
 
 @dataclass(frozen=True)
@@ -101,8 +104,30 @@ class RefineOptions:
     prompt_mix: float = 0.0
     prompt_strength: float | None = None
     prompt_to_strength: float | None = None
+    controlnets: tuple[ControlNetSelection, ...] = ()
+
+    def __post_init__(self):
+        # Import only for explicit conditioning: conditioning's pinned loaders
+        # reuse this package, and ordinary refinement/plugin imports stay light.
+        if not isinstance(self.controlnets, (tuple, list)):
+            raise UpscaleError("Refinement ControlNets must be an ordered list of selections.")
+        selections = []
+        if self.controlnets:
+            from ..conditioning import ControlNetSelection
+            for selection in self.controlnets:
+                if isinstance(selection, dict):
+                    try:
+                        selection = ControlNetSelection(**selection)
+                    except TypeError as exc:
+                        raise UpscaleError("Invalid refinement ControlNet selection fields.") from exc
+                if not isinstance(selection, ControlNetSelection):
+                    raise UpscaleError("Refinement ControlNets require ControlNetSelection values or objects.")
+                selections.append(selection.validate())
+        object.__setattr__(self, "controlnets", tuple(selections))
 
     def validate(self, spec: RefinerSpec) -> RefineOptions:
+        for selection in self.controlnets:
+            selection.validate(spec.family)
         for key in ("strength", "guidance", "control_scale", "blend", "mask_feather", "max_output_mp"):
             if not math.isfinite(getattr(self, key)):
                 raise UpscaleError(f"{key} must be finite.")
