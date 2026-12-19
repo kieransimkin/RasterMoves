@@ -431,6 +431,7 @@ python -m pip install -e '.[controlnet]'
 
 The `controlnet` extra includes the existing diffusion runtime and optional
 OpenCV Canny preprocessing. Prepared maps need only the `refine` extra.
+Source GUI launchers and native installer builds include the Canny dependency.
 Depth, pose, normals and segmentation inputs must already be the appropriate
 maps; choosing a model does not run a detector. The guide must match the oriented
 source dimensions, or the requested generation dimensions. Guides follow the
