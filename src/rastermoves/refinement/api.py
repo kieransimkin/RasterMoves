@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -18,7 +19,7 @@ from .. import __version__
 from ..downloads import sha256_file
 from ..errors import UpscaleError
 from ..network import atomic_json
-from ..pipeline import Upscaler, _prepare
+from ..pipeline import Upscaler, _high_bit_depth, _prepare
 from ..tracing import current_trace, event, span
 from ..moves import bitmap_job, publish_bitmap
 from .diffusers_backend import runtime_versions
@@ -92,6 +93,58 @@ def read_mask(path: str | Path | None) -> Image.Image | None:
         return ImageOps.exif_transpose(original).copy()
 
 
+def _prepare_control_images(base, selections, control_images):
+    """Copy and preprocess full-size guides once, before any spatial tiling."""
+    if control_images is None or isinstance(control_images, (str, bytes, Image.Image)):
+        raise UpscaleError("control_images must be an ordered sequence of Pillow images.")
+    try:
+        supplied = tuple(control_images)
+    except TypeError as exc:
+        raise UpscaleError("control_images must be an ordered sequence of Pillow images.") from exc
+    if supplied and len(supplied) != len(selections):
+        raise UpscaleError("Provide exactly one control image per refinement ControlNet, in the same order.")
+    if not selections:
+        return (), []
+    from ..conditioning import CONTROLNETS, preprocess_control
+
+    prepared, records = [], []
+    try:
+        for index, selection in enumerate(selections):
+            spec = CONTROLNETS[selection.model]
+            if not supplied:
+                if spec.condition != "tile" and selection.preprocessor != "canny":
+                    raise UpscaleError(f"ControlNet {selection.model} requires a prepared control image; "
+                                       "automatic source guides require Tile or explicit Canny preprocessing.")
+                raw = base.copy()
+            else:
+                image = supplied[index]
+                if not isinstance(image, Image.Image):
+                    raise UpscaleError("Refinement control images must be decoded Pillow images.")
+                if (getattr(image, "n_frames", 1) != 1 or _high_bit_depth(image)
+                        or "A" in image.getbands() or "transparency" in image.info):
+                    raise UpscaleError("Refinement control images must be single opaque 8-bit maps or photographs.")
+                # Semantic maps retain their RGB values: do not colour-manage them.
+                with ImageOps.exif_transpose(image) as oriented:
+                    raw = oriented.convert("RGB")
+            try:
+                if raw.size != base.size:
+                    raise UpscaleError("Control image dimensions must match the oriented refinement image exactly.")
+                before = _image_digest(raw)
+                guide = preprocess_control(raw, selection)
+            finally:
+                raw.close()
+            prepared.append(guide)
+            records.append({"model": spec.to_dict(), "selection": selection.to_dict(),
+                            "source": "provided" if supplied else "source-image",
+                            "input_size": list(base.size), "working_size": list(guide.size),
+                            "input_pixel_sha256": before, "prepared_pixel_sha256": _image_digest(guide)})
+        return tuple(prepared), records
+    except BaseException:
+        for guide in prepared:
+            guide.close()
+        raise
+
+
 class Refiner:
     """Optional same-size generative enhancement; not a scale-changing model.
 
@@ -103,6 +156,7 @@ class Refiner:
                  vae_tiling=True, scheduler="ddim", strict_checksums=False, external_plugins=False):
         self.spec, self.factory = get_spec(refiner, external_plugins=external_plugins)
         self.options = (options or RefineOptions()).validate(self.spec)
+        self._validate_conditioning_backend()
         if device not in {"auto", "cpu", "mps", "cuda"} and not (device.startswith("cuda:") and device[5:].isdigit()):
             raise UpscaleError("Invalid refinement device.")
         if precision not in {"auto", "fp16", "fp32"} or scheduler not in {"ddim", "euler"}:
@@ -117,25 +171,47 @@ class Refiner:
                             offload=offload, vae_tiling=vae_tiling, scheduler=scheduler,
                             strict_checksums=strict_checksums)
         self.loaded = None
+        self._loaded_control_models = None
         self.last_report = None
         self.reused = False
 
     def identity(self) -> dict:
         runtime = {k: v for k, v in self.runtime.items() if k not in {"cache_dir", "offline", "strict_checksums"}}
-        return {"spec": self.spec.to_dict(), "options": asdict(self.options), "runtime": runtime,
+        spec = self.spec.to_dict()
+        if self.options.controlnets:
+            from ..conditioning import CONTROLNETS
+            spec["components"] = [self.spec.base.to_dict(), *(
+                {"role": "controlnet", **CONTROLNETS[selection.model].to_dict()}
+                for selection in self.options.controlnets)]
+        return {"spec": spec, "options": asdict(self.options), "runtime": runtime,
                 "runtime_versions": runtime_versions()}
 
+    def _validate_conditioning_backend(self):
+        if self.factory is not None and self.options.controlnets:
+            raise UpscaleError("Explicit refinement ControlNets require a built-in Refiner backend; "
+                               "external plugins retain their existing Tile contract.")
+
     def _predict(self, image, **kwargs):
+        models = tuple(selection.model for selection in self.options.controlnets)
+        if self.loaded is not None and self._loaded_control_models != models:
+            self.close()
         if self.loaded is None:
             from .diffusers_backend import DiffusersTileBackend
-            self.loaded = (self.factory or DiffusersTileBackend)(self.spec, **self.runtime)
+            extra = {"controlnets": self.options.controlnets} if models else {}
+            self.loaded = (self.factory or DiffusersTileBackend)(self.spec, **self.runtime, **extra)
+            self._loaded_control_models = models
         return self.loaded.predict(image, **kwargs)
 
     @bitmap_job("refinement")
-    def refine_image(self, image: Image.Image, *, protect_mask: Image.Image | None = None) -> Image.Image:
+    def refine_image(self, image: Image.Image, *, protect_mask: Image.Image | None = None,
+                     control_images=()) -> Image.Image:
         started = time.perf_counter()
+        self.options.validate(self.spec)
+        self._validate_conditioning_backend()
+        self.last_report = None
         with span("refine_prepare"):
             base, alpha, icc = _prepare(image)
+        controls = ()
         try:
             if base.width * base.height > self.options.max_output_mp * 1_000_000:
                 raise UpscaleError("Refinement image exceeds --max-output-mp.")
@@ -146,14 +222,27 @@ class Refiner:
                     protection = invisible.astype(np.float32)
                 else:
                     protection = np.maximum(protection, invisible)
+            controls, control_records = _prepare_control_images(base, self.options.controlnets, control_images)
             with span("refine_image", refiner=self.spec.id):
+                extra = {"control_images": controls} if controls else {}
                 output, stats = refine_tiles(base, self._predict, self.options,
-                                             tile=self.options.tile or self.spec.default_tile, protection=protection)
+                                             tile=self.options.tile or self.spec.default_tile,
+                                             protection=protection, **extra)
             if alpha is not None:
                 output.putalpha(alpha)
             if icc:
                 output.info["icc_profile"] = icc
             publish_bitmap(output, "final", phase="refinement", model_id=self.spec.id)
+            components = deepcopy(getattr(self.loaded, "inventory", []))
+            if self._loaded_control_models != tuple(selection.model for selection in self.options.controlnets):
+                components = []
+            if self.options.controlnets:
+                current = iter(self.options.controlnets)
+                for component in components:
+                    if component.get("role") == "controlnet":
+                        selection = next(current, None)
+                        if selection is not None:
+                            component["selection"] = selection.to_dict()
             self.last_report = {
                 "kind": "same-size-generative-refinement", "generative": not bool(stats.get("skipped")),
                 "warning": "Generated detail is plausible synthesis, not verified recovered information.",
@@ -164,12 +253,19 @@ class Refiner:
                 "effective_tile": self.options.tile or self.spec.default_tile,
                 "scheduler": self.runtime["scheduler"], "metrics": stats,
                 "elapsed_seconds": time.perf_counter() - started,
-                "components": getattr(self.loaded, "inventory", []),
+                "components": components,
                 "device": getattr(self.loaded, "device", "not-loaded"),
                 "precision": getattr(self.loaded, "precision", "not-loaded"),
             }
+            if controls:
+                self.last_report["conditioning"] = {
+                    "mode": "explicit-replaces-default-tile",
+                    "guides": "whole-image-preprocess-aligned-crops-v1", "controls": control_records,
+                }
             return output
         finally:
+            for guide in controls:
+                guide.close()
             base.close()
             if alpha is not None:
                 alpha.close()
@@ -183,6 +279,7 @@ class Refiner:
                 self.loaded.close()
             finally:
                 self.loaded = None
+                self._loaded_control_models = None
 
     def __enter__(self):
         return self

@@ -78,10 +78,12 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-      - run: python -m pip install -e '.[refine,dev]'
+      - run: python -m pip install -e '.[controlnet,dev]'
       - run: python -m pip check
       - name: Exercise real SD1.5, SDXL, ControlNet, IP-Adapter and CogVideoX APIs with tiny random weights
-        run: python -m pytest -q tests/test_refinement_runtime.py tests/test_conditioning_runtime.py
+        run: >-
+          python -m pytest -q tests/test_refinement_runtime.py tests/test_conditioning_runtime.py
+          tests/test_refinement_conditioning.py tests/test_refinement_conditioning_runtime.py
         env:
           RASTERMOVES_REQUIRE_DIFFUSERS: '1'
           OMP_NUM_THREADS: '2'
