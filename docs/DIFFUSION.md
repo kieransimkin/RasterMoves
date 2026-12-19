@@ -16,7 +16,7 @@ rastermoves doctor
 Select `-m sd15` (default), `-m sdxl`, `-m flux1-dev-q5-k-s` (Generate/Edit), or
 `-m flux1-kontext-dev-q5-k-s` (Edit only). The SD generation and edit commands reuse
 exactly the base component revisions of `sd15-tile` and `sdxl-tile` without
-loading ControlNet. Repaint selects separate inpainting checkpoints:
+loading ControlNet unless explicitly selected. Repaint selects separate inpainting checkpoints:
 
 | Family | Repaint checkpoint (Hugging Face) | Pinned revision | Licence |
 |---|---|---|---|
@@ -29,6 +29,13 @@ its fp16 variant; those weights are cast to the selected inference precision.
 No downloaded Python, pickle checkpoint fallback or cloud inference is used.
 The base model safety checker, where provided, remains active. Model component
 terms apply separately from RasterMoves' own licence.
+
+All three SD1.5/SDXL workflows can additionally load independently weighted
+ControlNets and IP-Adapter image references. Klein Edit accepts additional
+ordered references using its native image conditioning. See
+[ControlNet and likeness inputs](CONDITIONING.md) for the catalogue, CLI/Python
+contract, matching source geometry, preprocessing and memory policy. Existing
+requests without conditioning retain their original pipelines and defaults.
 
 ## FLUX.1-dev GGUF Q5_K_S (CUDA)
 

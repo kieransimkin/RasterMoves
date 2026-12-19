@@ -61,8 +61,14 @@ hidden += ["diffusers.pipelines.pixart_alpha.pipeline_pixart_alpha",
            "diffusers.models.transformers.pixart_transformer_2d",
            "diffusers.schedulers.scheduling_dpmsolver_multistep", "diffusers.schedulers.scheduling_ddpm"]
 hidden += ["diffusers.loaders.lora_pipeline", "diffusers.loaders.lora_base", "diffusers.loaders.peft",
+           "diffusers.loaders.ip_adapter", "cv2",
+           "diffusers.pipelines.controlnet.pipeline_controlnet",
            "diffusers.pipelines.controlnet.pipeline_controlnet_img2img",
+           "diffusers.pipelines.controlnet.pipeline_controlnet_inpaint",
+           "diffusers.pipelines.controlnet.pipeline_controlnet_sd_xl",
            "diffusers.pipelines.controlnet.pipeline_controlnet_sd_xl_img2img",
+           "diffusers.pipelines.controlnet.pipeline_controlnet_inpaint_sd_xl",
+           "diffusers.models.controlnets.multicontrolnet",
            "diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion",
            "diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion_img2img",
            "diffusers.pipelines.stable_diffusion.pipeline_stable_diffusion_inpaint",
@@ -75,6 +81,7 @@ hidden += ["diffusers.loaders.lora_pipeline", "diffusers.loaders.lora_base", "di
            "diffusers.models.controlnets.controlnet", "diffusers.models.autoencoders.autoencoder_kl",
            "diffusers.models.unets.unet_2d_condition", "diffusers.schedulers.scheduling_ddim",
            "diffusers.schedulers.scheduling_euler_discrete", "transformers.models.clip.modeling_clip",
+           "transformers.models.clip.image_processing_clip",
            "transformers.models.clip.tokenization_clip", "transformers.models.clip.tokenization_clip_fast",
            "onnxruntime", "gdown", "tkinterdnd2", "PIL.ImageTk", "PIL._imagingtk", "PIL._tkinter_finder"]
 binaries = collect_dynamic_libs("onnxruntime")

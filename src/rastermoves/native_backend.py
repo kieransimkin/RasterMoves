@@ -62,6 +62,7 @@ def find_executable(cache=None):
 def native_eligible(options):
     recipe = NATIVE.get(options.model)
     return (recipe is not None and options.mode in recipe.modes and not options.loras
+            and not getattr(options, "controlnets", ()) and not getattr(options, "reference_adapter", None)
             and options.precision == "auto" and options.offload in {"auto", "none"}
             and not (options.negative_prompt.strip() and not recipe.negative)
             and (not options.checkpoint or options.model in {"sd15", "sdxl"}))
