@@ -12,12 +12,14 @@ from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageOps, ImageTk
 
 from . import __version__
-from .diffusion import CLASSES, WORKFLOWS, DiffusionOptions, MODELS, run_diffusion, _check_size
+from .diffusion import (CLASSES, WORKFLOWS, DiffusionOptions, MODELS, run_diffusion, _check_size,
+                        validate_conditioning_inputs)
 from .native_catalog import NATIVE, NATIVE_ONLY, model_description
 from .lightning import LIGHTNING_MODELS
 from .special_diffusion import SPECIAL
 from .native_backend import find_executable
 from .checkpoints import discover_checkpoints, resolve_checkpoint
+from .conditioning_ui import ConditioningDialog, ConditioningState, conditioning_support
 from .errors import UpscaleError, DownloadCancelled
 from .flux import FLUX_MODELS, KLEIN_MODELS, REFERENCE_MODELS, FIXED_GUIDANCE_MODELS, NO_NEGATIVE_PROMPT, flux_spec
 from .lora_ui import LoraPages
@@ -139,6 +141,7 @@ class DiffusionWizard(LoraPages, MaskPages):
         self.restore_guidance = tk.StringVar(root, "4.0")
         self.local_models = {}
         self.init_loras()
+        self.conditioning = ConditioningState()
         self.prompt = ""
         self.negative = tk.StringVar(root)
         self.width = tk.StringVar(root, "512")
@@ -460,6 +463,17 @@ class DiffusionWizard(LoraPages, MaskPages):
             ttk.Label(content, text="Negative prompt (optional)").pack(anchor="w")
             ttk.Entry(content, textvariable=self.negative).pack(fill="x", pady=(3, 8))
         self.page_prompt_loras(parent=content)
+        conditioning = ttk.LabelFrame(content, text="Structural guides and extra references", padding=8)
+        conditioning.pack(fill="x", pady=(0, 8))
+        supported = any(conditioning_support(family, self.mode))
+        retained = bool(self.conditioning.controls or self.conditioning.references)
+        ttk.Button(conditioning, text="ControlNet and reference images…", command=self.edit_conditioning,
+                   state="normal" if supported or retained else "disabled").pack(anchor="w")
+        self.conditioning_summary = ttk.Label(conditioning, text=self.conditioning.summary(), wraplength=740)
+        self.conditioning_summary.pack(anchor="w", pady=(4, 0))
+        if not supported:
+            ttk.Label(conditioning, text="Choose SD1.5/SDXL for ControlNet or IP-Adapter; Klein Edit supports extra references.",
+                      wraplength=740).pack(anchor="w", pady=(4, 0))
         fields = ttk.Frame(content)
         fields.pack(fill="x")
         fields.columnconfigure(1, weight=1)
@@ -572,6 +586,16 @@ class DiffusionWizard(LoraPages, MaskPages):
         if path:
             self.output_parent.set(path)
 
+    def edit_conditioning(self):
+        if self.busy:
+            return
+        family, _ = self.selected_model()
+        def accept(state):
+            self.conditioning = state
+            self.conditioning_summary.configure(text=state.summary())
+        return ConditioningDialog(self.root, self.conditioning, model=family, mode=self.mode,
+                                  backend=self.backend.get(), on_apply=accept)
+
     def save_prompt(self):
         if self.page == "prompt":
             if self.mode == "restore":
@@ -596,6 +620,7 @@ class DiffusionWizard(LoraPages, MaskPages):
         no_negative = family in (*NO_NEGATIVE_PROMPT, *LIGHTNING_MODELS) or (recipe is not None and not recipe.negative)
         fixed = 0.0 if family in LIGHTNING_MODELS else flux_spec(family).guidance if family in FIXED_GUIDANCE_MODELS else recipe.guidance if recipe and recipe.fixed_guidance else None
         reference = family in REFERENCE_MODELS or (family in NATIVE_ONLY and NATIVE[family].reference)
+        conditioning, _ = self.conditioning.request(family, self.mode, self.backend.get())
         return DiffusionOptions(mode=self.mode, model=family,
                                 checkpoint=checkpoint.name if checkpoint else None, prompt=self.prompt,
                                 loras=self.selected_loras(),
@@ -609,7 +634,8 @@ class DiffusionWizard(LoraPages, MaskPages):
                                 backend=self.backend.get(), vram_gb=float(self.vram_gb.get()),
                                 working_edge=int(self.working_edge.get()),
                                 width=int(self.width.get()) if self.mode == "generate" else None,
-                                height=int(self.height.get()) if self.mode == "generate" else None).validate()
+                                height=int(self.height.get()) if self.mode == "generate" else None,
+                                **conditioning).validate()
 
     def page_result(self):
         result_parent = self.body
@@ -696,6 +722,10 @@ class DiffusionWizard(LoraPages, MaskPages):
     def start_run(self):
         from .gui import unique_output_dir
         options = self.options()
+        conditioning_images = ({} if self.mode == "restore" else
+                               self.conditioning.request(options.model, self.mode, options.backend)[1])
+        if self.mode != "restore":
+            validate_conditioning_inputs(options, **conditioning_images)
         if self.mode != "generate" and (self.source is None or not self.source.is_file()):
             raise UpscaleError("Choose an existing input image before running.")
         if self.mode == "repaint" and (self.mask is None or self.source_image is None
@@ -734,7 +764,7 @@ class DiffusionWizard(LoraPages, MaskPages):
             try:
                 path = runner(options, output, source=source, mask=mask_path, cache_dir=self.cache,
                                      offline=offline, strict_checksums=strict, progress=progress,
-                                     cancelled=self.stop.is_set)
+                                     cancelled=self.stop.is_set, **conditioning_images)
                 self.events.put(("success", path))
             except DownloadCancelled as exc:
                 self.events.put(("cancelled", str(exc)))

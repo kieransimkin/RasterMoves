@@ -102,7 +102,7 @@ jobs:
             "$PY" -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.14.1 torchvision==0.29.1
           fi
           WHEEL=$(find dist -maxdepth 1 -name '*.whl' -print -quit)
-          "$PY" -m pip install "${WHEEL}[torch,gui,gdrive,refine,trace]"
+          "$PY" -m pip install "${WHEEL}[torch,gui,gdrive,refine,controlnet,trace]"
           if [ "$EDITION" = cuda ]; then "$PY" -m pip install onnxruntime-gpu==1.30.0; else "$PY" -m pip install onnxruntime==1.30.0; fi
           "$PY" -m pip check
           "$PY" -c "import torch, torchvision; from torchvision import extension; assert extension._has_ops(); print('PyTorch:', torch.__version__, 'CUDA:', torch.version.cuda, 'Torchvision:', torchvision.__version__)"

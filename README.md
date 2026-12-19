@@ -13,7 +13,8 @@ Each model is an independent plugin, normally a small JSON manifest. Shared PyTo
 and ONNX Runtime backends handle architecture loading and inference. Weights are fetched
 from the model's recorded sources only when needed, verified, and cached for later use.
 
-**Version:** 0.6.0. Distribution name: `rastermoves`. See [release setup](docs/RELEASING.md)
+**Source version:** 0.9.0. Distribution name: `rastermoves`. See [releases](https://github.com/kieransimkin/RasterMoves/releases)
+for published builds and [release setup](docs/RELEASING.md)
 for PyPI, TestPyPI, GitHub Releases and container publishing.
 It is an independent implementation, not an official OpenModelDB product.
 
@@ -402,6 +403,76 @@ filename to Diffusers, including in offline mode. Opt-in Civitai trigger discove
 updates only the safetensors metadata header without importing PyTorch,
 preserving the exact tensor payload and using an atomic replacement.
 See [diffusion workflows](docs/DIFFUSION.md#local-lora-adapters).
+
+### ControlNet guides and likeness reference images
+
+Generate, Edit and Repaint accept **multiple independently weighted ControlNet
+guides** with SD1.5 or SDXL, including compatible local checkpoints and LoRAs.
+Each guide has its own conditioning strength and start/end fraction. Choose
+**ControlNet and reference images…** on the desktop prompt page, or use the
+CLI/Python interfaces below. Conditioned runs use Diffusers; Auto selects
+sequential CPU offload on CUDA to reduce resident memory. Explicit `sd.cpp`,
+Vulkan/Metal devices and native VRAM-budget settings reject these inputs.
+
+| Base | Included ControlNet presets |
+| --- | --- |
+| SD1.5 | Canny, depth, OpenPose, lineart, softedge, normals, scribble, segmentation, MLSD, tile, anime lineart |
+| SDXL | Canny, depth, OpenPose, scribble/anyline, tile |
+
+List the exact IDs, model-card links and immutable source revisions without
+downloading weights:
+
+```sh
+rastermoves controlnet-models --family sd15
+rastermoves controlnet-models --json
+rastermoves reference-adapters --json
+python -m pip install -e '.[controlnet]'
+```
+
+The `controlnet` extra includes the existing diffusion runtime and optional
+OpenCV Canny preprocessing. Prepared maps need only the `refine` extra.
+Depth, pose, normals and segmentation inputs must already be the appropriate
+maps; choosing a model does not run a detector. The guide must match the oriented
+source dimensions, or the requested generation dimensions. Guides follow the
+source's crop/resize/padding, including repaint's bounded face/context region.
+
+```sh
+# Preserve structure using a Canny guide calculated from the source photograph.
+rastermoves edit source.png -m sd15 --prompt "A portrait in soft window light" --controlnet sd15-canny source.png --control-preprocessor canny --control-scale 0.7 --control-end 0.8 --device cuda -o guided.png
+
+# Combine independent prepared pose and depth maps.
+rastermoves generate -m sdxl --prompt "A dancer on a theatre stage" --controlnet sdxl-openpose pose.png --controlnet sdxl-depth depth.png --control-scale 0.8 --control-scale 0.5 --device cuda -o dancer.png
+
+# A masked face repair with an independent portrait reference and optional identity LoRA.
+rastermoves repaint source.png --mask face-mask.png -m sd15 --prompt "A natural portrait of the reference person" --reference-image portrait.png --reference-adapter sd15-plus-face --reference-scale 0.6 --lora identity.safetensors 0.8 --device cuda -o repaired.png
+```
+
+Additional **ordered reference images** support two routes: SD1.5/SDXL use
+IP-Adapter Plus or Plus Face (`sd15-plus`, `sd15-plus-face`, `sdxl-plus`,
+`sdxl-plus-face`); Klein Edit uses its own image conditioning and keeps the
+source first, followed by up to eight references. References keep independent
+geometry and never inherit the source's repaint crop. IP-Adapter Plus Face is
+image-based guidance, not a FaceID embedding or a guarantee of exact identity.
+
+```sh
+rastermoves edit source.png -m flux2-klein-4b-q5-k-s --prompt "Keep the scene and match the person in the additional reference images" --reference-image front.png --reference-image profile.png --device cuda -o klein-repair.png
+```
+
+For LikenessForge and other callers, `render()` now accepts paths, open seekable
+streams or Pillow images for `source`, `mask`, `control_images` and
+`reference_images`. Image objects remain outside `DiffusionOptions`, so reports
+contain settings, dimensions and file hashes without embedding private media.
+LikenessForge remains responsible for detection, segmentation, face crops and
+feathered final compositing. Its earlier migration pinned to RasterMoves 0.8.1
+must update that dependency and forward references to use this API; upgrading
+RasterMoves alone does not remove LikenessForge's existing reference restriction.
+See [the complete conditioning guide](docs/CONDITIONING.md) and the runnable
+[face-crop integration example](examples/likeness_conditioning.py).
+
+Model acquisition uses pinned publisher files, project-local caches, offline
+checks and cancellation. Synthetic tests cover routing, image alignment and
+input protection. Full checkpoint quality and memory use on an 8 GB GPU require
+hardware qualification; start with one SD1.5 guide at a 512-pixel working edge.
 
 ## Desktop GUI
 

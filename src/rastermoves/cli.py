@@ -233,7 +233,7 @@ def run(args) -> int:
     if args.command == "restore":
         from .restoration import run_command
         return run_command(args)
-    if args.command in {"generate", "edit", "repaint"}:
+    if args.command in {"generate", "edit", "repaint", "controlnet-models", "reference-adapters"}:
         from .diffusion import run_command
         return run_command(args)
     if args.command == "video":
