@@ -1,5 +1,7 @@
 # Generative refinement — RasterMoves 0.3.0
 
+**Important large-image recipe:** [Very large upscales with prompted detail in-fill](VERY_LARGE_PROMPTED_INFILL.md) records the proven 8K overlap/structure settings and the separately calibrated 16K streaming workflow.
+
 ## What this release implements
 
 Two native Diffusers image-to-image workflows, `sd15-tile` and `sdxl-tile`, use a
