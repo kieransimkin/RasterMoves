@@ -1013,3 +1013,7 @@ process exit code are the verification evidence.
 
 
 Developer setup: see [cross-platform repository hygiene](docs/repository-hygiene.md).
+
+### Model acquisition progress
+
+The existing download progress callback now reports waiting for a model cache lock (with elapsed time and no invented byte total), including while another process is acquiring weights. Cancellation and verified-cache semantics remain intact.

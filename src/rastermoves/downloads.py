@@ -100,15 +100,21 @@ class Downloader:
     @contextmanager
     def _locked(self, path):
         lock = FileLock(str(path) + ".lock", timeout=600)
-        if not self.cancelled:
+        if not self.cancelled and not self.progress:
             with lock:
                 yield
             return
-        deadline = time.monotonic() + 600
+        started = time.monotonic()
+        deadline = started + 600
+        next_report = started
         while True:
             self._check_cancelled()
+            now = time.monotonic()
+            if now >= next_report:
+                self._progress(0, None, f"waiting for model download lock ({now-started:.0f}s elapsed)")
+                next_report = now + 10
             try:
-                lock.acquire(timeout=0.1)
+                lock.acquire(timeout=min(0.1, max(0, deadline-now)))
                 break
             except Timeout:
                 if time.monotonic() >= deadline:
