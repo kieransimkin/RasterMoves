@@ -269,3 +269,25 @@ def test_gdrive_observes_provider_temp_file_without_counting_old_partials(tmp_pa
     assert dl.get(resource).read_bytes() == blob
     assert any(n == 100 for n, _, _ in seen)
     assert old.is_file()  # Unrelated retained transfer evidence remains untouched.
+
+
+def test_waiting_for_model_lock_reports_progress_before_cancel(tmp_path, weight_data):
+    import threading
+    from filelock import FileLock
+    from rastermoves.errors import DownloadCancelled
+    _, resource = weight_data
+    cancelled = threading.Event()
+    events = []
+    def progress(done, total, label):
+        events.append((done, total, label))
+        if "waiting for model download lock" in label:
+            cancelled.set()
+    downloader = Downloader(tmp_path, progress=progress, cancelled=cancelled.is_set)
+    target = downloader.target(resource)
+    target.parent.mkdir(parents=True)
+    with FileLock(str(target) + ".lock"):
+        with pytest.raises(DownloadCancelled):
+            downloader.get(resource)
+    assert events[0][0:2] == (0, None)
+    assert "elapsed" in events[0][2]
+    assert not target.exists()
