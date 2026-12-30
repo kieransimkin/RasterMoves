@@ -10,7 +10,8 @@ from PIL import Image, ImageFilter
 
 from ..errors import UpscaleError
 from ..tracing import span
-from ..moves import bitmap_job, publish_bitmap
+from ..moves import bitmap_job
+from ..notifications import publish_bitmap
 from .specs import RefineOptions
 
 

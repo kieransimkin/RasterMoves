@@ -163,7 +163,7 @@ def self_test(project: Path, report: Path, *, gui=False, screenshot: Path | None
             "numpy", "huggingface-hub", "diffusers", "transformers", "accelerate", "peft", "gguf", "sentencepiece", "gdown", "tkinterdnd2", "av")}
         from danceflow_vibeflow import __version__ as vibeflow_version
         from danceflow_vibeflow.tray_icon import SIZES, load_frames
-        assert version("danceflow-vibeflow") == vibeflow_version == "0.3.0"
+        assert version("danceflow-vibeflow") == vibeflow_version == "0.3.4"
         for size in SIZES:
             assert next(load_frames(size)).size == (size, size)
         result["packages"]["danceflow-vibeflow"] = vibeflow_version

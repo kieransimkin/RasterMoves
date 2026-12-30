@@ -4,6 +4,20 @@ import pytest
 
 from rastermoves.refinement import overscan as o
 from rastermoves.errors import UpscaleError
+from danceflow_vibeflow.cues import publish_cue as real_publish_cue
+
+
+@pytest.fixture(autouse=True)
+def fake_notifications(monkeypatch):
+    from rastermoves import moves
+    from danceflow_vibeflow import cues
+    messages, bitmaps, starts = [], [], []
+    monkeypatch.setattr(moves,"ensure_service",lambda **_kw: starts.append(True))
+    monkeypatch.setattr(moves,"has_subscribers",lambda **_kw:True)
+    monkeypatch.setattr(moves,"publish_bitmap",lambda image,stage,**fields:
+                        bitmaps.append((image.size,image.tobytes(),stage,fields)))
+    monkeypatch.setattr(cues,"publish_cue",lambda **fields: messages.append(fields))
+    return messages,bitmaps,starts
 
 
 def test_registered_rectangle():
@@ -37,6 +51,9 @@ def fake(tmp_path,monkeypatch):
     monkeypatch.setattr(o,"turbo_identity",lambda *_:inventory)
     def structure(parent,geo,opts,cache,progress):
         calls.append("structure")
+        # Production native SPAN/Refiner use the same policy for previews.
+        from rastermoves.notifications import publish_bitmap
+        publish_bitmap(parent,"tile")
         return parent.resize(tuple(geo.to_dict()["output_size"])),{"kind":"whole-field-sd15-canny-registered-transport"}
     monkeypatch.setattr(o,"_native_structure",structure)
     class Predictor:
@@ -174,3 +191,113 @@ def test_passing_clipped_output_is_not_reprojected():
         assert qa["band_energy_fraction"]>=.90 and qa["clipped_channel_fraction"]>.40
         assert "gamut_projection" not in qa
         assert hashlib.sha256(result.tobytes()).hexdigest()=="37331dbefd7355000053d90e0fdb8e5dc2463b6db49400fa353c003b093f3ab4"
+
+
+def test_native_notification_acceptance_and_checkpoint(fake,fake_notifications,monkeypatch):
+    from danceflow_vibeflow import cues
+    if not hasattr(cues,"checked_progress"):
+        pytest.skip("progress card API requires VibeFlow 0.3.4")
+    messages,bitmaps,starts=fake_notifications
+    src,work,geo,opts,root,calls=fake
+    o.run_overscan_layer(src,work,geo,opts,turbo_root=root,max_new_tiles=1)
+    assert not bitmaps and starts
+    group1=[x["progress"] for x in messages]
+    assert len({x["update_id"] for x in group1})==1
+    assert group1[-1]["state"]=="completed" and group1[-1]["value"]==1 and group1[-1]["maximum"]==2
+    assert "layer incomplete" in messages[-1]["summary"]
+    messages.clear()
+    # Observe the exact publication boundary, not an unsealed preview.
+    from rastermoves import moves
+    publish=moves.publish_bitmap
+    def check_sealed(image,stage,**fields):
+        assert (work/"final.json").is_file()
+        publish(image,stage,**fields)
+    monkeypatch.setattr(moves,"publish_bitmap",check_sealed)
+    r=o.run_overscan_layer(src,work,geo,opts,turbo_root=root,resume=True)
+    assert r["status"]=="accepted" and len(bitmaps)==1
+    with Image.open(work/"nominal.png") as nominal:
+        assert bitmaps[0][:3]==(nominal.size,nominal.tobytes(),"final")
+    assert bitmaps[0][3]["stream"]=="accepted_nominal"
+    group2=[x["progress"] for x in messages]
+    assert len({x["update_id"] for x in group2})==1
+    assert group2[0]["update_id"]!=group1[0]["update_id"]
+    assert [x["revision"] for x in group2]==sorted({x["revision"] for x in group2})
+    assert group2[-1]["state"]=="completed" and group2[-1]["value"]==2
+    assert all(x["producer"]=="RasterMoves" for x in messages)
+    assert not any(str(src) in repr(x) or str(work) in repr(x) for x in messages)
+    assert o.run_overscan_layer(src,work,geo,opts,turbo_root=root,resume=True)==r
+    assert len(bitmaps)==1
+
+
+def test_legacy_producer_fallback_and_no_subscriber(fake,fake_notifications,monkeypatch):
+    from danceflow_vibeflow import cues
+    from rastermoves import moves
+    monkeypatch.delattr(cues,"checked_progress",raising=False)
+    monkeypatch.setattr(moves,"has_subscribers",lambda **kw:False)
+    src,work,geo,opts,root,calls=fake
+    messages,bitmaps,starts=fake_notifications
+    r=o.run_overscan_layer(src,work,geo,opts,turbo_root=root)
+    assert r["status"]=="accepted" and starts and not bitmaps
+    assert len(messages)==2 and all("progress" not in m for m in messages)
+    assert messages[-1]["details"]["status"]=="completed"
+
+
+def test_transport_unavailable_does_not_affect_acceptance(fake,monkeypatch):
+    from danceflow_vibeflow import cues
+    from rastermoves import moves
+    def unavailable(*a,**k):
+        raise OSError("private socket path")
+    monkeypatch.setattr(cues,"publish_cue",unavailable)
+    monkeypatch.setattr(moves,"publish_bitmap",unavailable)
+    src,work,geo,opts,root,calls=fake
+    assert o.run_overscan_layer(src,work,geo,opts,turbo_root=root)["status"]=="accepted"
+
+
+def test_progress_failure_is_terminal_not_accepted(fake,fake_notifications):
+    src,work,geo,opts,root,calls=fake
+    messages,bitmaps,starts=fake_notifications
+    with pytest.raises(UpscaleError):
+        o.run_overscan_layer(src,work,geo,opts,turbo_root=root,max_new_tiles=0)
+    assert not bitmaps
+    assert messages[-1].get("progress",{}).get("state",messages[-1].get("details",{}).get("status"))=="failed"
+
+
+def test_progress_coalesces_fast_tiles(fake_notifications,monkeypatch):
+    from rastermoves import notifications as n
+    from danceflow_vibeflow import cues
+    if not hasattr(cues,"checked_progress"):
+        pytest.skip("progress card API requires VibeFlow 0.3.4")
+    monkeypatch.setattr(n.time,"monotonic",lambda:0.)
+    notice=n.OverscanProgress()
+    for count in range(101):
+        notice.tiles(count,100)
+    messages,_,_=fake_notifications
+    assert len(messages)==21
+    assert [x["progress"]["value"] for x in messages]==list(range(0,101,5))
+
+
+def test_actual_released_cue_schema_with_fake_queue(fake_notifications,monkeypatch):
+    from danceflow_vibeflow import cues
+    from rastermoves import notifications as n
+    if not hasattr(cues,"checked_progress"):
+        pytest.skip("progress card API requires VibeFlow 0.3.4")
+    events=[]
+    class FakeQueue:
+        unfinished_tasks=0
+        def put_nowait(self,event):
+            events.append(event)
+    class FakeWorker:
+        def is_alive(self):
+            return True
+    monkeypatch.setattr(cues,"publish_cue",real_publish_cue)
+    monkeypatch.setattr(cues,"_queue",FakeQueue())
+    monkeypatch.setattr(cues,"_worker",FakeWorker())
+    monkeypatch.delenv("VIBEFLOW_CUES",raising=False)
+    job=n.OverscanProgress()
+    job.emit("Preparing registered layer")
+    job.tiles(2,3)
+    job.emit("Stopped at checkpoint",state="completed")
+    assert len(events)==3
+    assert all(cues.checked_content(e)==e for e in events)
+    assert [e["details"]["progress"]["revision"] for e in events]==[0,1,2]
+    assert events[-1]["details"]["progress"]["value"]==2

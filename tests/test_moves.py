@@ -13,7 +13,7 @@ def test_legacy_import_is_the_released_module(module):
 
 def test_exact_release():
     from danceflow_vibeflow import __version__
-    assert __version__ == version("danceflow-vibeflow") == "0.3.0"
+    assert __version__ == version("danceflow-vibeflow") == "0.3.4"
 
 
 def test_shared_service_and_context(monkeypatch):
@@ -48,6 +48,8 @@ def test_rastermoves_owns_service_and_uses_shared_tray(monkeypatch, tmp_path, au
     monkeypatch.setattr(canonical, "_service", None)
     monkeypatch.setattr(canonical, "_failed", False)
     monkeypatch.setattr(canonical, "registry_dir", lambda: tmp_path)
+    # 0.3.4 retains separate legacy-compatible tray election state.
+    monkeypatch.setattr(canonical, "election_dir", lambda: tmp_path / "election")
     monkeypatch.setattr(canonical.MovesService, "start", start)
     monkeypatch.setattr(moves_supervisor, "TrayMonitor", Monitor)
     monkeypatch.delenv("VIBEFLOW_MOVES", raising=False)
@@ -63,7 +65,7 @@ def test_rastermoves_owns_service_and_uses_shared_tray(monkeypatch, tmp_path, au
     assert len(monitors) == int(autostart)
     if autostart:
         assert service.tray_monitor is monitors[0]
-        assert service.tray_monitor.directory == tmp_path
+        assert service.tray_monitor.directory == tmp_path / "election"
     else:
         assert service.tray_monitor is None
 

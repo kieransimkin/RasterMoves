@@ -2,7 +2,7 @@
 
 RasterMoves delegates the service to its pinned release of [VibeFlow](https://github.com/kieransimkin/VibeFlow). It starts one Socket.IO 5 (Socket.IO protocol v5 / Engine.IO v4)
 server with the RasterMoves producer identity per process, not per model or job. Other
-DanceFlow producers in the same process use their own endpoints. VibeFlow 0.3.0
+DanceFlow producers in the same process use their own endpoints. VibeFlow 0.3.4
 retains the legacy RasterMoves endpoint names and shared tray supervision. The CLI and desktop start it at entry;
 Python callers start it on their first bitmap-producing operation. It listens
 only on local IPC, never on a TCP port. A failure to start is logged and does

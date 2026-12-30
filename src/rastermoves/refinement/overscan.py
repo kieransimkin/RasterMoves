@@ -19,6 +19,8 @@ from .. import __version__
 from ..downloads import sha256_file
 from ..errors import UpscaleError
 from ..network import atomic_json
+from ..moves import bitmap_job
+from ..notifications import OverscanProgress, suppress_intermediate_bitmaps
 from ..pipeline import Upscaler
 from ..temporary import TemporaryDirectory
 from .api import Refiner, digest, save_image, _image_digest
@@ -422,6 +424,7 @@ def _verified_tile(root, row, structure, plan_sha, inventory):
     return intent,receipt
 
 
+@bitmap_job("overscan_layer")
 def run_overscan_layer(parent_path, workspace, geometry: OverscanGeometry, options: OverscanOptions,
                        *, turbo_root, cache_dir=None, resume=False, max_new_tiles=None,
                        progress: Callable[[str],None] | None=None):
@@ -431,6 +434,29 @@ def run_overscan_layer(parent_path, workspace, geometry: OverscanGeometry, optio
     is preserved and fails closed (no silent replay). The caller may deliberately
     bound the number of new tiles and resume in a fresh process.
     """
+    notice = OverscanProgress()
+    notice.emit("Preparing registered overscan layer")
+    try:
+        result = _run_overscan_layer(parent_path, workspace, geometry, options, turbo_root=turbo_root,
+                                     cache_dir=cache_dir, resume=resume, max_new_tiles=max_new_tiles,
+                                     progress=progress, notice=notice)
+    except KeyboardInterrupt:
+        notice.emit("Overscan invocation cancelled; no new accepted layer reported", state="cancelled")
+        raise
+    except Exception:
+        notice.emit("Overscan invocation failed; no new accepted layer reported", state="failed")
+        raise
+    if result["status"] == "incomplete":
+        notice.emit(f"Checkpoint saved: {result['completed_tiles']}/{result['total_tiles']} tiles; layer incomplete",
+                    state="completed")
+    else:
+        notice.emit("Registered nominal crop accepted" if notice.produced else
+                    "Existing accepted nominal crop verified; no regeneration", state="completed")
+    return result
+
+
+def _run_overscan_layer(parent_path, workspace, geometry, options, *, turbo_root, cache_dir,
+                        resume, max_new_tiles, progress, notice):
     options.validate(geometry)
     if max_new_tiles is not None and (type(max_new_tiles) is not int or max_new_tiles < 1):
         raise UpscaleError("max_new_tiles must be a positive integer.")
@@ -483,7 +509,9 @@ def run_overscan_layer(parent_path, workspace, geometry: OverscanGeometry, optio
                 raise UpscaleError("Whole-field native receipt mismatch.")
         else:
             _record(ip,intent)
-            transformed,report=_native_structure(parent,geometry,options,cache_dir,progress)
+            notice.emit("Generating whole-field ControlNet structure")
+            with suppress_intermediate_bitmaps():
+                transformed,report=_native_structure(parent,geometry,options,cache_dir,progress)
             with transformed:
                 if transformed.size!=size or transformed.mode!="RGB":
                     raise UpscaleError("Whole-field stage returned invalid geometry.")
@@ -497,6 +525,7 @@ def run_overscan_layer(parent_path, workspace, geometry: OverscanGeometry, optio
             raise UpscaleError("Unsafe tile directory.")
         with _read_image(workspace,receipt["artifact"],size) as structure:
             rows=plan["tiles"]
+            notice.tiles(0,len(rows))
             matches=[]
             backend=None
             new_count=0
@@ -526,6 +555,7 @@ def run_overscan_layer(parent_path, workspace, geometry: OverscanGeometry, optio
                         new_count+=1
                     if tr is not None:
                         matches.append((row,tr))
+                        notice.tiles(len(matches),len(rows))
             finally:
                 if backend is not None:
                     backend.close()
@@ -551,6 +581,7 @@ def run_overscan_layer(parent_path, workspace, geometry: OverscanGeometry, optio
                 return result
             if any((workspace/name).exists() for name in ("full.png","nominal.png")):
                 raise UpscaleError("Incomplete final publication; preserve artifacts, no overwrite.")
+            notice.emit("Assembling verified tiles and checking high-frequency detail")
             if progress:
                 progress("Assemble verified overlapping tiles and transfer only the registered high-frequency band")
             w,h=size
@@ -581,4 +612,5 @@ def run_overscan_layer(parent_path, workspace, geometry: OverscanGeometry, optio
                         "full":full_artifact,"nominal":nominal_artifact,"detail_qa":qa,
                         "warning":"Generative detail is plausible synthesis, not recovered ground truth."}
                 _record(final_path,result)
+                notice.accepted_bitmap(full,geo["nominal_crop"])
                 return result

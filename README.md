@@ -40,9 +40,9 @@ python examples/watch_moves.py live-bitmaps
 
 The desktop monitor is now [VibeFlow](https://github.com/kieransimkin/VibeFlow), an independent
 [DanceFlow](https://kieransimkin.co.uk/danceflow/) application. RasterMoves imports the exact
-released `danceflow-vibeflow==0.3.0` package and starts the account-wide tray automatically.
-RasterMoves retains its own producer identity and PID-specific endpoint; VibeFlow 0.3.0
-adds the animated tray and a separate Pondle history for Potbot reasoning results.
+released `danceflow-vibeflow==0.3.4` package and starts the account-wide tray automatically.
+RasterMoves retains its own producer identity and PID-specific endpoint; VibeFlow 0.3.4
+provides reusable progress cards alongside the animated tray and separate Pondle history.
 RasterMoves continues to publish bitmap `moves`, not Pondles.
 Install the verified release before migrating RasterMoves. To start it manually:
 
@@ -1039,6 +1039,15 @@ rastermoves --cache-dir ./models overscan-layer parent.png -o depth-01 \
   --detail-prompt "fine etched lines and tiny geometric ornament" \
   --turbo-root ./models/sd-turbo --device cuda:0
 ```
+
+The native API and CLI report one VibeFlow progress card per real invocation,
+with measured, coalesced verified tile counts. A newly accepted nominal crop
+is published once, after the final receipt is written. Nested structure previews
+are suppressed for this workflow to avoid duplicate tile popups; cached
+acceptance is verified without republishing the bitmap. Headless
+`VIBEFLOW_AUTOSTART=0` retains the producer socket. Use a matching VibeFlow
+0.3.4 tray: earlier running trays with a different registry cannot discover the
+new producer, and notification publication is best-effort, not delivery proof.
 
 Use `--dry-run` to validate geometry without inference; `--max-new-tiles N`
 and `--resume` to continue only completed, verified tile boundaries in the

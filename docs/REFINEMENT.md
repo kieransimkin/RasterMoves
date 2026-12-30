@@ -454,3 +454,22 @@ structure, tile cache, final full image and nominal crop.
 The reference recipe was validated in the originating real render; this
 reusable implementation has separate model-free regression/integration
 tests, not an additional GPU run or pixel-exact match to that render.
+
+
+### Native notifications
+
+One VibeFlow 0.3.4 progress card reports the actual invocation's whole-field
+stage, verified tile counts and final assembly/acceptance. An intentionally
+bounded successful invocation ends with the real partial count and explicit
+"incomplete/checkpoint" summary; a later resume has a new operation ID.
+Failures/cancellations report terminal state, never manufactured completion.
+The new accepted nominal crop is published once after the final receipt, with
+no per-tile bitmap flood, repeated cache notification, or display-blend
+preview. A workflow caller registering the nominal image should use the
+nominal world bounds in its workflow scope. The IPC endpoint remains active
+in headless mode; tray auto-start is separately controlled by
+`VIBEFLOW_AUTOSTART=0`. Notification transport or subscriber failure does not
+invalidate image receipts. Older source-development producer APIs get only
+ordinary start/terminal CUEs; upgrade producer and tray to matching 0.3.4
+for live progress cards and registry compatibility. No tray is restarted by
+the overscan operation.

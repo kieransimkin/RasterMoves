@@ -23,7 +23,8 @@ from .specs import ModelSpec
 from .tiling import upscale_array
 from .randomness import validate_seed, seed_behavior
 from .tracing import current_trace, span, traced
-from .moves import bitmap_job, publish_bitmap
+from .moves import bitmap_job
+from .notifications import publish_bitmap
 
 DEFAULT_MODEL = "4x-realesr-general-x4v3"
 log = logging.getLogger(__name__)

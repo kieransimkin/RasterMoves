@@ -21,7 +21,8 @@ from ..errors import UpscaleError
 from ..network import atomic_json
 from ..pipeline import Upscaler, _high_bit_depth, _prepare
 from ..tracing import current_trace, event, span
-from ..moves import bitmap_job, publish_bitmap
+from ..moves import bitmap_job
+from ..notifications import publish_bitmap
 from .diffusers_backend import runtime_versions
 from .specs import RefineOptions, get_spec
 from .tiles import protection_mask, refine_tiles

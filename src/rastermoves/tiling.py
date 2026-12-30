@@ -9,7 +9,8 @@ import numpy as np
 from .errors import BackendOOM, UpscaleError
 from .randomness import seed_behavior, tile_seed
 from .tracing import event, span, traced
-from .moves import bitmap_job, publish_bitmap
+from .moves import bitmap_job
+from .notifications import publish_bitmap
 
 log = logging.getLogger(__name__)
 
