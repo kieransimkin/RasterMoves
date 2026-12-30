@@ -16,7 +16,6 @@ import numpy as np
 from PIL import Image
 
 from .. import __version__
-from ..conditioning import ControlNetSelection
 from ..downloads import sha256_file
 from ..errors import UpscaleError
 from ..network import atomic_json
@@ -282,6 +281,7 @@ def _json(path):
 
 
 def _native_structure(parent, geo, options, cache_dir, progress):
+    from ..conditioning import ControlNetSelection
     size = tuple(geo.to_dict()["output_size"])
     work_size = _grid_size(parent.size, options.structure_edge)
     if progress:

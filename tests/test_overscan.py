@@ -108,3 +108,12 @@ def test_actual_cpu_flow_registered_rectangular():
             assert min(qa["bidirectional_consistency"])>.99
             assert qa["inherited_edge_recall"]>.95
             assert qa["lowfrequency_mean_luma_error"]<4
+
+
+@pytest.mark.parametrize("module", ["rastermoves.conditioning","rastermoves.pipeline","rastermoves.cli"])
+def test_import_order_and_lazy_public_api(module):
+    import subprocess,sys
+    subprocess.run([sys.executable,"-B","-c",
+        f"import {module}; from rastermoves.refinement import OverscanGeometry, OverscanOptions, run_overscan_layer; "
+        "import sys; assert not any(n in sys.modules for n in ('torch','diffusers','transformers','accelerate'))"],
+        check=True)
