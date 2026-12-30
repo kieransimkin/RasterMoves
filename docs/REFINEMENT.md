@@ -390,3 +390,58 @@ positive text strengths. Unset values inherit `1 − prompt_mix` and
 to the encoder's empty positive prompt; they are not renormalized. This
 allows both to rise together, or both to drop to zero, without changing CFG,
 negative conditioning, or img2img denoising strength.
+
+## Registered overscan zoom
+
+The explicit `overscan-layer` command and
+`rastermoves.refinement.run_overscan_layer` API own one doubling. Provide
+previous accepted nominal RGB, normalized parent world bounds **xywh**,
+parent zoom, and distinct structure/detail prompts. Both nominal dimensions
+must be even and at least 64. The full output is twice each nominal dimension
+and covers exactly the parent's nominal bounds. Its central pixel crop
+`[w/2,h/2,3w/2,3h/2]` covers the centered half-width/half-height world bounds.
+Only that unblended crop is the next parent. No display blend is an input.
+
+* **Structure:** a single aligned SD1.5 Canny ControlNet img2img field
+  (Canny 30/90, conditioning 1.2, strength .15, DDIM 20 configured / 3
+  executed, guidance 4.5, native ControlNet forwards recorded). Explicit
+  Canny replaces default Tile, never attached to SD-Turbo. Exact CPU
+  `4x-SPANkendata` ONNX transport upscales both the prior and generated
+  structure; a bidirectional TV-L1 flow confidence gate registers inherited
+  fine detail across the whole field. The structure records flow metrics
+  and refuses insufficient bidirectional consistency.
+* **Detail:** the exact published `stabilityai/sd-turbo` FP16 snapshot
+  revision `b261bac6fd2cf515557d5d0707481eafa0485ec2` (12 pinned files).
+  Native img2img with prompt embedding interpolation .8, strength .5,
+  two configured / one active timestep 499, guidance zero, explicit CUDA.
+  Default overlapping 800px tiles / 192px overlap, deterministic coordinate
+  seeds on the same frozen structure. The native SD-Turbo snapshot has no
+  safety checker; no checker is removed, and any native safety flag aborts.
+* **Acceptance:** normalized overlap blending precedes rectangular FFT
+  filtering. Only a smoothly tapered new spatial band at .25–.4 cycles
+  per output pixel is transferred onto structure, gain 1.35. A Hann-windowed
+  luminance residual must have at least 90% energy in that band and at least
+  12/16 regions RMS ≥ .5. Generative detail is plausible synthesis, not
+  recovered ground truth. Numerical gates do not prove subjective quality.
+
+Keep local model files in the owning project's model cache. No automatic
+downloads, remote code, or model/CPU diffusion fallback. The local SD-Turbo
+snapshot must match every pinned file. Install `rastermoves[overscan]` for
+the optional dependencies. Large rectangular output/overlap/FFT buffers
+also consume host RAM; tile size limits diffusion work, not full-canvas RAM.
+
+The dedicated output directory has immutable `plan.json`, one
+`structure.intent.json` and `structure.receipt.json`, per-tile intent,
+PNG and terminal receipt, then `full.png`, `nominal.png`, and final
+acceptance `final.json`. Parent bytes and pixels, exact config and model
+identity are checked before resume; reused images are verified against
+raw and pixel hashes. `--max-new-tiles` is a bounded clean checkpoint
+mechanism, not a retry policy. A crash after intent and before matching
+terminal is not safely replayable: preserve that workspace and start a new
+explicit job if appropriate. Never treat a partially populated workspace as
+accepted. Retain only one workspace per needed depth; each contains the
+structure, tile cache, final full image and nominal crop.
+
+The reference recipe was validated in the originating real render; this
+reusable implementation has separate model-free regression/integration
+tests, not an additional GPU run or pixel-exact match to that render.

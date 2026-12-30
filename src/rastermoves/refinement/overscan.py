@@ -1,0 +1,540 @@
+"""Registered 2× overscan generation: whole-field structure, then resumable high-band detail.
+
+No prior/future display blend is an input. Geometry is caller-owned, not inferred from pixels.
+The optional new workflow never changes the existing upscale/refine defaults.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import json
+import math
+from pathlib import Path
+from typing import Callable
+
+from filelock import FileLock
+import numpy as np
+from PIL import Image
+
+from .. import __version__
+from ..conditioning import ControlNetSelection
+from ..downloads import sha256_file
+from ..errors import UpscaleError
+from ..network import atomic_json
+from ..pipeline import Upscaler
+from ..temporary import TemporaryDirectory
+from .api import Refiner, digest, save_image, _image_digest
+from .diffusers_backend import runtime_versions
+from .overscan_turbo import TurboDetail, identity as turbo_identity
+from .specs import RefineOptions
+from .tiles import positions, tile_seed, _weight
+
+SCHEMA = "rastermoves.registered-overscan/v1"
+SPAN_MODEL = "4x-SPANkendata"
+SPAN_SHA256 = "7478c40953a5902efd785ef1fe8e07a8bb7e7ee9b1977273550813ceefae6348"
+CANNY_SHA256 = "9ed3a7f834aca0d2b26f9c7f186b3ee29465de1d13e152459e8c9cbb25a0c0bc"
+LUMA = np.array([.2126, .7152, .0722], dtype=np.float32)
+
+
+@dataclass(frozen=True)
+class OverscanGeometry:
+    """One doubling, normalized xywh world coordinates; full region is previous nominal."""
+    parent_zoom: float
+    parent_nominal_bounds: tuple[float, float, float, float]
+    nominal_size: tuple[int, int]
+
+    def validate(self):
+        if len(self.nominal_size) != 2 or any(type(n) is not int or n < 64 or n % 2
+                                               for n in self.nominal_size):
+            raise UpscaleError("Overscan nominal dimensions must be even integers >=64.")
+        if type(self.parent_zoom) not in (int, float) or not math.isfinite(self.parent_zoom) or self.parent_zoom <= 0:
+            raise UpscaleError("Parent zoom must be positive and finite.")
+        if not math.isfinite(self.parent_zoom * 2):
+            raise UpscaleError("Child zoom exceeds finite geometry.")
+        if len(self.parent_nominal_bounds) != 4 or any(type(n) not in (int, float) or not math.isfinite(n)
+                                                      for n in self.parent_nominal_bounds):
+            raise UpscaleError("Parent normalized bounds must be finite xywh.")
+        x, y, w, h = self.parent_nominal_bounds
+        if w <= 0 or h <= 0 or x < 0 or y < 0 or x+w > 1 or y+h > 1:
+            raise UpscaleError("Parent bounds must lie within the normalized world.")
+        return self
+
+    def to_dict(self):
+        self.validate()
+        x, y, w, h = self.parent_nominal_bounds
+        nw, nh = self.nominal_size
+        return {"parent_zoom": self.parent_zoom, "zoom": self.parent_zoom*2,
+                "parent_nominal_bounds": list(self.parent_nominal_bounds),
+                "full_bounds": list(self.parent_nominal_bounds),
+                "nominal_bounds": [x+w/4, y+h/4, w/2, h/2],
+                "nominal_size": [nw, nh], "output_size": [2*nw, 2*nh],
+                "nominal_crop": [nw//2, nh//2, 3*nw//2, 3*nh//2]}
+
+
+@dataclass(frozen=True)
+class OverscanOptions:
+    """Recipe defaults reproduce the validated Canny + SD-Turbo separation."""
+    structure_prompt: str
+    detail_prompt: str
+    seed: int = 2047
+    structure_edge: int = 768
+    detail_tile: int = 800
+    detail_overlap: int = 192
+    detail_prompt_weight: float = .8
+    detail_gain: float = 1.35
+    flow_edge: int = 384
+    max_output_mp: float = 64.
+    device: str = "cuda"
+    turbo_offload: str = "model"
+
+    def validate(self, geo: OverscanGeometry):
+        geo.validate()
+        if any(not isinstance(v, str) or not v.strip() for v in (self.structure_prompt, self.detail_prompt)):
+            raise UpscaleError("Supply distinct non-empty structure and detail prompts.")
+        if type(self.seed) is not int or not 0 <= self.seed < 2**63:
+            raise UpscaleError("Overscan seed must be an integer in [0, 2**63).")
+        if type(self.structure_edge) is not int or not 64 <= self.structure_edge <= 1024:
+            raise UpscaleError("Whole-field working edge must be 64–1024 pixels.")
+        if type(self.flow_edge) is not int or not 64 <= self.flow_edge <= 512:
+            raise UpscaleError("Flow grid edge must be 64–512.")
+        if (type(self.detail_tile) is not int or self.detail_tile < 64 or self.detail_tile % 8
+                or type(self.detail_overlap) is not int or not 0 < self.detail_overlap < self.detail_tile):
+            raise UpscaleError("Detail requires overlapping tiles, tile multiples of 8 and positive overlap.")
+        if any(type(x) not in (int, float) or not math.isfinite(x) for x in
+               (self.detail_prompt_weight, self.detail_gain, self.max_output_mp)):
+            raise UpscaleError("Overscan weights and output limit must be finite.")
+        if not 0 < self.detail_prompt_weight <= 1 or not 0 < self.detail_gain <= 4 or self.max_output_mp <= 0:
+            raise UpscaleError("Detail weight/gain and output limit must be positive and bounded.")
+        if not (self.device == "cuda" or self.device.startswith("cuda:") and self.device[5:].isdigit()):
+            raise UpscaleError("Specify CUDA for native structure/detail; no CPU fallback.")
+        if self.turbo_offload not in {"none", "model", "sequential"}:
+            raise UpscaleError("Invalid SD-Turbo offload policy.")
+        if math.prod(geo.to_dict()["output_size"]) > self.max_output_mp*1e6:
+            raise UpscaleError("Overscan output exceeds pixel limit.")
+        return self
+
+
+def _grid_size(size, edge):
+    w, h = size
+    scale = min(1., edge / max(w, h))
+    return max(8, round(w * scale)), max(8, round(h * scale))
+
+
+def _resize_array(a, size):
+    # Float luminance, not encoded/color-managed data.
+    with Image.fromarray(np.asarray(a, np.float32)) as im:
+        with im.resize(size, Image.Resampling.BILINEAR) as out:
+            return np.asarray(out, np.float32).copy()
+
+
+def _flow(source, target, edge):
+    from scipy.ndimage import gaussian_filter as G, map_coordinates
+    from skimage.registration import optical_flow_tvl1
+
+    gw, gh = _grid_size((source.shape[1], source.shape[0]), edge)
+
+    def local(a):
+        t = G(_resize_array(a @ LUMA, (gw, gh)), 1)
+        dev = t - G(t, 11)
+        return np.clip(.5 + dev / (20 + 4*G(abs(dev), 7)), 0, 1).astype(np.float32)
+
+    a, b = local(source), local(target)
+    v, u = optical_flow_tvl1(b, a, attachment=14, tightness=.3, num_warp=6,
+                             num_iter=12, prefilter=True)
+    iv, iu = optical_flow_tvl1(a, b, attachment=14, tightness=.3, num_warp=6,
+                               num_iter=12, prefilter=True)
+    gy, gx = np.indices(v.shape, dtype=np.float32)
+    iy = map_coordinates(iv, (gy+v, gx+u), order=1, mode="nearest")
+    ix = map_coordinates(iu, (gy+v, gx+u), order=1, mode="nearest")
+    error = np.hypot(v+iy, u+ix)
+    ry = map_coordinates(v, (gy+iv, gx+iu), order=1, mode="nearest")
+    rx = map_coordinates(u, (gy+iv, gx+iu), order=1, mode="nearest")
+    reverse_error = np.hypot(iv+ry, iu+rx)
+    return v, u, error, reverse_error
+
+
+def transport_structure(source: Image.Image, target: Image.Image, *, flow_edge=384):
+    """Transport inherited high band to the global generation with a flow confidence gate.
+
+    The accepted whole-field generation defines the geometry; inherited fine detail is
+    warped from the original parent baseline, not pasted as a central rectangle.
+    """
+    from scipy.ndimage import gaussian_filter as G, map_coordinates
+    if source.size != target.size or source.mode != "RGB" or target.mode != "RGB":
+        raise UpscaleError("Registered transport requires equal-size opaque RGB images.")
+    old, new = np.asarray(source, np.float32), np.asarray(target, np.float32)
+    v, u, err, rev = _flow(old, new, flow_edge)
+    h, w = old.shape[:2]
+    gh, gw = v.shape
+    y, x = np.indices((h, w), dtype=np.float32)
+    # Rectangular, exact endpoint grid; scale components independently.
+    yy = np.clip(y + _resize_array(v, (w, h)) * h / gh, 0, h-1)
+    xx = np.clip(x + _resize_array(u, (w, h)) * w / gw, 0, w-1)
+    warped = np.empty_like(old)
+    band = np.empty_like(old)
+    for k in range(3):
+        warped[..., k] = map_coordinates(old[..., k], (yy, xx), order=1, mode="nearest")
+        bp = map_coordinates(old[..., k]-G(old[..., k], 20), (yy, xx), order=1, mode="nearest")
+        band[..., k] = bp-G(bp, 24)
+    ol, tl = G(warped@LUMA, 14), G(new@LUMA, 14)
+    a, b = np.gradient(ol)
+    c, d = np.gradient(tl)
+    corr = (G(a*c+b*d, 14)+.18/4) / (np.sqrt(G(a*a+b*b, 14)*G(c*c+d*d, 14))+.18/4)
+    full_err = _resize_array(err, (w, h))
+    gate = G(np.clip((corr+.15)/1.05, 0, 1)*np.exp(-(full_err/2)**2), 6)
+    for k in range(3):
+        extra = 1.05*gate*band[..., k]
+        new[..., k] += extra-G(extra, 28)
+    # Quantify inherited edge alignment and low-frequency displacement before acceptance.
+    from scipy.ndimage import binary_dilation
+    og, tg = np.hypot(*np.gradient(G(warped@LUMA,2))), np.hypot(*np.gradient(G(new@LUMA,2)))
+    old_edges = og > max(1., float(np.percentile(og,85)))
+    target_edges = tg > max(1., float(np.percentile(tg,85)))
+    recall = float((old_edges & binary_dilation(target_edges, iterations=3)).sum()/max(1,old_edges.sum()))
+    low = abs(G(warped@LUMA,14)-G(new@LUMA,14))
+    return Image.fromarray(np.rint(np.clip(new, 0, 255)).astype(np.uint8)), {
+        "inherited_edge_recall":recall,"lowfrequency_mean_luma_error":float(low.mean()),
+        "flow_grid": [gw, gh], "bidirectional_consistency": [float((err<=2).mean()),
+                                                            float((rev<=2).mean())],
+        "mean_transport_gate": float(gate.mean()),
+    }
+
+
+def _smoothstep(x):
+    t = np.clip(x, 0, 1)
+    return t*t*(3-2*t)
+
+
+def band_limited_detail(base: Image.Image, candidate: Image.Image, *, nominal_size, gain=1.35):
+    """Transfer only generated delta in the next resolvable spatial octave.
+
+    Independent frequency axes and reflect padding work for square or rectangular
+    canvases. Channelwise FFTs avoid holding three full complex spectra.
+    """
+    if (base.size != candidate.size or base.mode != "RGB" or candidate.mode != "RGB"
+            or base.size != (2*nominal_size[0], 2*nominal_size[1])):
+        raise UpscaleError("Detail transport requires registered 2× identical RGB canvas geometry.")
+    original = np.asarray(base)
+    generated = np.asarray(candidate)
+    h, w = original.shape[:2]
+    cx, cy = nominal_size[0]/(2*w), nominal_size[1]/(2*h)
+    pad = min(64, h-1, w-1)
+    hp, wp = h+2*pad, w+2*pad
+    q = np.maximum(np.abs(np.fft.fftfreq(hp))[:, None]/cy, np.fft.rfftfreq(wp)[None, :]/cx)
+    taper = _smoothstep((q-1)/.1)*_smoothstep((1.6-q)/.22)
+    result = np.empty_like(original)
+    clipped = 0
+    for k in range(3):
+        residual = np.pad(generated[..., k].astype(np.float32)-original[..., k], pad, mode="reflect")
+        fine = np.fft.irfft2(np.fft.rfft2(residual)*taper, s=(hp, wp), axes=(0,1))[pad:pad+h, pad:pad+w]
+        mixed = original[..., k]+gain*fine
+        clipped += int(np.count_nonzero((mixed<0) | (mixed>255)))
+        result[..., k] = np.rint(np.clip(mixed, 0, 255)).astype(np.uint8)
+    delta = result.astype(np.float32) @ LUMA - original.astype(np.float32) @ LUMA
+    spectrum = abs(np.fft.rfft2(delta*np.hanning(h)[:, None]*np.hanning(w)[None, :]))**2
+    freqs = np.maximum(np.abs(np.fft.fftfreq(h))[:, None]/cy, np.fft.rfftfreq(w)[None, :]/cx)
+    energy = float(spectrum.sum())
+    regions = [float(np.sqrt(np.mean(v*v))) for row in np.array_split(delta, 4, axis=0)
+               for v in np.array_split(row, 4, axis=1)]
+    stats = {"band_energy_fraction": float(spectrum[(freqs>=1)&(freqs<=1.6)].sum()/energy)
+             if energy > 0 else 0., "luma_rms": float(np.sqrt(np.mean(delta*delta))),
+             "region_rms": regions, "clipped_channel_fraction": clipped/original.size,
+             "cutoff_frequency_xy": [cx, cy], "band_upper_xy": [1.6*cx, 1.6*cy]}
+    return Image.fromarray(result), stats
+
+
+def _rgb_file(path):
+    with Image.open(path) as raw:
+        if getattr(raw, "n_frames", 1) != 1 or raw.mode != "RGB" or "transparency" in raw.info:
+            raise UpscaleError("Registered overscan inputs must be single opaque RGB images.")
+        if raw.getexif().get(274, 1) != 1:
+            raise UpscaleError("Register the oriented source first; no silent EXIF rotation.")
+        return raw.copy()
+
+
+def _save(image, path):
+    if path.exists() or path.is_symlink():
+        raise UpscaleError(f"Immutable artifact already exists: {path.name}.")
+    return {"file": path.name, "sha256": save_image(image, path),
+            "pixel_sha256": _image_digest(image), "size": list(image.size), "mode": image.mode}
+
+
+def _read_image(root, record, size):
+    path = root / record["file"]
+    if path.parent != root or path.is_symlink() or not path.is_file() or sha256_file(path) != record["sha256"]:
+        raise UpscaleError("Overscan artifact hash/path mismatch; no replay.")
+    image = _rgb_file(path)
+    if image.size != size or list(size) != record["size"] or record["mode"] != "RGB" or _image_digest(image) != record["pixel_sha256"]:
+        image.close()
+        raise UpscaleError("Overscan artifact geometry/pixel digest mismatch.")
+    return image
+
+
+def _record(path, value):
+    if path.exists() or path.is_symlink():
+        raise UpscaleError(f"Immutable receipt already exists: {path.name}.")
+    atomic_json(path, value)
+
+
+def _json(path):
+    if path.is_symlink() or not path.is_file():
+        raise UpscaleError(f"Missing/unsafe receipt: {path.name}.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _native_structure(parent, geo, options, cache_dir, progress):
+    size = tuple(geo.to_dict()["output_size"])
+    work_size = _grid_size(parent.size, options.structure_edge)
+    if progress:
+        progress("Run exact CPU SPAN learned upscaler")
+    with Upscaler(SPAN_MODEL, cache_dir=cache_dir, device="cpu", backend="onnx", precision="fp32",
+                  offline=True, strict_checksums=True) as up:
+        base = up.upscale_image(parent, width=size[0],
+                                max_output_mp=options.max_output_mp)
+        base_report = up.last_report
+    with parent.resize(work_size, Image.Resampling.LANCZOS) as work:
+        cfg = RefineOptions(prompt=options.structure_prompt, seed=options.seed, strength=.15, steps=20,
+                            guidance=4.5, tile=max(64, ((max(work_size)+7)//8)*8), overlap=0,
+                            color_match=False, controlnets=(ControlNetSelection(
+                                "sd15-canny", scale=1.2, preprocessor="canny", canny_low=30, canny_high=90),))
+        with Refiner("sd15-tile", options=cfg, cache_dir=cache_dir, offline=True, strict_checksums=True,
+                     device=options.device, precision="fp16", offload="sequential", scheduler="ddim") as ref:
+            if progress:
+                progress("Run one whole-field SD1.5 Canny ControlNet structure pass")
+            global_image = ref.refine_image(work)
+            structure_report = ref.last_report
+    if progress:
+        progress("Run exact CPU SPAN learned upscaler")
+    with Upscaler(SPAN_MODEL, cache_dir=cache_dir, device="cpu", backend="onnx", precision="fp32",
+                  offline=True, strict_checksums=True) as up:
+        with global_image:
+            target = up.upscale_image(global_image, width=size[0],
+                                      max_output_mp=options.max_output_mp)
+        target_report = up.last_report
+    if target.size != size:
+        corrected = target.resize(size, Image.Resampling.LANCZOS)
+        target.close()
+        target = corrected
+    for report in (base_report, target_report):
+        if report["weight_sha256"] != SPAN_SHA256 or report["device"] != "cpu" or report["model_id"] != SPAN_MODEL:
+            raise UpscaleError("Exact CPU SPAN learned transport is required, no model fallback.")
+    metric = structure_report["metrics"]
+    if (metric["tile_count"] != 1 or metric["executed_denoising_steps"] != 3
+            or metric["tiles"][0].get("controlnet_forward_calls") != 3):
+        raise UpscaleError("Whole-field Canny native structure did not execute the expected three steps/forwards.")
+    components = structure_report["components"]
+    matches = [f for component in components if component.get("repo_id") == "lllyasviel/control_v11p_sd15_canny"
+               for f in component.get("files", []) if f.get("sha256") == CANNY_SHA256]
+    if len(matches) != 1 or not all(f.get("content_address_verified") for component in components
+                                    for f in component.get("files", [])):
+        raise UpscaleError("Canny and SD1.5 component identity is not the verified native recipe.")
+    if progress:
+        progress("Register full-world inherited detail using bidirectional optical flow")
+    with base, target:
+        transported, flow_report = transport_structure(base, target, flow_edge=options.flow_edge)
+        if min(flow_report["bidirectional_consistency"]) < .75:
+            transported.close()
+            raise UpscaleError("Global registered structure failed the bidirectional flow gate.")
+    return transported, {"kind": "whole-field-sd15-canny-registered-transport",
+                         "parent_baseline": base_report, "whole_field": structure_report,
+                         "generated_upscale": target_report, "flow": flow_report}
+
+
+def _tile_rows(size, options):
+    w, h = size
+    return [{"index": i, "x": x, "y": y, "width": min(options.detail_tile,w-x),
+             "height": min(options.detail_tile,h-y), "seed": tile_seed(options.seed,x,y)}
+            for i,(y,x) in enumerate((y,x) for y in positions(h,options.detail_tile,options.detail_overlap)
+                                     for x in positions(w,options.detail_tile,options.detail_overlap))]
+
+
+def _tile_input(structure, row):
+    x,y,w,h = (row[k] for k in ("x","y","width","height"))
+    with structure.crop((x,y,x+w,y+h)) as core:
+        return Image.fromarray(np.pad(np.asarray(core),
+                              ((0, max(64,(h+7)//8*8)-h),(0,max(64,(w+7)//8*8)-w),(0,0)), mode="edge"))
+
+
+def _verified_tile(root, row, structure, plan_sha, inventory):
+    name = f"{row['index']:05d}"
+    intent_path, receipt_path, image_path = (root / (name+s) for s in (".intent.json",".receipt.json",".png"))
+    with _tile_input(structure,row) as tile:
+        intent = {"schema": SCHEMA, "plan_sha256": plan_sha, "tile": row,
+                  "input_pixel_sha256": _image_digest(tile), "input_size": list(tile.size)}
+    if not any(p.exists() or p.is_symlink() for p in (intent_path,receipt_path,image_path)):
+        return intent, None
+    if _json(intent_path) != intent:
+        raise UpscaleError("Tile intent differs from the frozen source or plan.")
+    receipt = _json(receipt_path)
+    if (receipt.get("intent_sha256") != digest(intent) or receipt.get("plan_sha256") != plan_sha
+            or receipt.get("artifact",{}).get("file") != image_path.name):
+        raise UpscaleError("Tile terminal does not bind the native intent.")
+    report = receipt["report"]
+    if (report.get("model") != inventory or report.get("kind") != "sd-turbo-img2img-native"
+            or report.get("executed_denoising_steps") != 1 or report.get("timesteps") != [499.0]
+            or report.get("safety_flagged") is not False):
+        raise UpscaleError("Tile native receipt is incomplete or incompatible.")
+    with _read_image(root,receipt["artifact"],(row["width"],row["height"])):
+        pass
+    return intent,receipt
+
+
+def run_overscan_layer(parent_path, workspace, geometry: OverscanGeometry, options: OverscanOptions,
+                       *, turbo_root, cache_dir=None, resume=False, max_new_tiles=None,
+                       progress: Callable[[str],None] | None=None):
+    """Generate one registered layer from the previous accepted unblended nominal RGB.
+
+    Only verified completed tile receipts are reused. An unmatched native intent
+    is preserved and fails closed (no silent replay). The caller may deliberately
+    bound the number of new tiles and resume in a fresh process.
+    """
+    options.validate(geometry)
+    if max_new_tiles is not None and (type(max_new_tiles) is not int or max_new_tiles < 1):
+        raise UpscaleError("max_new_tiles must be a positive integer.")
+    parent_path = Path(parent_path).expanduser().resolve(strict=True)
+    workspace = Path(workspace).expanduser().absolute()
+    turbo_root = Path(turbo_root).expanduser().resolve(strict=True)
+    if workspace.is_symlink() or parent_path.is_relative_to(workspace.resolve()) or turbo_root.is_relative_to(workspace.resolve()):
+        raise UpscaleError("Workspace must not contain an input or model.")
+    workspace.parent.mkdir(parents=True,exist_ok=True)
+    with TemporaryDirectory(dir=workspace.parent) as tmp:
+        p=Path(tmp)/"probe"
+        p.write_bytes(b"overscan")
+        q=p.with_name("renamed")
+        p.rename(q)
+        if q.read_bytes()!=b"overscan":
+            raise UpscaleError("Workspace preflight readback failed.")
+        q.unlink()
+    if workspace.exists() and not resume:
+        raise UpscaleError("Workspace exists; use explicit resume or a new workspace.")
+    if resume and not workspace.is_dir():
+        raise UpscaleError("Resume requires an existing workspace.")
+    workspace.mkdir(exist_ok=resume)
+    geo = geometry.to_dict()
+    size = tuple(geo["output_size"])
+    with FileLock(str(workspace/"overscan.lock"),timeout=0), _rgb_file(parent_path) as parent:
+        if parent.size != geometry.nominal_size:
+            raise UpscaleError("Parent must be exact accepted nominal size.")
+        identity = turbo_identity(turbo_root,progress)
+        plan = {"schema":SCHEMA,"software_version":__version__,"geometry":geo,
+                "options":asdict(options),"parent":{"file_sha256":sha256_file(parent_path),
+                "pixel_sha256":_image_digest(parent)},"turbo":identity,
+                "structure":{"span_model":SPAN_MODEL,"span_sha256":SPAN_SHA256,
+                             "canny_sha256":CANNY_SHA256,"runtime_versions":runtime_versions(),
+                             "working_size":list(_grid_size(parent.size,options.structure_edge))},
+                "tiles":_tile_rows(size,options)}
+        plan_sha=digest(plan)
+        plan_path=workspace/"plan.json"
+        if resume:
+            if _json(plan_path)!=plan:
+                raise UpscaleError("Workspace plan/source/model/settings changed; no replay.")
+        else:
+            _record(plan_path,plan)
+        intent={"schema":SCHEMA,"plan_sha256":plan_sha,"parent":plan["parent"]}
+        ip,rp=workspace/"structure.intent.json",workspace/"structure.receipt.json"
+        if any(p.exists() or p.is_symlink() for p in (ip,rp,workspace/"structure.png")):
+            if _json(ip)!=intent:
+                raise UpscaleError("Whole-field intent mismatch.")
+            receipt=_json(rp)
+            if receipt.get("intent_sha256")!=digest(intent) or receipt.get("artifact",{}).get("file")!="structure.png":
+                raise UpscaleError("Whole-field native receipt mismatch.")
+        else:
+            _record(ip,intent)
+            transformed,report=_native_structure(parent,geometry,options,cache_dir,progress)
+            with transformed:
+                if transformed.size!=size or transformed.mode!="RGB":
+                    raise UpscaleError("Whole-field stage returned invalid geometry.")
+                receipt={"intent_sha256":digest(intent),"artifact":_save(transformed,workspace/"structure.png"),"report":report}
+            _record(rp,receipt)
+        if receipt["report"].get("kind")!="whole-field-sd15-canny-registered-transport":
+            raise UpscaleError("Whole-field native report absent.")
+        tiles_root=workspace/"tiles"
+        tiles_root.mkdir(exist_ok=True)
+        if tiles_root.is_symlink():
+            raise UpscaleError("Unsafe tile directory.")
+        with _read_image(workspace,receipt["artifact"],size) as structure:
+            rows=plan["tiles"]
+            matches=[]
+            backend=None
+            new_count=0
+            try:
+                for row in rows:
+                    ti,tr=_verified_tile(tiles_root,row,structure,plan_sha,identity)
+                    if tr is None and (max_new_tiles is None or new_count<max_new_tiles):
+                        if backend is None:
+                            backend=TurboDetail(turbo_root,device=options.device,offload=options.turbo_offload,
+                                                prompt=options.detail_prompt,prompt_weight=options.detail_prompt_weight,
+                                                progress=progress)
+                        if progress:
+                            progress(f"Native SD-Turbo detail tile {row['index']+1}/{len(rows)}")
+                        stem=tiles_root/f"{row['index']:05d}"
+                        _record(stem.with_suffix(".intent.json"),ti)
+                        with _tile_input(structure,row) as source:
+                            generated,native=backend.predict(source,seed=row["seed"])
+                            with generated:
+                                if generated.size!=source.size or generated.mode!="RGB":
+                                    raise UpscaleError("Native SD-Turbo produced invalid geometry.")
+                                with generated.crop((0,0,row["width"],row["height"])) as core:
+                                    artifact=_save(core,stem.with_suffix(".png"))
+                        tr={"schema":SCHEMA,"plan_sha256":plan_sha,"intent_sha256":digest(ti),
+                            "artifact":artifact,"report":native}
+                        _record(stem.with_suffix(".receipt.json"),tr)
+                        _,tr=_verified_tile(tiles_root,row,structure,plan_sha,identity)
+                        new_count+=1
+                    if tr is not None:
+                        matches.append((row,tr))
+            finally:
+                if backend is not None:
+                    backend.close()
+            if len(matches)!=len(rows):
+                return {"status":"incomplete","plan_sha256":plan_sha,"completed_tiles":len(matches),
+                        "total_tiles":len(rows),"geometry":geo}
+            final_path=workspace/"final.json"
+            structure_sha=digest(receipt)
+            tile_receipts=[digest(tr) for _,tr in matches]
+            if final_path.exists() or final_path.is_symlink():
+                result=_json(final_path)
+                if (result.get("schema")!=SCHEMA or result.get("parent")!=plan["parent"]
+                        or result.get("plan_sha256")!=plan_sha or result.get("geometry")!=geo
+                        or result.get("structure_receipt_sha256")!=structure_sha
+                        or result.get("tile_receipts_sha256")!=tile_receipts
+                        or result.get("status")!="accepted" or result.get("full",{}).get("file")!="full.png"
+                        or result.get("nominal",{}).get("file")!="nominal.png"):
+                    raise UpscaleError("Final artifact lineage mismatch.")
+                with _read_image(workspace,result["full"],size) as full, _read_image(workspace,result["nominal"],geometry.nominal_size) as nominal:
+                    with full.crop(geo["nominal_crop"]) as crop:
+                        if _image_digest(crop)!=_image_digest(nominal):
+                            raise UpscaleError("Nominal crop no longer equals registered full layer.")
+                return result
+            if any((workspace/name).exists() for name in ("full.png","nominal.png")):
+                raise UpscaleError("Incomplete final publication; preserve artifacts, no overwrite.")
+            if progress:
+                progress("Assemble verified overlapping tiles and transfer only the registered high-frequency band")
+            w,h=size
+            acc=np.zeros((h,w,3),np.float32)
+            weights=np.zeros((h,w),np.float32)
+            for row,tr in matches:
+                x,y,cw,ch=(row[k] for k in ("x","y","width","height"))
+                weight=(_weight(ch,y,h,options.detail_overlap)[:,None]
+                        *_weight(cw,x,w,options.detail_overlap)[None,:])
+                with _read_image(tiles_root,tr["artifact"],(cw,ch)) as tile:
+                    acc[y:y+ch,x:x+cw]+=np.asarray(tile,np.float32)*weight[...,None]
+                weights[y:y+ch,x:x+cw]+=weight
+            if np.any(weights<=0):
+                raise UpscaleError("Uncovered output pixels in detail grid.")
+            acc/=weights[...,None]
+            with Image.fromarray(np.rint(np.clip(acc,0,255)).astype(np.uint8)) as blended:
+                del acc,weights
+                full,qa=band_limited_detail(structure,blended,nominal_size=geometry.nominal_size,gain=options.detail_gain)
+            with full:
+                if qa["band_energy_fraction"]<.90 or sum(v>=.5 for v in qa["region_rms"])<12:
+                    raise UpscaleError("High-band detail fails energy or regional coverage gate; not accepted.")
+                full_artifact=_save(full,workspace/"full.png")
+                with full.crop(geo["nominal_crop"]) as crop:
+                    nominal_artifact=_save(crop,workspace/"nominal.png")
+                result={"schema":SCHEMA,"status":"accepted","plan_sha256":plan_sha,
+                        "geometry":geo,"parent":plan["parent"],"structure_receipt_sha256":structure_sha,
+                        "tile_receipts_sha256":tile_receipts,"completed_tiles":len(matches),"total_tiles":len(rows),
+                        "full":full_artifact,"nominal":nominal_artifact,"detail_qa":qa,
+                        "warning":"Generative detail is plausible synthesis, not recovered ground truth."}
+                _record(final_path,result)
+                return result

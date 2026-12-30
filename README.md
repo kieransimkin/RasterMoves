@@ -1017,3 +1017,33 @@ Developer setup: see [cross-platform repository hygiene](docs/repository-hygiene
 ### Model acquisition progress
 
 The existing download progress callback now reports waiting for a model cache lock (with elapsed time and no invented byte total), including while another process is acquiring weights. Cancellation and verified-cache semantics remain intact.
+
+### Registered overscan zoom layers (native structure + high-band detail)
+
+For continuous zooms, `overscan-layer` creates one 2× larger full RGB layer
+whose world bounds equal the preceding **accepted nominal crop**, not the
+display-blended frame. Its exact central crop is the next layer's nominal
+image. The separate structure/detail recipe is explicit and leaves ordinary
+upscale/refine defaults unchanged.
+
+Install the optional `rastermoves[overscan]` runtime (CUDA for diffusion;
+CPU ONNX for SPAN). Place the exact SD-Turbo FP16 snapshot and pinned SD1.5,
+Canny ControlNet and SPAN assets in local caches first. The command uses
+offline-only assets, validates their identity and fails rather than swapping
+model families or falling back to CPU diffusion.
+
+```sh
+rastermoves --cache-dir ./models overscan-layer parent.png -o depth-01 \
+  --parent-zoom 1 --parent-bounds 0 0 1 1 \
+  --structure-prompt "continuous engraved contours" \
+  --detail-prompt "fine etched lines and tiny geometric ornament" \
+  --turbo-root ./models/sd-turbo --device cuda:0
+```
+
+Use `--dry-run` to validate geometry without inference; `--max-new-tiles N`
+and `--resume` to continue only completed, verified tile boundaries in the
+same workspace. An unmatched native intent fails closed. The JSON acceptance
+record `final.json` binds the exact parent and geometry, whole-field receipt,
+tile receipts, full image and nominal crop. A failed quality gate produces
+no accepted final record. See [registered overscan details](docs/REFINEMENT.md#registered-overscan-zoom)
+and [the Python example](examples/registered_overscan.py).

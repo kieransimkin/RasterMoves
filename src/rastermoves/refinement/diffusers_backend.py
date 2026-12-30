@@ -377,7 +377,9 @@ class DiffusersTileBackend:
                     started = time.perf_counter()
                     active = span("refine_denoising")
                     active.__enter__()
-                return original(*args, **kwargs)
+                value = original(*args, **kwargs)
+                timings["controlnet_forward_calls"] = timings.get("controlnet_forward_calls", 0) + 1
+                return value
             model.forward = forward
         try:
             yield finish
@@ -416,9 +418,11 @@ class DiffusersTileBackend:
         started, cpu_started = time.perf_counter(), time.process_time()
         steps = 0
         timings = {}
+        timesteps = []
         def callback(_pipe, _step, _timestep, values):
             nonlocal steps
             steps += 1
+            timesteps.append(float(_timestep.item() if hasattr(_timestep, "item") else _timestep))
             # No forced per-step synchronization: avoids distorting sampling performance.
             event("refine_step", step=steps)
             return values
@@ -457,6 +461,7 @@ class DiffusersTileBackend:
         stats = {"configured_steps": options.steps, "executed_denoising_steps": steps,
                  "wall_seconds": time.perf_counter() - started, "process_cpu_seconds": time.process_time() - cpu_started}
         stats.update(timings)
+        stats["timesteps"] = timesteps
         if cuda:
             stats.update(cuda_peak_allocated_bytes=torch.cuda.max_memory_allocated(self.device),
                          cuda_peak_reserved_bytes=torch.cuda.max_memory_reserved(self.device))

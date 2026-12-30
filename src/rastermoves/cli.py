@@ -106,6 +106,8 @@ def parser():
     add_training_arguments(commands)
     from .video_generation import add_arguments as add_video_generation_arguments
     add_video_generation_arguments(commands)
+    from .refinement.overscan_cli import add_arguments as add_overscan_arguments
+    add_overscan_arguments(commands)
     return p
 
 
@@ -224,6 +226,9 @@ def _all_models(args) -> int:
 
 
 def run(args) -> int:
+    if args.command == "overscan-layer":
+        from .refinement.overscan_cli import run_command
+        return run_command(args)
     if args.command in {"video-models", "generate-video", "image-to-video-models", "image-to-video"}:
         from .video_generation import run_command
         return run_command(args)
