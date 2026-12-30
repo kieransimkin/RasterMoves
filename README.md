@@ -1045,5 +1045,8 @@ and `--resume` to continue only completed, verified tile boundaries in the
 same workspace. An unmatched native intent fails closed. The JSON acceptance
 record `final.json` binds the exact parent and geometry, whole-field receipt,
 tile receipts, full image and nominal crop. A failed quality gate produces
-no accepted final record. See [registered overscan details](docs/REFINEMENT.md#registered-overscan-zoom)
+no accepted final record. If RGB gamut clipping alone spoils the high-band
+acceptance, a bounded deterministic projection of the same generated residual
+may restore it without new inference; passing original results remain unchanged.
+See [registered overscan details](docs/REFINEMENT.md#registered-overscan-zoom)
 and [the Python example](examples/registered_overscan.py).

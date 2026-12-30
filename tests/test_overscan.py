@@ -117,3 +117,60 @@ def test_import_order_and_lazy_public_api(module):
         f"import {module}; from rastermoves.refinement import OverscanGeometry, OverscanOptions, run_overscan_layer; "
         "import sys; assert not any(n in sys.modules for n in ('torch','diffusers','transformers','accelerate'))"],
         check=True)
+
+
+def _saturated_fixture(edge):
+    y,x=np.indices((128,192))
+    a=np.repeat(np.where((x//32)%2,edge,255-edge).astype(np.uint8)[...,None],3,axis=2)
+    b=np.clip(a.astype(float)+20*np.sin(x*2*np.pi*.3125)[...,None],0,255).astype(np.uint8)
+    return Image.fromarray(a),Image.fromarray(b)
+
+
+def test_gamut_projection_repairs_real_saturation_without_lowering_gate():
+    a,b=_saturated_fixture(5)
+    with a,b:
+        result,qa=o.band_limited_detail(a,b,nominal_size=(96,64))
+    with result:
+        assert result.size==(192,128)
+        projection=qa["gamut_projection"]
+        assert projection["accepted"] and len(projection["attempts"])==1
+        assert .88<projection["initial"]["band_energy_fraction"]<.90
+        assert projection["initial"]["clipped_channel_fraction"]>.40
+        assert qa["band_energy_fraction"]>.94
+        assert qa["luma_rms"]>=1
+        assert sum(v>=.5 for v in qa["region_rms"])>=12
+
+
+def test_gamut_projection_does_not_launder_unrepairable_residual():
+    a,b=_saturated_fixture(0)
+    with a,b:
+        result,qa=o.band_limited_detail(a,b,nominal_size=(96,64))
+    with result:
+        assert qa["band_energy_fraction"]<.9
+        assert not qa["gamut_projection"]["accepted"]
+        assert 1<=len(qa["gamut_projection"]["attempts"])<=8
+
+
+def test_gamut_projection_preserves_original_passing_output():
+    import hashlib
+    h,w=128,192
+    x=np.arange(w)[None,:]
+    base=np.full((h,w,3),128,np.uint8)
+    candidate=np.broadcast_to((128+35*np.sin(2*np.pi*.3125*x)+20*np.sin(2*np.pi*.0625*x))[...,None],base.shape).astype(np.uint8)
+    with Image.fromarray(base) as a,Image.fromarray(candidate) as b:
+        result,qa=o.band_limited_detail(a,b,nominal_size=(96,64))
+    with result:
+        assert "gamut_projection" not in qa
+        # Hash of exact original merged native implementation on this input.
+        assert hashlib.sha256(result.tobytes()).hexdigest()=="6d4f509a35ee5be27fd189168501d87949cdbcd02096cbb775e2e698723eb384"
+
+
+def test_passing_clipped_output_is_not_reprojected():
+    import hashlib
+    a,b=_saturated_fixture(6)
+    with a,b:
+        result,qa=o.band_limited_detail(a,b,nominal_size=(96,64))
+    with result:
+        assert qa["band_energy_fraction"]>=.90 and qa["clipped_channel_fraction"]>.40
+        assert "gamut_projection" not in qa
+        assert hashlib.sha256(result.tobytes()).hexdigest()=="37331dbefd7355000053d90e0fdb8e5dc2463b6db49400fa353c003b093f3ab4"

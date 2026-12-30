@@ -220,24 +220,68 @@ def band_limited_detail(base: Image.Image, candidate: Image.Image, *, nominal_si
     hp, wp = h+2*pad, w+2*pad
     q = np.maximum(np.abs(np.fft.fftfreq(hp))[:, None]/cy, np.fft.rfftfreq(wp)[None, :]/cx)
     taper = _smoothstep((q-1)/.1)*_smoothstep((1.6-q)/.22)
+    def project(delta):
+        residual = np.pad(delta, pad, mode="reflect")
+        return np.fft.irfft2(np.fft.rfft2(residual)*taper, s=(hp, wp), axes=(0,1))[pad:pad+h, pad:pad+w]
+
+    def quantized_metrics(pixels, clipped):
+        delta = pixels.astype(np.float32) @ LUMA - original.astype(np.float32) @ LUMA
+        spectrum = abs(np.fft.rfft2(delta*np.hanning(h)[:, None]*np.hanning(w)[None, :]))**2
+        freqs = np.maximum(np.abs(np.fft.fftfreq(h))[:, None]/cy, np.fft.rfftfreq(w)[None, :]/cx)
+        energy = float(spectrum.sum())
+        regions = [float(np.sqrt(np.mean(v*v))) for row in np.array_split(delta, 4, axis=0)
+                   for v in np.array_split(row, 4, axis=1)]
+        return {"band_energy_fraction": float(spectrum[(freqs>=1)&(freqs<=1.6)].sum()/energy)
+                if energy > 0 else 0., "luma_rms": float(np.sqrt(np.mean(delta*delta))),
+                "region_rms": regions, "clipped_channel_fraction": clipped/original.size,
+                "cutoff_frequency_xy": [cx, cy], "band_upper_xy": [1.6*cx, 1.6*cy]}
+
     result = np.empty_like(original)
     clipped = 0
     for k in range(3):
-        residual = np.pad(generated[..., k].astype(np.float32)-original[..., k], pad, mode="reflect")
-        fine = np.fft.irfft2(np.fft.rfft2(residual)*taper, s=(hp, wp), axes=(0,1))[pad:pad+h, pad:pad+w]
+        fine = project(generated[..., k].astype(np.float32)-original[..., k])
         mixed = original[..., k]+gain*fine
         clipped += int(np.count_nonzero((mixed<0) | (mixed>255)))
         result[..., k] = np.rint(np.clip(mixed, 0, 255)).astype(np.uint8)
-    delta = result.astype(np.float32) @ LUMA - original.astype(np.float32) @ LUMA
-    spectrum = abs(np.fft.rfft2(delta*np.hanning(h)[:, None]*np.hanning(w)[None, :]))**2
-    freqs = np.maximum(np.abs(np.fft.fftfreq(h))[:, None]/cy, np.fft.rfftfreq(w)[None, :]/cx)
-    energy = float(spectrum.sum())
-    regions = [float(np.sqrt(np.mean(v*v))) for row in np.array_split(delta, 4, axis=0)
-               for v in np.array_split(row, 4, axis=1)]
-    stats = {"band_energy_fraction": float(spectrum[(freqs>=1)&(freqs<=1.6)].sum()/energy)
-             if energy > 0 else 0., "luma_rms": float(np.sqrt(np.mean(delta*delta))),
-             "region_rms": regions, "clipped_channel_fraction": clipped/original.size,
-             "cutoff_frequency_xy": [cx, cy], "band_upper_xy": [1.6*cx, 1.6*cy]}
+    stats = quantized_metrics(result, clipped)
+    # Preserve the original result and receipt on every previously accepted
+    # path. Gamut clipping can otherwise create out-of-band residual even when
+    # the pre-clipping float delta was in-band. Repair only that failure mode.
+    if clipped == 0 or stats["band_energy_fraction"] >= .90 or stats["luma_rms"] < 1.:
+        return Image.fromarray(result), stats
+
+    # Alternating projections on the SAME generated residual: project the
+    # realizable (unquantized) RGB delta back through the identical band.
+    # Never apply gain again, add new detail, change the structure, retry
+    # inference, or lower the post-quantization acceptance gates.
+    feasible = np.empty(original.shape, dtype=np.float32)
+    trial = np.empty_like(original)
+    for k in range(3):
+        fine = project(generated[..., k].astype(np.float32)-original[..., k])
+        feasible[..., k] = np.clip(original[..., k]+gain*fine, 0, 255)-original[..., k]
+    history = []
+    for iteration in range(1, 9):
+        trial_clipped = 0
+        for k in range(3):
+            mixed = original[..., k]+project(feasible[..., k])
+            trial_clipped += int(np.count_nonzero((mixed<0) | (mixed>255)))
+            attainable = np.clip(mixed, 0, 255)
+            feasible[..., k] = attainable-original[..., k]
+            trial[..., k] = np.rint(attainable).astype(np.uint8)
+        metrics = quantized_metrics(trial, trial_clipped)
+        history.append({"iteration": iteration, "band_energy_fraction": metrics["band_energy_fraction"],
+                        "luma_rms": metrics["luma_rms"],
+                        "clipped_channel_fraction": metrics["clipped_channel_fraction"]})
+        accepted = (metrics["band_energy_fraction"] >= .90 and metrics["luma_rms"] >= 1.
+                    and sum(v>=.5 for v in metrics["region_rms"])>=12)
+        if accepted:
+            metrics["gamut_projection"] = {"accepted": True, "initial": stats, "attempts": history}
+            return Image.fromarray(trial), metrics
+        if metrics["luma_rms"] < 1.:
+            break
+    # Keep the original failing output/metrics so the caller's unchanged gate
+    # refuses acceptance. Report the bounded repair attempts for diagnosis.
+    stats["gamut_projection"] = {"accepted": False, "attempts": history}
     return Image.fromarray(result), stats
 
 

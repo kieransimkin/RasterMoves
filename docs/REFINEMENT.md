@@ -421,7 +421,16 @@ Only that unblended crop is the next parent. No display blend is an input.
   filtering. Only a smoothly tapered new spatial band at .25–.4 cycles
   per output pixel is transferred onto structure, gain 1.35. A Hann-windowed
   luminance residual must have at least 90% energy in that band and at least
-  12/16 regions RMS ≥ .5. Generative detail is plausible synthesis, not
+  12/16 regions RMS ≥ .5. If a meaningful initial residual fails the spectral
+  gate after gamut clipping, project the unquantized realizable RGB residual
+  back into the same tapered band for at most eight deterministic iterations.
+  Accept the first quantized result that meets the unchanged band and regional
+  gates and overall luminance RMS ≥ 1; otherwise keep the original failed
+  result and refuse acceptance. This never re-applies gain, changes the base,
+  synthesizes new detail, or reruns native tiles. Initial passing outputs stay
+  byte-identical, and accepted prior receipts are never recomputed. The
+  `detail_qa.gamut_projection` record reports attempted iterations when used.
+  Generative detail is plausible synthesis, not
   recovered ground truth. Numerical gates do not prove subjective quality.
 
 Keep local model files in the owning project's model cache. No automatic
