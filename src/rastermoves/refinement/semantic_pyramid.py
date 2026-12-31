@@ -16,7 +16,7 @@ from ..errors import UpscaleError
 from ..native_checker_receipt import native_checker_receipt_valid
 from .api import digest, _image_digest
 from .overscan import (SCHEMA, OverscanGeometry, OverscanOptions, run_overscan_layer,
-                       _rgb_file, _read_image, _json, _record)
+                       _rgb_file, _read_image, _json, _record, accepted_nominal_image)
 
 PYRAMID_SCHEMA = "rastermoves.semantic-pyramid/1"
 MAX_DEPTHS = 40
@@ -159,7 +159,7 @@ def _verify_layer(workspace,row,parent,*,verify_pixels=True):
              "Native final artifact names differ.")
     if verify_pixels:
         with _read_image(directory,final["full"],tuple(geometry["output_size"])) as full, _read_image(directory,final["nominal"],tuple(geometry["nominal_size"])) as nominal:
-            with full.crop(geometry["nominal_crop"]) as crop:
+            with accepted_nominal_image(full,geometry) as crop:
                 _require(_image_digest(crop)==_image_digest(nominal),"Next parent is not the exact unblended central crop.")
     return {"depth":row["depth"],"directory":row["directory"],"geometry":geometry,
             "final_sha256":sha256_file(final_path),"full":final["full"],"nominal":final["nominal"]}

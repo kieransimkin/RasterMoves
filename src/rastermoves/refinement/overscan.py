@@ -103,6 +103,76 @@ class OverscanGeometry:
 
 
 @dataclass(frozen=True)
+class AdaptiveOverscanGeometry(OverscanGeometry):
+    """Actual 2x full child field at a declared non-dyadic physical scale."""
+
+    child_zoom: float
+    anchor: tuple[float, float] = (0.5, 0.5)
+
+    def validate(self):
+        super().validate()
+        if (
+            type(self.child_zoom) not in (int, float)
+            or not math.isfinite(self.child_zoom)
+            or not self.parent_zoom < self.child_zoom <= 2 * self.parent_zoom
+            or len(self.anchor) != 2
+            or any(
+                type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 1 for v in self.anchor
+            )
+            or not math.isclose(
+                self.parent_nominal_bounds[2] / self.parent_nominal_bounds[3],
+                self.nominal_size[0] / self.nominal_size[1],
+                rel_tol=1e-8,
+            )
+        ):
+            raise UpscaleError("Invalid declared adaptive child scale, anchor or native aspect.")
+        return self
+
+    def to_dict(self):
+        self.validate()
+        x, y, w, h = self.parent_nominal_bounds
+        nw, nh = self.nominal_size
+        r = self.child_zoom / self.parent_zoom
+        ax, ay = self.anchor
+        fx, fy = ax * (1 - 1 / r), ay * (1 - 1 / r)
+        nominal = [x + w * fx, y + h * fy, w / r, h / r]
+        if nominal[0] + nominal[2] <= nominal[0] or nominal[1] + nominal[3] <= nominal[1]:
+            raise UpscaleError("Adaptive world coordinate precision exhausted.")
+        return {
+            "parent_zoom": self.parent_zoom,
+            "zoom": self.child_zoom,
+            "parent_nominal_bounds": list(self.parent_nominal_bounds),
+            "full_bounds": list(self.parent_nominal_bounds),
+            "nominal_bounds": nominal,
+            "nominal_size": [nw, nh],
+            "output_size": [2 * nw, 2 * nh],
+            "nominal_crop": [2 * nw * fx, 2 * nh * fy, 2 * nw * (fx + 1 / r), 2 * nh * (fy + 1 / r)],
+            "nominal_sampling": "lanczos-pixel-edge-v1",
+            "anchor": list(self.anchor),
+        }
+
+
+def accepted_nominal_image(full, geometry):
+    """Actual fractional pixel-edge crop; shrinking only, no extrapolated pixels."""
+    if "nominal_sampling" not in geometry:
+        return full.crop(geometry["nominal_crop"])
+    if geometry["nominal_sampling"] != "lanczos-pixel-edge-v1" or full.size != tuple(geometry["output_size"]):
+        raise UpscaleError("Unsupported adaptive nominal sampler or actual geometry.")
+    w, h = geometry["nominal_size"]
+    x0, y0, x1, y1 = geometry["nominal_crop"]
+    if not (
+        0 <= x0 < x1 <= full.width
+        and 0 <= y0 < y1 <= full.height
+        and x1 - x0 >= w - 1e-8
+        and y1 - y0 >= h - 1e-8
+    ):
+        raise UpscaleError("Adaptive crop requires real supported native pixels, never enlargement.")
+    if all(float(v).is_integer() for v in (x0, y0, x1, y1)) and x1 - x0 == w and y1 - y0 == h:
+        return full.crop(tuple(map(int, (x0, y0, x1, y1))))
+    return full.resize((w, h), Image.Resampling.LANCZOS, box=(x0, y0, x1, y1))
+
+
+@dataclass(frozen=True)
 class OverscanOptions:
     """Recipe defaults reproduce the validated Canny + SD-Turbo separation."""
     structure_prompt: str
@@ -659,7 +729,10 @@ def run_overscan_layer(parent_path, workspace, geometry: OverscanGeometry, optio
         notice.emit(f"Checkpoint saved: {result['completed_tiles']}/{result['total_tiles']} tiles; layer incomplete",
                     state="completed")
     else:
-        notice.emit("Registered nominal crop accepted" if notice.produced else
+        if isinstance(geometry,AdaptiveOverscanGeometry):
+            notice.emit("Adaptive native candidate sealed; actual transition and visual review required",state="completed")
+        else:
+            notice.emit("Registered nominal crop accepted" if notice.produced else
                     "Existing accepted nominal crop verified; no regeneration", state="completed")
     return result
 
@@ -803,7 +876,7 @@ def _run_overscan_layer(parent_path, workspace, geometry, options, *, turbo_root
                         or result.get("nominal",{}).get("file")!="nominal.png"):
                     raise UpscaleError("Final artifact lineage mismatch.")
                 with _read_image(workspace,result["full"],size) as full, _read_image(workspace,result["nominal"],geometry.nominal_size) as nominal:
-                    with full.crop(geo["nominal_crop"]) as crop:
+                    with accepted_nominal_image(full,geo) as crop:
                         if _image_digest(crop)!=_image_digest(nominal):
                             raise UpscaleError("Nominal crop no longer equals registered full layer.")
                 return result
@@ -832,7 +905,7 @@ def _run_overscan_layer(parent_path, workspace, geometry, options, *, turbo_root
                 if qa["band_energy_fraction"]<.90 or sum(v>=.5 for v in qa["region_rms"])<12:
                     raise UpscaleError("High-band detail fails energy or regional coverage gate; not accepted.")
                 full_artifact=_save(full,workspace/"full.png")
-                with full.crop(geo["nominal_crop"]) as crop:
+                with accepted_nominal_image(full,geo) as crop:
                     nominal_artifact=_save(crop,workspace/"nominal.png")
                 result={"schema":SCHEMA,"status":"accepted","plan_sha256":plan_sha,
                         "geometry":geo,"parent":plan["parent"],"structure_receipt_sha256":structure_sha,
@@ -840,5 +913,6 @@ def _run_overscan_layer(parent_path, workspace, geometry, options, *, turbo_root
                         "full":full_artifact,"nominal":nominal_artifact,"detail_qa":qa,
                         "warning":"Generative detail is plausible synthesis, not recovered ground truth."}
                 _record(final_path,result)
-                notice.accepted_bitmap(full,geo["nominal_crop"])
+                if "nominal_sampling" not in geo:
+                    notice.accepted_bitmap(full,geo["nominal_crop"])
                 return result
