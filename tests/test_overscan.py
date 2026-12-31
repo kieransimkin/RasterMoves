@@ -20,6 +20,29 @@ def fake_notifications(monkeypatch):
     return messages,bitmaps,starts
 
 
+def test_fast_native_layout_is_not_preview_or_interpolated_geometry():
+    square=o.OverscanGeometry.for_fast_output(1,(0,0,1,1),(384,216)).to_dict()
+    assert square["nominal_size"]==[768,768] and square["output_size"]==[1536,1536]
+    wide=o.OverscanGeometry.for_fast_output(1,(0,0,1,.5625),(3840,2160)).to_dict()
+    assert wide["nominal_size"]==[7680,4320] and wide["output_size"]==[15360,8640]
+    native=o.OverscanGeometry.for_fast_output(1,(0,0,1,1),(384,216),supersample=1).to_dict()
+    assert native["nominal_size"]==[384,384]
+    with pytest.raises(UpscaleError): o.OverscanGeometry.for_fast_output(1,(0,0,1,1),(384,216),supersample=0)
+    # Planning is not resource approval; existing generation limit remains intact.
+    with pytest.raises(UpscaleError,match="pixel limit"):
+        o.OverscanOptions("a","b").validate(o.OverscanGeometry.for_fast_output(1,(0,0,1,.5625),(3840,2160)))
+
+
+def test_fast_native_geometry_cli_and_parent_guard(tmp_path):
+    import subprocess,sys,json
+    argv=[sys.executable,"-m","rastermoves","fast-overscan-plan","--parent-zoom","1","--parent-bounds","0","0","1","1","--output-size","384","216"]
+    r=json.loads(subprocess.check_output(argv));assert r["composite_size"]==[768,432] and r["geometry"]["output_size"]==[1536,1536]
+    assert r["status"]=="geometry-only" and r["within_default_layer_limit"]
+    parent=tmp_path/"parent.png";Image.new("RGB",(64,64)).save(parent)
+    args=[sys.executable,"-m","rastermoves","overscan-layer",str(parent),"-o",str(tmp_path/"new"),"--parent-zoom","1","--parent-bounds","0","0","1","1","--structure-prompt","a","--detail-prompt","b","--turbo-root",str(tmp_path/"weights"),"--fast-output-size","384","216","--dry-run"]
+    failed=subprocess.run(args,capture_output=True);assert failed.returncode!=0 and not (tmp_path/"new").exists()
+
+
 def test_registered_rectangle():
     g=o.OverscanGeometry(4,(.25,.125,.5,.75),(96,64)).to_dict()
     assert g["zoom"]==8 and g["full_bounds"]==[.25,.125,.5,.75]
