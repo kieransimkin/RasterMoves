@@ -3,8 +3,14 @@
 `raised-cosine-2beat-native-detail-v1` generation binds the FrameRudiments
 `raised-cosine-2beat-v1` camera, genuine 2x internal output, genuine 2x world
 overscan, historic integrated registered target taper and unlocked detail
-target planning. It is the recommended/default **new fast** workflow recipe;
-existing standalone Canny, whole-field Turbo and frozen explicit options
+target planning. This paired recipe is the **canonical starting point for
+every newly authored AI fast zoom**, not merely an example or alternative.
+Discover and resolve the complete pair through
+[WorkflowMoves fast AI zoom guidance](https://github.com/kieransimkin/WorkflowMoves/blob/main/workflows/framerudiments-fast-ai-zoom.md)
+and the [FrameRudiments camera recipe](https://github.com/kieransimkin/FrameRudiments/blob/main/docs/eased-fast-zoom-replay.md)
+before setting up a new shot. Clone the resolved defaults; record intentional
+project deviations, reason and bounded review in the project manifest.
+Existing standalone Canny, whole-field Turbo and frozen explicit options
 are unchanged. Caller supplies actual prompts, source/checkpoint identity,
 registered parent/target extent, reviewed guide if any, seeds and resource
 admission. Do not reuse incompatible descendants or change native checker
@@ -17,15 +23,15 @@ weight .25/.75, respectively. Later exact native steps and timesteps are
 included in the recipe. Detail embedding .50/.55/.60/.65/.70/.75/plateau with
 native .5 strength, two configured steps and t499, guidance zero. Structure
 and detail each use the published unchanged SD Turbo provider. No Canny
-attached. Detail gain1.35 and existing .25â€“.40 band projection; gain or
+attached. Detail gain1.35 and existing .25–.40 band projection; gain or
 visual exceptions must be explicitly scoped, never silently promoted.
 
 ## Real high-resolution tile route
 
 `plan_native_fast_field` requires actual registered geometry, prompts,
 parent/checkpoint identity, seeds and explicit disk/working-array budgets.
-Native nominal 7680Ã—4320 for 4K output means full-field 15360Ã—8640,
-23Ã—13=299 genuine 864Ã—864 native structure tiles and independently 299
+Native nominal 7680×4320 for 4K output means full-field 15360×8640,
+23×13=299 genuine 864×864 native structure tiles and independently 299
 detail tiles, minimum overlap192, complementary distributed positions.
 Do not raise the monolithic 64MP gate. Full-field stage uses a separate
 bounded disk-backed API; lower-res preview or semantic guide is not 8K
