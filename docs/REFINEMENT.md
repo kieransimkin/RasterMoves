@@ -493,3 +493,63 @@ invalidate image receipts. Older source-development producer APIs get only
 ordinary start/terminal CUEs; upgrade producer and tray to matching 0.3.4
 for live progress cards and registry compatibility. No tray is restarted by
 the overscan operation.
+
+
+## Generic reviewed semantic image pyramid
+
+Use `semantic-pyramid-plan`, `semantic-pyramid-advance` and
+`semantic-pyramid-review` (or `rastermoves.refinement.plan_pyramid`,
+`advance_pyramid`, `record_pyramid_review`) for a new recursive image zoom.
+Start from an actual opaque accepted root at the required native resolution
+and normalized world bounds. Each child is a full 2x registered layer; only
+its exact central unblended crop can become the next parent. No cube, UV,
+synthetic overlay, spatial opacity or future-detail input is assumed.
+
+The local JSON spec contains `parent_zoom`, `parent_bounds`, a `layers` array
+of distinct authored `structure_prompt` and `detail_prompt` strings, optional
+`base_options`, and explicit `ramps` mapping eligible settings to `[first,last]`
+values. For example, a synthetic recipe can vary `structure_strength`,
+`structure_control_scale`, `structure_guidance`, `detail_prompt_weight`, or
+`detail_gain`; a depth can explicitly override any permitted OverscanOptions
+setting. `structure_steps`, Canny thresholds, negative prompt and optional
+parent-derived Canny blur are native opt-in settings. No automatic higher
+strength or ramp is represented as qualified; native scheduler/callback counts,
+component identity, transport registration and detail QA remain mandatory.
+Existing omitted overrides serialize identically to prior layer plans.
+
+```
+rastermoves semantic-pyramid-plan --root accepted-root.png --spec local-spec.json
+rastermoves semantic-pyramid-advance --root accepted-root.png --spec local-spec.json --workspace fresh-pyramid --turbo-root exact-local-turbo
+rastermoves semantic-pyramid-review --root accepted-root.png --workspace fresh-pyramid --review actual-review.json
+```
+
+Each `advance` invocation generates at most one native child and can be bounded
+with `--max-new-tiles`. Use explicit `--resume` for the exact existing plan.
+Technical output acceptance does not establish recognizable new motif content.
+Review actual full-field continuity and intended new structures before any
+further depth. Supply a genuine review JSON with the returned exact
+`final_sha256`, `full_sha256`, `nominal_sha256`, boolean `accepted`,
+`motif_recognized`, `registration_preserved`, and a meaningful `observation`.
+A rejected layer holds the chain; never replay or silently use it as a parent.
+The complete `pyramid.final.json` is sealed only when all layers pass actual
+review and exact artifact/crop validation. FrameRudiments can then consume the
+registered chain. Planning and synthetic fixture tests are not native semantic
+quality, production resolution or visual acceptance evidence.
+
+### Optional full-field semantic contour
+
+Per-depth `structure_guide` explicitly references a full-field grayscale PNG
+contour at the native working dimensions. Its record includes `path`, `sha256`,
+`pixel_sha256` (RasterMoves image digest), `size`, `full_bounds`, `source_kind`,
+`source_path`, `source_sha256`. Supported kinds are `authored-layout-contour`
+and `reviewed-native-concept-contour`; the latter additionally supplies
+`source_review_path` and `source_review_sha256` binding accepted source hash
+and actual observation. Use only genuine authorized reviewed sources, not a
+rejected candidate. The caller owns the rasterization/provenance evidence.
+The exact map is united with the immediate parent's own Canny contour at the
+full working field before native ControlNet consumption. It is never RGB
+pasted into output or faded over a viewport; source bytes, parent contour,
+combined guide and overlap counts are recorded and the native reported guide
+hash must match. This is an optional new recipe, not a default or proof that
+any given concept will appear. Semantic review still decides whether to use
+its unblended child as the next parent.
