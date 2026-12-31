@@ -7,6 +7,7 @@ from pathlib import Path
 from PIL import Image
 from ..downloads import sha256_file
 from ..errors import UpscaleError
+from ..native_checker_receipt import native_checker_report
 from .diffusers_backend import select_device, runtime_versions
 
 REPO = "stabilityai/sd-turbo"
@@ -94,8 +95,7 @@ class TurboDetail:
                 guidance_scale=0.0, generator=self.torch.Generator(device="cpu").manual_seed(seed),
                 callback_on_step_end=callback, output_type="pil",
             )
-        if any(getattr(result, "nsfw_content_detected", None) or []):
-            raise UpscaleError("The SD-Turbo pipeline safety checker flagged a tile.")
+        checker = native_checker_report(self.pipe, result)
         if steps != [499.0]:
             raise UpscaleError(f"SD-Turbo native timestep differs from the validated schedule: {steps}.")
         out = result.images[0]
@@ -105,8 +105,7 @@ class TurboDetail:
                      "device": self.device, "precision": self.precision, "offload": self.offload,
                      "executed_denoising_steps": 1, "timesteps": steps, "configured_steps": 2,
                      "strength": 0.5, "guidance": 0.0,
-                     "safety_checker_present": getattr(self.pipe, "safety_checker", None) is not None,
-                     "safety_flagged": False}
+                     **checker}
 
     def close(self):
         self.embeds = None

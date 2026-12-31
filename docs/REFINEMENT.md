@@ -416,7 +416,12 @@ Only that unblended crop is the next parent. No display blend is an input.
   two configured / one active timestep 499, guidance zero, explicit CUDA.
   Default overlapping 800px tiles / 192px overlap, deterministic coordinate
   seeds on the same frozen structure. The native SD-Turbo snapshot has no
-  safety checker; no checker is removed, and any native safety flag aborts.
+  safety checker; no checker is removed, and any native safety flag aborts. A new tile receipt
+  records `safety_checker_present: false` and `safety_flagged: null` for this
+  absence, not a screening pass. Older receipts with explicit absence and
+  `safety_flagged: false` remain readable as historical no-flag markers only.
+  A supplied native checker must return an explicit unflagged result; missing
+  presence or contradictory flags hold the tile.
 * **Acceptance:** normalized overlap blending precedes rectangular FFT
   filtering. Only a smoothly tapered new spatial band at .25–.4 cycles
   per output pixel is transferred onto structure, gain 1.35. A Hann-windowed

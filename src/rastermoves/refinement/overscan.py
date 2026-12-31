@@ -22,6 +22,7 @@ from ..network import atomic_json
 from ..moves import bitmap_job
 from ..notifications import OverscanProgress, suppress_intermediate_bitmaps
 from ..pipeline import Upscaler
+from ..native_checker_receipt import native_checker_receipt_valid
 from ..temporary import TemporaryDirectory
 from .api import Refiner, digest, save_image, _image_digest
 from .diffusers_backend import runtime_versions
@@ -417,7 +418,7 @@ def _verified_tile(root, row, structure, plan_sha, inventory):
     report = receipt["report"]
     if (report.get("model") != inventory or report.get("kind") != "sd-turbo-img2img-native"
             or report.get("executed_denoising_steps") != 1 or report.get("timesteps") != [499.0]
-            or report.get("safety_flagged") is not False):
+            or not native_checker_receipt_valid(report)):
         raise UpscaleError("Tile native receipt is incomplete or incompatible.")
     with _read_image(root,receipt["artifact"],(row["width"],row["height"])):
         pass

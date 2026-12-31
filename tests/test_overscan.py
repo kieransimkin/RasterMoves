@@ -65,7 +65,7 @@ def fake(tmp_path,monkeypatch):
             data+=30*np.sin(2*np.pi*.3125*x)[...,None]
             return Image.fromarray(np.rint(np.clip(data,0,255)).astype(np.uint8)),{
                 "kind":"sd-turbo-img2img-native","model":inventory,"executed_denoising_steps":1,
-                "timesteps":[499.0],"safety_flagged":False}
+                "timesteps":[499.0],"safety_checker_present":False,"safety_flagged":None}
         def close(self): pass
     monkeypatch.setattr(o,"TurboDetail",Predictor)
     geo=o.OverscanGeometry(1,(0,0,1,1),(96,64))
