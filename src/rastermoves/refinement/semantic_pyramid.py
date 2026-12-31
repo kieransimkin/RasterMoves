@@ -6,6 +6,7 @@ of the previous unblended child. No project-specific geometry, UV or model fallb
 """
 from __future__ import annotations
 from dataclasses import fields
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -20,7 +21,7 @@ from .overscan import (SCHEMA, OverscanGeometry, OverscanOptions, run_overscan_l
 PYRAMID_SCHEMA = "rastermoves.semantic-pyramid/1"
 MAX_DEPTHS = 40
 RAMP_FIELDS = frozenset({"structure_strength", "structure_control_scale", "structure_guidance",
-                         "detail_prompt_weight", "detail_gain"})
+                         "detail_prompt_weight", "detail_gain", "structure_prompt_weight"})
 
 
 def _require(ok, message):
@@ -64,7 +65,7 @@ def depth_options(spec):
         _require(isinstance(layer,dict) and set(layer)<=names and {"structure_prompt","detail_prompt"}<=set(layer),
                  "Each depth needs its own structure/detail prompt and known options.")
         prompt=layer["structure_prompt"]
-        _require(isinstance(prompt,str) and prompt.strip() and " ".join(prompt.casefold().split()) not in seen,
+        _require(isinstance(prompt,str) and prompt.strip() and (" ".join(prompt.casefold().split()) not in seen or layer.get("allow_repeated_structure_prompt",base.get("allow_repeated_structure_prompt")) is True),
                  "Each depth must author a distinct structure motif, not repeat identical texture instructions.")
         seen.add(" ".join(prompt.casefold().split()))
         u=i/(len(layers)-1) if len(layers)>1 else 0.
@@ -121,8 +122,19 @@ def _verify_layer(workspace,row,parent,*,verify_pixels=True):
              and native_plan.get("options")==row["options"] and digest(native_plan)==final.get("plan_sha256"),
              "Native layer is not accepted from the immediate planned parent/options.")
     structure=_json(directory/"structure.receipt.json")
+    turbo=row["options"].get("structure_backend")=="sd-turbo-img2img"
+    kind="whole-field-sd-turbo-registered-transport" if turbo else "whole-field-sd15-canny-registered-transport"
+    if turbo:
+        actual=structure.get("report",{}).get("whole_field",{});opts=row["options"]
+        _require(actual.get("native_config")=="published-unchanged" and actual.get("model")==native_plan.get("turbo")
+                 and native_checker_receipt_valid(actual) and actual.get("strength")==opts["structure_strength"]
+                 and actual.get("prompt_sha256")==hashlib.sha256(opts["structure_prompt"].encode("utf-8")).hexdigest()
+                 and actual.get("prompt_weight")==opts.get("structure_prompt_weight",1.)
+                 and actual.get("configured_steps")==opts["structure_steps"] and actual.get("guidance")==0
+                 and actual.get("executed_denoising_steps")==int(opts["structure_steps"]*opts["structure_strength"]),
+                 "Native Turbo structure provenance differs.")
     _require(digest(structure)==final.get("structure_receipt_sha256")
-             and structure.get("report",{}).get("kind")=="whole-field-sd15-canny-registered-transport"
+             and structure.get("report",{}).get("kind")==kind
              and structure.get("artifact",{}).get("file")=="structure.png","Structure receipt hash mismatch.")
     if verify_pixels:
         with _read_image(directory,structure["artifact"],tuple(geometry["output_size"])):
@@ -133,7 +145,8 @@ def _verify_layer(workspace,row,parent,*,verify_pixels=True):
     for i,pin in enumerate(pins):
         receipt=_json(directory/"tiles"/f"{i:05d}.receipt.json")
         _require(digest(receipt)==pin and receipt.get("plan_sha256")==final["plan_sha256"]
-                 and native_checker_receipt_valid(receipt.get("report",{})),"Native tile receipt changed or flagged.")
+                 and native_checker_receipt_valid(receipt.get("report",{}))
+                 and (not turbo or receipt.get("report",{}).get("native_config")=="published-unchanged"),"Native tile receipt changed or flagged.")
         # Verify existing immutable tile bytes; no reconstruction/replay.
         artifact=receipt["artifact"];tile=_safe_file(directory/"tiles"/f"{i:05d}.png")
         _require(artifact.get("file")==tile.name,"Tile artifact path differs.")

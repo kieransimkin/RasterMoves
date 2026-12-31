@@ -36,6 +36,11 @@ def add_arguments(commands):
     p.add_argument("--detail-tile",type=int,default=800)
     p.add_argument("--detail-overlap",type=int,default=192)
     p.add_argument("--structure-edge",type=int,default=768)
+    p.add_argument("--structure-backend",choices=("sd15-canny","sd-turbo-img2img"))
+    p.add_argument("--structure-strength",type=float)
+    p.add_argument("--structure-steps",type=int)
+    p.add_argument("--structure-prompt-weight",type=float)
+    p.add_argument("--detail-prompt-weight",type=float,default=.8)
     p.add_argument("--flow-edge",type=int,default=384)
     p.add_argument("--turbo-offload",choices=("model","sequential","none"),default="model")
     p.add_argument("--max-new-tiles",type=int)
@@ -77,7 +82,10 @@ def run_command(args):
                 raise UpscaleError("Accepted parent does not have the real native fast-zoom size/aspect; re-author the source, not an interpolation fallback.")
     opts=OverscanOptions(args.structure_prompt,args.detail_prompt,seed=args.seed,device=args.device,
                          detail_tile=args.detail_tile,detail_overlap=args.detail_overlap,
-                         structure_edge=args.structure_edge,flow_edge=args.flow_edge,turbo_offload=args.turbo_offload)
+                         structure_edge=args.structure_edge,flow_edge=args.flow_edge,turbo_offload=args.turbo_offload,
+                         structure_backend=args.structure_backend,structure_strength=args.structure_strength,
+                         structure_steps=args.structure_steps,structure_prompt_weight=args.structure_prompt_weight,
+                         detail_prompt_weight=args.detail_prompt_weight)
     opts.validate(geo)
     if args.dry_run:
         result={"status":"geometry-only","geometry":geo.to_dict()}
