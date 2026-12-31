@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from fractions import Fraction
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -126,8 +127,14 @@ class OverscanOptions:
     structure_canny_blur_sigma: float | None = None
     structure_negative_prompt: str | None = None
     structure_guide: dict | None = None
+    structure_backend: str | None = None
+    structure_prompt_weight: float | None = None
+    allow_repeated_structure_prompt: bool | None = None
 
     def structure_recipe(self):
+        if self.structure_backend == "sd-turbo-img2img":
+            return dict(strength=self.structure_strength, steps=self.structure_steps, guidance=0.,
+                        prompt_weight=1. if self.structure_prompt_weight is None else self.structure_prompt_weight)
         defaults = dict(strength=.15, steps=20, guidance=4.5, control_scale=1.2,
                         canny_low=30, canny_high=90, canny_blur_sigma=0., negative_prompt="")
         return {k: defaults[k] if getattr(self, "structure_"+k) is None else getattr(self,"structure_"+k) for k in defaults}
@@ -156,7 +163,22 @@ class OverscanOptions:
             raise UpscaleError("Detail weight/gain and output limit must be positive and bounded.")
         if not (self.device == "cuda" or self.device.startswith("cuda:") and self.device[5:].isdigit()):
             raise UpscaleError("Specify CUDA for native structure/detail; no CPU fallback.")
+        if self.structure_backend not in (None, "sd15-canny", "sd-turbo-img2img"):
+            raise UpscaleError("Unknown explicit structure backend.")
+        if self.allow_repeated_structure_prompt is not None and type(self.allow_repeated_structure_prompt) is not bool:
+            raise UpscaleError("Repeated structure prompt policy must be explicit boolean.")
         recipe = self.structure_recipe()
+        if self.structure_backend == "sd-turbo-img2img":
+            if (any(getattr(self,"structure_"+name) is not None for name in ("control_scale","canny_low","canny_high","canny_blur_sigma","guide","negative_prompt"))
+                    or self.structure_guidance not in (None,0) or type(recipe["steps"]) is not int or not 1<=recipe["steps"]<=1000
+                    or type(recipe["strength"]) not in (int,float) or not 0<recipe["strength"]<=1
+                    or int(recipe["steps"]*recipe["strength"])<1 or type(recipe["prompt_weight"]) not in (int,float)
+                    or not 0<recipe["prompt_weight"]<=1 or any(n%8 for n in _grid_size(geo.nominal_size,self.structure_edge))):
+                raise UpscaleError("Explicit Turbo needs zero guidance, compatible whole-field dimensions, authored strength/steps/weight, no ControlNet options.")
+            if self.turbo_offload not in {"none","model","sequential"} or math.prod(geo.to_dict()["output_size"])>self.max_output_mp*1e6:
+                raise UpscaleError("Invalid Turbo offload or output resource limit.")
+            return self
+        if self.structure_prompt_weight is not None:raise UpscaleError("Structure prompt weight requires explicit native Turbo backend.")
         for key, low, high in (("strength", .001, 1), ("guidance", 0, 30),
                                ("control_scale", .001, 2), ("canny_blur_sigma", 0, 8)):
             v=recipe[key]
@@ -535,6 +557,42 @@ def _native_structure(parent, geo, options, cache_dir, progress):
                          **({"prepared_control_map":control_map_report} if control_map_report is not None else {})}
 
 
+def _native_turbo_structure(parent, geo, options, turbo_root, cache_dir, progress):
+    """Whole-field native Turbo then same learned full-world transport as Canny."""
+    from .native_turbo import NativeTurbo
+    size = tuple(geo.to_dict()["output_size"])
+    work_size = _grid_size(parent.size, options.structure_edge)
+    recipe = options.structure_recipe()
+    backend = NativeTurbo(turbo_root, device=options.device, offload=options.turbo_offload,
+                          prompt=options.structure_prompt, prompt_weight=recipe["prompt_weight"], progress=progress)
+    try:
+        with parent.resize(work_size, Image.Resampling.LANCZOS) as work:
+            generated, report = backend.predict(work, seed=options.seed, strength=recipe["strength"], steps=recipe["steps"])
+    finally:
+        backend.close()
+    with generated:
+        with Upscaler(SPAN_MODEL, cache_dir=cache_dir, device="cpu", backend="onnx", precision="fp32",
+                      offline=True, strict_checksums=True) as up:
+            base = up.upscale_image(parent, width=size[0], max_output_mp=options.max_output_mp)
+            base_report = up.last_report
+            target = up.upscale_image(generated, width=size[0], max_output_mp=options.max_output_mp)
+            target_report = up.last_report
+    if target.size != size:
+        corrected = target.resize(size, Image.Resampling.LANCZOS)
+        target.close()
+        target = corrected
+    with base, target:
+        for rec in (base_report,target_report):
+            if rec["weight_sha256"]!=SPAN_SHA256 or rec["device"]!="cpu" or rec["model_id"]!=SPAN_MODEL:
+                raise UpscaleError("Exact CPU SPAN learned transport is required.")
+        transported, flow = transport_structure(base,target,flow_edge=options.flow_edge)
+    if min(flow["bidirectional_consistency"]) < .75:
+        transported.close()
+        raise UpscaleError("Global registered structure failed the bidirectional flow gate.")
+    return transported, {"kind":"whole-field-sd-turbo-registered-transport","parent_baseline":base_report,
+                         "whole_field":report,"generated_upscale":target_report,"flow":flow}
+
+
 def _tile_rows(size, options):
     w, h = size
     return [{"index": i, "x": x, "y": y, "width": min(options.detail_tile,w-x),
@@ -550,7 +608,7 @@ def _tile_input(structure, row):
                               ((0, max(64,(h+7)//8*8)-h),(0,max(64,(w+7)//8*8)-w),(0,0)), mode="edge"))
 
 
-def _verified_tile(root, row, structure, plan_sha, inventory):
+def _verified_tile(root, row, structure, plan_sha, inventory, *, native_config=False):
     name = f"{row['index']:05d}"
     intent_path, receipt_path, image_path = (root / (name+s) for s in (".intent.json",".receipt.json",".png"))
     with _tile_input(structure,row) as tile:
@@ -567,7 +625,8 @@ def _verified_tile(root, row, structure, plan_sha, inventory):
     report = receipt["report"]
     if (report.get("model") != inventory or report.get("kind") != "sd-turbo-img2img-native"
             or report.get("executed_denoising_steps") != 1 or report.get("timesteps") != [499.0]
-            or not native_checker_receipt_valid(report)):
+            or not native_checker_receipt_valid(report)
+            or native_config and report.get("native_config")!="published-unchanged"):
         raise UpscaleError("Tile native receipt is incomplete or incompatible.")
     with _read_image(root,receipt["artifact"],(row["width"],row["height"])):
         pass
@@ -642,6 +701,10 @@ def _run_overscan_layer(parent_path, workspace, geometry, options, *, turbo_root
                              "canny_sha256":CANNY_SHA256,"runtime_versions":runtime_versions(),
                              "working_size":list(_grid_size(parent.size,options.structure_edge))},
                 "tiles":_tile_rows(size,options)}
+        use_native_turbo=options.structure_backend=="sd-turbo-img2img"
+        if use_native_turbo:
+            plan["structure"].pop("canny_sha256")
+            plan["structure"].update(backend="sd-turbo-img2img",model=identity,native_config="published-unchanged")
         plan_sha=digest(plan)
         plan_path=workspace/"plan.json"
         if resume:
@@ -659,15 +722,26 @@ def _run_overscan_layer(parent_path, workspace, geometry, options, *, turbo_root
                 raise UpscaleError("Whole-field native receipt mismatch.")
         else:
             _record(ip,intent)
-            notice.emit("Generating whole-field ControlNet structure")
+            notice.emit("Generating whole-field native Turbo structure" if use_native_turbo else "Generating whole-field ControlNet structure")
             with suppress_intermediate_bitmaps():
-                transformed,report=_native_structure(parent,geometry,options,cache_dir,progress)
+                transformed,report=(_native_turbo_structure(parent,geometry,options,turbo_root,cache_dir,progress)
+                    if use_native_turbo else _native_structure(parent,geometry,options,cache_dir,progress))
             with transformed:
                 if transformed.size!=size or transformed.mode!="RGB":
                     raise UpscaleError("Whole-field stage returned invalid geometry.")
                 receipt={"intent_sha256":digest(intent),"artifact":_save(transformed,workspace/"structure.png"),"report":report}
             _record(rp,receipt)
-        if receipt["report"].get("kind")!="whole-field-sd15-canny-registered-transport":
+        expected_kind="whole-field-sd-turbo-registered-transport" if use_native_turbo else "whole-field-sd15-canny-registered-transport"
+        if use_native_turbo:
+            whole=receipt["report"].get("whole_field",{});recipe=options.structure_recipe()
+            if (whole.get("model")!=identity or whole.get("native_config")!="published-unchanged"
+                    or not native_checker_receipt_valid(whole) or whole.get("configured_steps")!=recipe["steps"]
+                    or whole.get("prompt_sha256")!=hashlib.sha256(options.structure_prompt.encode("utf-8")).hexdigest()
+                    or whole.get("prompt_weight")!=recipe["prompt_weight"]
+                    or whole.get("strength")!=recipe["strength"] or whole.get("guidance")!=0
+                    or whole.get("executed_denoising_steps")!=int(recipe["steps"]*recipe["strength"])):
+                raise UpscaleError("Native Turbo structure receipt differs from explicit recipe.")
+        if receipt["report"].get("kind")!=expected_kind:
             raise UpscaleError("Whole-field native report absent.")
         tiles_root=workspace/"tiles"
         tiles_root.mkdir(exist_ok=True)
@@ -681,10 +755,14 @@ def _run_overscan_layer(parent_path, workspace, geometry, options, *, turbo_root
             new_count=0
             try:
                 for row in rows:
-                    ti,tr=_verified_tile(tiles_root,row,structure,plan_sha,identity)
+                    ti,tr=_verified_tile(tiles_root,row,structure,plan_sha,identity,native_config=use_native_turbo)
                     if tr is None and (max_new_tiles is None or new_count<max_new_tiles):
                         if backend is None:
-                            backend=TurboDetail(turbo_root,device=options.device,offload=options.turbo_offload,
+                            if use_native_turbo:
+                                from .native_turbo import NativeTurbo
+                                detail_backend=NativeTurbo
+                            else:detail_backend=TurboDetail
+                            backend=detail_backend(turbo_root,device=options.device,offload=options.turbo_offload,
                                                 prompt=options.detail_prompt,prompt_weight=options.detail_prompt_weight,
                                                 progress=progress)
                         if progress:
@@ -701,7 +779,7 @@ def _run_overscan_layer(parent_path, workspace, geometry, options, *, turbo_root
                         tr={"schema":SCHEMA,"plan_sha256":plan_sha,"intent_sha256":digest(ti),
                             "artifact":artifact,"report":native}
                         _record(stem.with_suffix(".receipt.json"),tr)
-                        _,tr=_verified_tile(tiles_root,row,structure,plan_sha,identity)
+                        _,tr=_verified_tile(tiles_root,row,structure,plan_sha,identity,native_config=use_native_turbo)
                         new_count+=1
                     if tr is not None:
                         matches.append((row,tr))
