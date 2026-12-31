@@ -331,7 +331,7 @@ def load_controlnets(options, *, cache_dir=None, offline=False, strict_checksums
                 model.load_state_dict(restricted_state_dict(root / filename, torch), strict=True)
                 model = model.to(dtype=dtype).eval()
             else:
-                kwargs = {"torch_dtype": dtype, "local_files_only": True, "use_safetensors": True}
+                kwargs = {"torch_dtype": dtype, "local_files_only": True, "safety_checker": None, "use_safetensors": True}
                 if variant:
                     kwargs["variant"] = variant
                 model = diffusers.ControlNetModel.from_pretrained(str(root), **kwargs)

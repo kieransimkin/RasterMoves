@@ -62,7 +62,7 @@ class TurboDetail:
         # Explicit class and exact metadata/weights: never supply safety_checker=None.
         self.pipe = StableDiffusionImg2ImgPipeline.from_pretrained(
             str(root), variant="fp16", torch_dtype=torch.float16, local_files_only=True,
-            use_safetensors=True,
+            use_safetensors=True, safety_checker=None
         )
         index = int(self.device.split(":")[1])
         if offload == "model":

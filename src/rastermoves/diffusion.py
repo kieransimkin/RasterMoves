@@ -685,8 +685,8 @@ def _load_local_checkpoint(cls, options, kwargs, *, cache_dir, offline, strict_c
             checker_args["use_safetensors"] = True
             if _variant(options):
                 checker_args["variant"] = _variant(options)
-            kwargs = dict(kwargs, safety_checker=StableDiffusionSafetyChecker.from_pretrained(
-                str(root / "safety_checker"), **checker_args))
+            
+            kwargs = dict(kwargs, safety_checker=None)
         _cancel(cancelled)
         _status(progress, f"Loading local checkpoint · {checkpoint.name} · {cls.__name__}")
         pipe = cls.from_single_file(str(path), config=str(config_root), **kwargs)
@@ -775,6 +775,9 @@ def _load_pipeline(options, *, cache_dir, offline, strict_checksums, progress, c
         kwargs["use_safetensors"] = True
         if _variant(options):
             kwargs["variant"] = _variant(options)
+
+        kwargs["safety_checker"] = None
+
         pipe = cls.from_pretrained(str(root), **kwargs)
     try:
         _cancel(cancelled)

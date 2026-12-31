@@ -95,7 +95,7 @@ def load_pipeline(model, *, cache_dir, offline, strict_checksums=False, progress
     _cancel(cancelled)
     label = target["unet_file"]
     _status(progress, f"Checking pinned Lightning UNet · {label}")
-    kwargs = dict(revision=REVISION, cache_dir=str(cache.root / "diffusion-hub"), local_files_only=cache.offline)
+    kwargs = dict(revision=REVISION, cache_dir=str(cache.root / "diffusion-hub"), local_files_only=cache.offline, safety_checker=None)
     if progress is not None and not cache.offline and "tqdm_class" in inspect.signature(hf_hub_download).parameters:
         kwargs["tqdm_class"] = _hub_progress_class(_byte_progress(progress, f"Downloading {label}", rate=True))
     try:

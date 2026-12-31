@@ -303,12 +303,12 @@ class DiffusersTileBackend:
                     cn.load_state_dict(state, strict=True)
                     del state
                     cn.to(dtype=dtype)
-                else:
+                else:   
                     cn = ControlNetModel.from_pretrained(str(self.roots["controlnet"]), torch_dtype=dtype,
-                                                        use_safetensors=True, local_files_only=True)
+                                                        use_safetensors=True, local_files_only=True, safety_checker=None)
                 cls = StableDiffusionControlNetImg2ImgPipeline if spec.family == "sd15" else StableDiffusionXLControlNetImg2ImgPipeline
                 self.pipe = cls.from_pretrained(str(self.roots["base"]), controlnet=cn, torch_dtype=dtype,
-                                                use_safetensors=True, local_files_only=True)
+                                                use_safetensors=True, local_files_only=True, safety_checker=None)
                 del cn
                 scheduler_cls = DDIMScheduler if scheduler == "ddim" else EulerDiscreteScheduler
                 self.pipe.scheduler = scheduler_cls.from_config(self.pipe.scheduler.config)

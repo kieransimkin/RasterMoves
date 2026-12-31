@@ -332,7 +332,7 @@ def _load_pipeline(options, source, cache, offline, progress, cancelled, torch, 
         if not fp16 and not torch.cuda.is_bf16_supported():
             raise UpscaleError("Video training, Wan and LTX require BF16-capable CUDA.")
     dtype = torch.float16 if fp16 else torch.bfloat16
-    kwargs = dict(torch_dtype=dtype, local_files_only=True, use_safetensors=True, low_cpu_mem_usage=True)
+    kwargs = dict(torch_dtype=dtype, local_files_only=True, use_safetensors=True, low_cpu_mem_usage=True, safety_checker=None)
     try:
         cls = getattr(diffusers, options.spec.image_pipeline if source is not None else options.spec.pipeline)
         if options.spec.motion_adapter:
