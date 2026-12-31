@@ -393,6 +393,21 @@ negative conditioning, or img2img denoising strength.
 
 ## Registered overscan zoom
 
+For new fast AI zooms, use `rastermoves fast-overscan-plan --parent-zoom 1
+--parent-bounds 0 0 1 1 --output-size W H` to plan the real native source and
+complete overscan layer at the default 2x linear viewport supersampling.
+Preserve the actual source world aspect (square artwork remains square for a
+rectangular output). The output resolution is explicit, never the preview
+size by default. For generation, give `overscan-layer --fast-output-size W H`
+the accepted parent with its actual native pixels; the route verifies source
+size/aspect rather than silently enlarging an undersized source. Explicit
+`--supersample` overrides 2x. `fast-overscan-plan` is geometry-only and reports
+whether the existing native pixel limit is sufficient. It does not change
+that limit, load models, infer a new structure recipe, or authorize generation.
+Existing explicit geometry and non-fast workflows retain their previous
+behavior. The established separate structure/SD-Turbo detail stages and QA
+remain unchanged.
+
 The explicit `overscan-layer` command and
 `rastermoves.refinement.run_overscan_layer` API own one doubling. Provide
 previous accepted nominal RGB, normalized parent world bounds **xywh**,

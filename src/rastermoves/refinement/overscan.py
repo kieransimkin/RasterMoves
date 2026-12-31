@@ -6,6 +6,7 @@ The optional new workflow never changes the existing upscale/refine defaults.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -31,6 +32,8 @@ from .specs import RefineOptions
 from .tiles import positions, tile_seed, _weight
 
 SCHEMA = "rastermoves.registered-overscan/v1"
+FAST_SUPERSAMPLE = 2
+DEFAULT_MAX_OUTPUT_MP = 64.
 SPAN_MODEL = "4x-SPANkendata"
 SPAN_SHA256 = "7478c40953a5902efd785ef1fe8e07a8bb7e7ee9b1977273550813ceefae6348"
 CANNY_SHA256 = "9ed3a7f834aca0d2b26f9c7f186b3ee29465de1d13e152459e8c9cbb25a0c0bc"
@@ -43,6 +46,32 @@ class OverscanGeometry:
     parent_zoom: float
     parent_nominal_bounds: tuple[float, float, float, float]
     nominal_size: tuple[int, int]
+
+    @classmethod
+    def for_fast_output(cls, parent_zoom, parent_nominal_bounds, output_size, *, supersample=FAST_SUPERSAMPLE):
+        """Plan real native pixels for a complete overscan fast zoom, not an upscale.
+
+        Preserve the source world's aspect (e.g. square artwork for 16:9 footage).
+        The nominal parent must cover the supersampled viewport; the actual accepted
+        root must be authored at this size or larger before generation. No pixels
+        are created, and resource validation remains separate.
+        """
+        if (not isinstance(output_size, (tuple, list)) or len(output_size) != 2
+                or any(type(n) is not int or n <= 0 for n in output_size)
+                or type(supersample) is not int or not 1 <= supersample <= 4):
+            raise UpscaleError("Fast output needs positive integer dimensions and supersampling 1..4.")
+        bounds = tuple(parent_nominal_bounds)
+        cls(parent_zoom, bounds, (64,64)).validate()
+        ratio = bounds[2]/bounds[3]
+        aspect = Fraction(ratio).limit_denominator(4096)
+        if not math.isclose(float(aspect), ratio, rel_tol=1e-8):
+            raise UpscaleError("Choose exact representable source aspect for a registered fast zoom.")
+        x,y = aspect.numerator, aspect.denominator
+        scale = max((output_size[0]*supersample+x-1)//x,
+                    (output_size[1]*supersample+y-1)//y,
+                    (64+x-1)//x,(64+y-1)//y)
+        scale += scale % 2  # both nominal dimensions must be even
+        return cls(parent_zoom, bounds, (x*scale,y*scale)).validate()
 
     def validate(self):
         if len(self.nominal_size) != 2 or any(type(n) is not int or n < 64 or n % 2
@@ -84,7 +113,7 @@ class OverscanOptions:
     detail_prompt_weight: float = .8
     detail_gain: float = 1.35
     flow_edge: int = 384
-    max_output_mp: float = 64.
+    max_output_mp: float = DEFAULT_MAX_OUTPUT_MP
     device: str = "cuda"
     turbo_offload: str = "model"
 

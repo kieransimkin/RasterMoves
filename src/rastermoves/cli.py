@@ -226,7 +226,7 @@ def _all_models(args) -> int:
 
 
 def run(args) -> int:
-    if args.command == "overscan-layer":
+    if args.command in {"overscan-layer", "fast-overscan-plan"}:
         from .refinement.overscan_cli import run_command
         return run_command(args)
     if args.command in {"video-models", "generate-video", "image-to-video-models", "image-to-video"}:
