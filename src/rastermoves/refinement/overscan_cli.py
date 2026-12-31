@@ -8,6 +8,16 @@ from .overscan import (OverscanGeometry, OverscanOptions, run_overscan_layer, _r
 
 
 def add_arguments(commands):
+    for command in ("semantic-pyramid-plan","semantic-pyramid-advance","semantic-pyramid-review"):
+        q=commands.add_parser(command,help="Generic registered recursive pyramid; planning, bounded generation or exact semantic review.")
+        q.add_argument("--root",required=True,type=Path)
+        if command != "semantic-pyramid-review":q.add_argument("--spec",required=True,type=Path)
+        if command != "semantic-pyramid-plan":q.add_argument("--workspace",required=True,type=Path)
+        if command == "semantic-pyramid-advance":
+            q.add_argument("--turbo-root",required=True,type=Path)
+            q.add_argument("--resume",action="store_true")
+            q.add_argument("--max-new-tiles",type=int)
+        if command == "semantic-pyramid-review":q.add_argument("--review",required=True,type=Path)
     fast=commands.add_parser("fast-overscan-plan",help="Plan native fast-zoom dimensions only (no generation or model loading).")
     fast.add_argument("--parent-zoom",required=True,type=float)
     fast.add_argument("--parent-bounds",required=True,type=float,nargs=4,metavar=("X","Y","W","H"))
@@ -36,6 +46,17 @@ def add_arguments(commands):
 
 
 def run_command(args):
+    if args.command.startswith("semantic-pyramid-"):
+        from .semantic_pyramid import plan_pyramid, advance_pyramid, record_pyramid_review
+        if args.command == "semantic-pyramid-plan":
+            result=plan_pyramid(args.root,json.loads(args.spec.read_text(encoding="utf-8")))
+        elif args.command == "semantic-pyramid-advance":
+            result=advance_pyramid(args.root,args.workspace,json.loads(args.spec.read_text(encoding="utf-8")),
+                turbo_root=args.turbo_root,cache_dir=args.cache_dir,resume=args.resume,max_new_tiles=args.max_new_tiles,
+                progress=lambda message:print(message,file=sys.stderr))
+        else:
+            result=record_pyramid_review(args.root,args.workspace,json.loads(args.review.read_text(encoding="utf-8")))
+        print(json.dumps(result,indent=2));return 0
     if args.command == "fast-overscan-plan":
         geo=OverscanGeometry.for_fast_output(args.parent_zoom,args.parent_bounds,args.output_size,supersample=args.supersample)
         layout=geo.to_dict();w,h=layout["output_size"]

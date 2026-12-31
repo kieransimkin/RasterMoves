@@ -116,6 +116,25 @@ class OverscanOptions:
     max_output_mp: float = DEFAULT_MAX_OUTPUT_MP
     device: str = "cuda"
     turbo_offload: str = "model"
+    # Explicit new-run structure overrides; None preserves prior exact plans.
+    structure_strength: float | None = None
+    structure_steps: int | None = None
+    structure_guidance: float | None = None
+    structure_control_scale: float | None = None
+    structure_canny_low: int | None = None
+    structure_canny_high: int | None = None
+    structure_canny_blur_sigma: float | None = None
+    structure_negative_prompt: str | None = None
+    structure_guide: dict | None = None
+
+    def structure_recipe(self):
+        defaults = dict(strength=.15, steps=20, guidance=4.5, control_scale=1.2,
+                        canny_low=30, canny_high=90, canny_blur_sigma=0., negative_prompt="")
+        return {k: defaults[k] if getattr(self, "structure_"+k) is None else getattr(self,"structure_"+k) for k in defaults}
+
+    def receipt_options(self):
+        # Frozen historical plans omit unset new fields. Do not invalidate old resumes.
+        return {k:v for k,v in asdict(self).items() if v is not None}
 
     def validate(self, geo: OverscanGeometry):
         geo.validate()
@@ -137,6 +156,22 @@ class OverscanOptions:
             raise UpscaleError("Detail weight/gain and output limit must be positive and bounded.")
         if not (self.device == "cuda" or self.device.startswith("cuda:") and self.device[5:].isdigit()):
             raise UpscaleError("Specify CUDA for native structure/detail; no CPU fallback.")
+        recipe = self.structure_recipe()
+        for key, low, high in (("strength", .001, 1), ("guidance", 0, 30),
+                               ("control_scale", .001, 2), ("canny_blur_sigma", 0, 8)):
+            v=recipe[key]
+            if type(v) not in (int,float) or not math.isfinite(v) or not low<=v<=high:
+                raise UpscaleError(f"Invalid whole-field structure {key}.")
+        if (type(recipe["steps"]) is not int or not 1<=recipe["steps"]<=1000
+                or int(recipe["steps"]*recipe["strength"])<1):
+            raise UpscaleError("Structure strength and steps must execute at least one native step.")
+        if (type(recipe["canny_low"]) is not int or type(recipe["canny_high"]) is not int
+                or not 0<=recipe["canny_low"]<recipe["canny_high"]<=255
+                or not isinstance(recipe["negative_prompt"],str)):
+            raise UpscaleError("Invalid whole-field structure Canny thresholds or negative prompt.")
+        if self.structure_guide is not None:
+            with _semantic_guide(self.structure_guide,geo,_grid_size(geo.nominal_size,self.structure_edge)):
+                pass
         if self.turbo_offload not in {"none", "model", "sequential"}:
             raise UpscaleError("Invalid SD-Turbo offload policy.")
         if math.prod(geo.to_dict()["output_size"]) > self.max_output_mp*1e6:
@@ -148,6 +183,73 @@ def _grid_size(size, edge):
     w, h = size
     scale = min(1., edge / max(w, h))
     return max(8, round(w * scale)), max(8, round(h * scale))
+
+
+def _semantic_guide(record, geo, size):
+    """Exact caller-authored contour registered to the full child field.
+
+    The guide is a single-channel map, never an RGB source image or patch;
+    source and optional native-concept review are caller-supplied provenance.
+    """
+    required={"path","sha256","pixel_sha256","size","full_bounds","source_kind","source_path","source_sha256"}
+    optional={"source_review_path","source_review_sha256"}
+    if (not isinstance(record,dict) or not required<=set(record) or set(record)-required-optional
+            or record["source_kind"] not in {"authored-layout-contour","reviewed-native-concept-contour"}
+            or record["size"]!=list(size) or record["full_bounds"]!=geo.to_dict()["full_bounds"]):
+        raise UpscaleError("Semantic guide needs exact full-field dimensions/bounds and declared contour provenance.")
+    def pinned(path,expected):
+        if not isinstance(path,str) or not isinstance(expected,str):
+            raise UpscaleError("Semantic guide provenance requires explicit path and SHA-256 strings.")
+        p=Path(path)
+        if not p.is_absolute() or p.is_symlink() or not p.is_file() or sha256_file(p)!=expected:
+            raise UpscaleError("Semantic guide/source provenance hash differs.")
+        return p
+    pinned(record["source_path"],record["source_sha256"])
+    if record["source_kind"]=="reviewed-native-concept-contour":
+        if not optional<=set(record):
+            raise UpscaleError("Native concept contour needs reviewed source provenance.")
+        review=_json(pinned(record["source_review_path"],record["source_review_sha256"]))
+        if (review.get("accepted") is not True or review.get("source_sha256")!=record["source_sha256"]
+                or not isinstance(review.get("observation"),str) or len(review["observation"].strip())<12):
+            raise UpscaleError("Native concept source has no matching accepted review.")
+    elif set(record)&optional:
+        raise UpscaleError("Authored contour provenance must not imply a native concept review.")
+    path=pinned(record["path"],record["sha256"])
+    with Image.open(path) as image:
+        if (image.format!="PNG" or getattr(image,"n_frames",1)!=1 or image.mode!="L" or image.size!=tuple(size)
+                or _image_digest(image)!=record["pixel_sha256"]):
+            raise UpscaleError("Semantic guide must be one exact registered grayscale PNG contour, not RGB source pixels.")
+        lo,hi=image.getextrema()
+        if lo!=0 or hi==0:
+            raise UpscaleError("Semantic guide must contain nonempty contours and background.")
+        return image.copy()
+
+
+def _structure_control_map(work,geo,options,*,return_report=False):
+    """Whole-field parent Canny plus optional registered semantic contour union."""
+    import cv2
+    recipe=options.structure_recipe()
+    gray=cv2.cvtColor(np.asarray(work),cv2.COLOR_RGB2GRAY)
+    if recipe["canny_blur_sigma"]>0:
+        gray=cv2.GaussianBlur(gray,(0,0),recipe["canny_blur_sigma"])
+    edges=cv2.Canny(gray,recipe["canny_low"],recipe["canny_high"])
+    with Image.fromarray(edges) as parent_map:
+        parent_sha=_image_digest(parent_map)
+    parent_pixels=int(np.count_nonzero(edges));semantic_pixels=overlap_pixels=0
+    if options.structure_guide is not None:
+        with _semantic_guide(options.structure_guide,geo,work.size) as guide:
+            # Both contours occupy the same full field. No RGB blending or local opacity.
+            semantic=np.asarray(guide);semantic_pixels=int(np.count_nonzero(semantic))
+            overlap_pixels=int(np.count_nonzero((edges>0)&(semantic>0)))
+            edges=np.maximum(edges,semantic)
+    image=Image.fromarray(edges).convert("RGB")
+    report={"algorithm":"parent-canny-max-contour-union/v1","size":list(work.size),
+            "full_bounds":geo.to_dict()["full_bounds"],"parent_contour_pixel_sha256":parent_sha,
+            "combined_control_pixel_sha256":_image_digest(image),"parent_contour_pixels":parent_pixels,
+            "semantic_contour_pixels":semantic_pixels,"overlap_pixels":overlap_pixels,
+            "combined_contour_pixels":int(np.count_nonzero(edges)),
+            "semantic_guide_sha256":options.structure_guide["sha256"] if options.structure_guide else None}
+    return (image,report) if return_report else image
 
 
 def _resize_array(a, size):
@@ -367,17 +469,33 @@ def _native_structure(parent, geo, options, cache_dir, progress):
         base = up.upscale_image(parent, width=size[0],
                                 max_output_mp=options.max_output_mp)
         base_report = up.last_report
+    recipe=options.structure_recipe()
+    control_map_report=None
     with parent.resize(work_size, Image.Resampling.LANCZOS) as work:
-        cfg = RefineOptions(prompt=options.structure_prompt, seed=options.seed, strength=.15, steps=20,
-                            guidance=4.5, tile=max(64, ((max(work_size)+7)//8)*8), overlap=0,
+        prepared=recipe["canny_blur_sigma"]>0 or options.structure_guide is not None
+        cfg = RefineOptions(prompt=options.structure_prompt, seed=options.seed,
+                            negative_prompt=recipe["negative_prompt"], strength=recipe["strength"], steps=recipe["steps"],
+                            guidance=recipe["guidance"], tile=max(64, ((max(work_size)+7)//8)*8), overlap=0,
                             color_match=False, controlnets=(ControlNetSelection(
-                                "sd15-canny", scale=1.2, preprocessor="canny", canny_low=30, canny_high=90),))
+                                "sd15-canny", scale=recipe["control_scale"], preprocessor="none" if prepared else "canny",
+                                canny_low=recipe["canny_low"], canny_high=recipe["canny_high"]),))
         with Refiner("sd15-tile", options=cfg, cache_dir=cache_dir, offline=True, strict_checksums=True,
                      device=options.device, precision="fp16", offload="sequential", scheduler="ddim") as ref:
             if progress:
                 progress("Run one whole-field SD1.5 Canny ControlNet structure pass")
-            global_image = ref.refine_image(work)
+            if prepared:
+                guide,control_map_report=_structure_control_map(work,geo,options,return_report=True)
+                with guide:
+                    global_image=ref.refine_image(work,control_images=(guide,))
+            else:
+                global_image = ref.refine_image(work)
             structure_report = ref.last_report
+            if control_map_report is not None:
+                controls=structure_report.get("conditioning",{}).get("controls",[])
+                pin=control_map_report["combined_control_pixel_sha256"]
+                if (len(controls)!=1 or controls[0].get("source")!="provided"
+                        or controls[0].get("input_pixel_sha256")!=pin or controls[0].get("prepared_pixel_sha256")!=pin):
+                    raise UpscaleError("Native structure did not consume the exact registered prepared contour.")
     if progress:
         progress("Run exact CPU SPAN learned upscaler")
     with Upscaler(SPAN_MODEL, cache_dir=cache_dir, device="cpu", backend="onnx", precision="fp32",
@@ -394,9 +512,10 @@ def _native_structure(parent, geo, options, cache_dir, progress):
         if report["weight_sha256"] != SPAN_SHA256 or report["device"] != "cpu" or report["model_id"] != SPAN_MODEL:
             raise UpscaleError("Exact CPU SPAN learned transport is required, no model fallback.")
     metric = structure_report["metrics"]
-    if (metric["tile_count"] != 1 or metric["executed_denoising_steps"] != 3
-            or metric["tiles"][0].get("controlnet_forward_calls") != 3):
-        raise UpscaleError("Whole-field Canny native structure did not execute the expected three steps/forwards.")
+    expected_steps=int(recipe["steps"]*recipe["strength"])
+    if (metric["tile_count"] != 1 or metric["executed_denoising_steps"] != expected_steps
+            or metric["tiles"][0].get("controlnet_forward_calls") != expected_steps):
+        raise UpscaleError("Whole-field Canny native structure did not execute the exact planned steps/forwards.")
     components = structure_report["components"]
     matches = [f for component in components if component.get("repo_id") == "lllyasviel/control_v11p_sd15_canny"
                for f in component.get("files", []) if f.get("sha256") == CANNY_SHA256]
@@ -412,7 +531,8 @@ def _native_structure(parent, geo, options, cache_dir, progress):
             raise UpscaleError("Global registered structure failed the bidirectional flow gate.")
     return transported, {"kind": "whole-field-sd15-canny-registered-transport",
                          "parent_baseline": base_report, "whole_field": structure_report,
-                         "generated_upscale": target_report, "flow": flow_report}
+                         "generated_upscale": target_report, "flow": flow_report,
+                         **({"prepared_control_map":control_map_report} if control_map_report is not None else {})}
 
 
 def _tile_rows(size, options):
@@ -516,7 +636,7 @@ def _run_overscan_layer(parent_path, workspace, geometry, options, *, turbo_root
             raise UpscaleError("Parent must be exact accepted nominal size.")
         identity = turbo_identity(turbo_root,progress)
         plan = {"schema":SCHEMA,"software_version":__version__,"geometry":geo,
-                "options":asdict(options),"parent":{"file_sha256":sha256_file(parent_path),
+                "options":options.receipt_options(),"parent":{"file_sha256":sha256_file(parent_path),
                 "pixel_sha256":_image_digest(parent)},"turbo":identity,
                 "structure":{"span_model":SPAN_MODEL,"span_sha256":SPAN_SHA256,
                              "canny_sha256":CANNY_SHA256,"runtime_versions":runtime_versions(),
