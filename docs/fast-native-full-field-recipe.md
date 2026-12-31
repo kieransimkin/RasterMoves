@@ -1,0 +1,71 @@
+# Named fast native full-resolution recipe
+
+`raised-cosine-2beat-native-detail-v1` generation binds the FrameRudiments
+`raised-cosine-2beat-v1` camera, genuine 2x internal output, genuine 2x world
+overscan, historic integrated registered target taper and unlocked detail
+target planning. It is the recommended/default **new fast** workflow recipe;
+existing standalone Canny, whole-field Turbo and frozen explicit options
+are unchanged. Caller supplies actual prompts, source/checkpoint identity,
+registered parent/target extent, reviewed guide if any, seeds and resource
+admission. Do not reuse incompatible descendants or change native checker
+configuration.
+
+`fast_native_depth_recipe(depth)` freezes original requested structure ramp
+.05/.15/.25/.375/.50/.625/.75 then plateau. The first two map to actual native
+.2 strength, five configured steps, t199, and static new source residual
+weight .25/.75, respectively. Later exact native steps and timesteps are
+included in the recipe. Detail embedding .50/.55/.60/.65/.70/.75/plateau with
+native .5 strength, two configured steps and t499, guidance zero. Structure
+and detail each use the published unchanged SD Turbo provider. No Canny
+attached. Detail gain1.35 and existing .25–.40 band projection; gain or
+visual exceptions must be explicitly scoped, never silently promoted.
+
+## Real high-resolution tile route
+
+`plan_native_fast_field` requires actual registered geometry, prompts,
+parent/checkpoint identity, seeds and explicit disk/working-array budgets.
+Native nominal 7680×4320 for 4K output means full-field 15360×8640,
+23×13=299 genuine 864×864 native structure tiles and independently 299
+detail tiles, minimum overlap192, complementary distributed positions.
+Do not raise the monolithic 64MP gate. Full-field stage uses a separate
+bounded disk-backed API; lower-res preview or semantic guide is not 8K
+native structure. No production quality qualification follows from planning.
+
+`learned_parent_tile` takes the actual learned CPU SPAN 4x backend and
+contextual accepted parent crop, produces the exact 2x registered tile
+with 16 source-pixel context. Bind the actual SPAN checkpoint report.
+Optional `structure_condition_tile` adds a reviewed same-world global
+preview semantic residual (guide minus its exact baseline) to each native
+condition. Generate each actual new full native structure tile, then
+complementary overlap assembly; `apply_structure_residual` performs the
+fixed static whole-field source change, not spatial patch opacity. Review
+full structure and original geometry/temporal requirements; no native
+detail dispatch before actual matching reviewed structure receipt.
+
+Call `create_native_fast_backend` only after live resource/model admission.
+`run_native_tile_batch` uses the actual provider and exact supplied condition
+tiles with mandatory live guard, immutable per-tile intent/output/terminal,
+and bounded dispatch count. Confirm structure input lineage, learned SPAN
+checkpoint and exact guide pair; detail input must match reviewed actual
+full structure field and receipt. Unmatched native intent holds, never
+retry or overwrite. Stage completion means only all native receipts exist,
+not artistic acceptance. `assemble_native_stage` validates exact terminal
+chain, decodes native tile bytes and writes disk-backed full field. Preserve
+original source, exact parent, plan and rejected evidence. Call existing
+accepted-checkpoint notification adapter for actual progress.
+
+Use `disk_backed_field.apply_detail` for the actual full-field residual band
+projection (row/column separable FFT, float accumulation, one quantized
+output), `spectral_metrics` to check actual post-quantization quality. Model
+free proof matches the existing full-field FFT on arbitrary aspect synthetic
+inputs; hold on failed post-quantization QA, do not lower thresholds. Separate
+full-field actual geometry/native motif/temporal/visual admission and exact
+registered crop extraction are required. The working-array estimate is not
+an overall RAM or CUDA guarantee. No fresh model download, native fallback,
+or uncontrolled storage cleanup.
+
+Tests run model-free: exact 299-tile physical coverage and resource bounds,
+two aspect overlap/FFT RGB equivalence, structure guide adjunct and static
+residual mapping, mock pinned native tile receipt/assembly, positive residual,
+no replay and no auto acceptance. Actual full native production remains
+separately proven by its own source and receipt chain.
