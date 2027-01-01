@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import math
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -32,9 +33,11 @@ from .disk_backed_field import (
     req,
     tile_plan,
 )
-from .overscan import _image_digest, _json, _read_image, _record, _save
+from .overscan import OverscanGeometry, _image_digest, _json, _read_image, _record, _save
 
-PROFILE = "raised-cosine-2beat-native-detail-v1"
+LEGACY_PROFILE = "raised-cosine-2beat-native-detail-v1"
+PROFILE = "raised-cosine-2beat-native-detail-swept-pan-v2"
+CAMERA_PROFILE = "raised-cosine-2beat-smooth-pan-v2"
 
 
 def _is_sha(value):
@@ -57,13 +60,14 @@ DETAIL_WEIGHTS = (0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.75)
 SPAN_SHA256 = "7478c40953a5902efd785ef1fe8e07a8bb7e7ee9b1977273550813ceefae6348"
 
 
-def fast_native_depth_recipe(depth, *, overrides=None):
+def fast_native_depth_recipe(depth, *, overrides=None, profile=PROFILE):
     """Exact original native ramp, static low-strength mapping, no scene prompt default."""
     req(type(depth) is int and 1 <= depth <= 40, "Expected depth 1..40")
+    req(profile in (PROFILE, LEGACY_PROFILE), "Unknown native fast profile")
     i = min(depth - 1, 6)
     result = {
-        "profile": PROFILE,
-        "camera_profile": "raised-cosine-2beat-v1",
+        "profile": profile,
+        "camera_profile": CAMERA_PROFILE if profile == PROFILE else "raised-cosine-2beat-v1",
         "display_profile": "historic-parent-matched-registered-target-taper-v2",
         "target_policy": "detail-following-unless-authored-or-locked",
         "depth": depth,
@@ -104,6 +108,13 @@ def fast_native_depth_recipe(depth, *, overrides=None):
         "guide_role": "optional registered semantic conditioning only",
         "requires_actual_review": True,
     }
+    if profile == PROFILE:
+        result["camera_target_policy"] = {
+            "preferred": "independent-time-quintic-v1", "window_seconds": 37 / 60,
+            "plan_real_swept_coverage_before_final_inference": True,
+            "verified_reuse": ["verified-wide-time-quintic-reuse-v1", "verified-bounded-depth-hermite-reuse-v1"],
+            "explicit_visual_review": True, "no_legacy_fallback": True,
+        }
     if overrides:
         req(
             isinstance(overrides, dict) and set(overrides) <= {"structure", "detail"},
@@ -138,6 +149,83 @@ def fast_native_depth_recipe(depth, *, overrides=None):
     return result
 
 
+
+def validate_swept_field_receipt(geometry, depth, receipt):
+    """Bind a FrameRudiments geometry-only camera sweep to the exact native field."""
+    req(isinstance(receipt, dict) and receipt.get("schema") == "framerudiments.smooth-fast-pan-sweep/1"
+        and receipt.get("geometry_only") is True
+        and receipt.get("camera", {}).get("profile") == CAMERA_PROFILE
+        and type(receipt.get("dense_samples_per_frame")) is int and receipt["dense_samples_per_frame"] >= 100
+        and receipt.get("exposure_samples", 0) > 0 and receipt.get("dense_samples", 0) > 0
+        and receipt.get("receipt_sha256") == digest({k:v for k,v in receipt.items() if k != "receipt_sha256"}),
+        "Exact camera-first sweep geometry receipt required")
+    fields = receipt.get("fields", [])
+    req(depth < len(fields), "Swept receipt has no actual depth")
+    field = fields[depth]
+    req(field["ordinal"] == depth and field["zoom"] == geometry["zoom"]
+        and field["required_full_bounds"] == geometry["full_bounds"]
+        and field["required_output_size"] == geometry["output_size"]
+        and field["required_nominal_crop"] == geometry["nominal_crop"],
+        "Native field must match exact camera-first swept geometry")
+
+
+@dataclass(frozen=True)
+class SweptNativeFieldGeometry:
+    """Actual expanded registered field, preserving nominal resolution and parent density.
+
+    The base may be centered or adaptive. Parent is the accepted registered full
+    image, not a fabricated padded nominal crop. Native generation providers
+    must read the exact integer parent_source_crop, bound to parent_sha256.
+    """
+    base: OverscanGeometry
+    extension_pixels_ltrb: tuple[int, int, int, int]
+    parent_source_bounds: tuple[float, float, float, float]
+    parent_source_size: tuple[int, int]
+    registered_full_bounds: tuple[float, float, float, float] | None = None
+
+    def validate(self):
+        self.to_dict()
+        return self
+
+    def to_dict(self):
+        g = self.base.to_dict()
+        left, top, right, bottom = self.extension_pixels_ltrb
+        req(all(type(x) is int and x >= 0 and x % 2 == 0 for x in (left,top,right,bottom)),
+            "Swept expansions must be parent-pixel aligned")
+        x,y,w,h = g["full_bounds"]
+        dw,dh = g["output_size"]
+        px,py = dw/w,dh/h
+        sx0,sy0 = x-left/px,y-top/py
+        full = [sx0,sy0,(x+w+right/px)-sx0,(y+h+bottom/py)-sy0]
+        if self.registered_full_bounds is not None:
+            canonical = list(self.registered_full_bounds)
+            req(len(canonical) == 4 and all(math.isfinite(v) for v in canonical)
+                and all(abs(a-b) <= 2*max(math.ulp(a),math.ulp(b)) for a,b in zip(full,canonical,strict=True)),
+                "Canonical swept bounds are not the same native grid")
+            full=canonical
+        size = [dw+left+right,dh+top+bottom]
+        sx,sy,sw,sh = self.parent_source_bounds
+        pw,ph = self.parent_source_size
+        req(all(math.isfinite(v) for v in self.parent_source_bounds) and sw > 0 and sh > 0
+            and all(type(n) is int and n > 0 for n in (pw,ph)),
+            "Actual registered parent source geometry required")
+        actual = ((full[0]-sx)*pw/sw,(full[1]-sy)*ph/sh,
+                  (full[0]+full[2]-sx)*pw/sw,(full[1]+full[3]-sy)*ph/sh)
+        box = tuple(round(v) for v in actual)
+        req(all(math.isclose(a,b,rel_tol=1e-9,abs_tol=1e-7) for a,b in zip(actual,box,strict=True))
+            and 0 <= box[0] < box[2] <= pw and 0 <= box[1] < box[3] <= ph
+            and size == [2*(box[2]-box[0]),2*(box[3]-box[1])],
+            "Expanded native field lacks exact real parent source coverage")
+        crop = g["nominal_crop"]
+        return {**g, "full_bounds": full, "output_size": size,
+                "nominal_crop": [crop[0]+left,crop[1]+top,crop[2]+left,crop[3]+top],
+                "extension_pixels_ltrb": list(self.extension_pixels_ltrb),
+                "parent_source_bounds": list(self.parent_source_bounds),
+                "parent_source_size": list(self.parent_source_size),
+                "parent_source_crop": list(box),
+                "swept_registered_geometry": True}
+
+
 def plan_native_fast_field(
     geometry,
     depth,
@@ -152,12 +240,20 @@ def plan_native_fast_field(
     max_working_bytes,
     guide=None,
     overrides=None,
+    profile=PROFILE,
+    sweep_receipt=None,
 ):
     """Actual disk-backed full native field plan; monolithic 64MP gate unchanged."""
     geometry.validate()
     geo = geometry.to_dict()
     w, h = geo["output_size"]
-    recipe = fast_native_depth_recipe(depth, overrides=overrides)
+    recipe = fast_native_depth_recipe(depth, overrides=overrides, profile=profile)
+    if sweep_receipt is not None:
+        req(profile == PROFILE, "Swept camera receipt requires the new native profile")
+        validate_swept_field_receipt(geo, depth, sweep_receipt)
+    if isinstance(geometry, SweptNativeFieldGeometry):
+        req(profile == PROFILE and sweep_receipt is not None,
+            "Expanded native field requires explicit camera-first sweep receipt")
     xs, ys, error = tile_plan(w, h)
     count = len(xs) * len(ys)
     req(
@@ -229,6 +325,9 @@ def plan_native_fast_field(
         "schema": "rastermoves.fast-native-full-field/1",
         "geometry": geo,
         "recipe": recipe,
+        **({"camera_sweep_receipt_sha256": sweep_receipt["receipt_sha256"] if sweep_receipt else None,
+            "camera_sweep_preflight": "planned" if sweep_receipt else "required-before-final-inference"}
+           if profile == PROFILE else {}),
         "parent_sha256": parent_sha256,
         "model_identity": model_identity,
         "guide": guide,
@@ -320,6 +419,9 @@ def run_native_tile_batch(
         plan.get("schema") == "rastermoves.fast-native-full-field/1" and stage in ("structure", "detail"),
         "Exact native tiled plan/stage required",
     )
+    if plan["recipe"]["profile"] == PROFILE:
+        req(plan.get("camera_sweep_preflight") == "planned" and _is_sha(plan.get("camera_sweep_receipt_sha256")),
+            "New native fast inference requires the exact planned camera-first sweep before dispatch")
     req(
         type(max_new_tiles) is int and max_new_tiles > 0 and callable(guard),
         "Bounded tile dispatch and live guard required",
@@ -392,6 +494,10 @@ def run_native_tile_batch(
                     "Exact input lineage required",
                 )
                 if stage == "structure":
+                    if plan["geometry"].get("swept_registered_geometry"):
+                        geo = plan["geometry"]
+                        req(all(r.get(k) == geo[k] for k in ("parent_source_crop","parent_source_bounds","parent_source_size")),
+                            "Exact real expanded parent source crop lineage required")
                     req(
                         r.get("span_weight_sha256") == SPAN_SHA256
                         and _is_sha(r.get("learned_baseline_sha256")),

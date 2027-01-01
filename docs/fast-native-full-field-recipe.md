@@ -1,7 +1,7 @@
 # Named fast native full-resolution recipe
 
-`raised-cosine-2beat-native-detail-v1` generation binds the FrameRudiments
-`raised-cosine-2beat-v1` camera, genuine 2x internal output, genuine 2x world
+`raised-cosine-2beat-native-detail-swept-pan-v2` generation binds the FrameRudiments
+`raised-cosine-2beat-smooth-pan-v2` camera, genuine 2x internal output, genuine 2x world
 overscan, historic integrated registered target taper and unlocked detail
 target planning. This paired recipe is the **canonical starting point for
 every newly authored AI fast zoom**, not merely an example or alternative.
@@ -25,6 +25,36 @@ native .5 strength, two configured steps and t499, guidance zero. Structure
 and detail each use the published unchanged SD Turbo provider. No Canny
 attached. Detail gain1.35 and existing .25–.40 band projection; gain or
 visual exceptions must be explicitly scoped, never silently promoted.
+
+## Camera-first smooth pan and real swept native fields
+
+The default v2 pair retains native structure/detail ramps, 2x oversampling,
+216-degree shutter, registered taper, and exact bounded assembly. Existing
+frozen explicit `raised-cosine-2beat-native-detail-v1` remains available via
+`profile="raised-cosine-2beat-native-detail-v1"`, preserving its exact recipe
+and plan fields. Existing workspaces are never silently migrated.
+
+Choose real image targets and pin the independent time-quintic camera
+(37/60 s proposed pan window, unchanged zoom). Plan every positive fractional
+contributor and the dense 100 samples/frame sweep before actual final native
+inference. Pass the exact selected geometry-only receipt into
+`plan_native_fast_field(..., sweep_receipt=receipt)`. The new recipe may be
+inspected without a receipt but actual native tile dispatch requires it.
+For reusing old fields only, explicitly prove the approved wide time-quintic
+reference or bounded C2 depth-Hermite alternative, with independent visual
+review; otherwise generate the real required extensions.
+
+`SweptNativeFieldGeometry(base, extension_pixels_ltrb, parent_source_bounds,
+parent_source_size, registered_full_bounds=...)` describes the actual
+integer parent-aligned expansion, unchanged nominal crop and native density.
+Bind exact sweep receipt and accepted registered parent full-image hash,
+including the exact integer parent source crop; structure providers must
+report these with learned baseline identity. Never fill fictitious padding
+or use resized previews. Generate native structure and native detail over
+the entire real expanded field. The existing exact complementary native
+tile partition must still be possible; choose a sufficient real source
+field size if a tiny preview would violate that requirement. Verify actual
+field hashes and full camera geometry in FrameRudiments before encoding.
 
 ## Real high-resolution tile route
 

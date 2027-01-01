@@ -18,6 +18,10 @@ from rastermoves.refinement.disk_backed_field import (
     tile_plan,
 )
 from rastermoves.refinement.fast_native_recipe import (
+    CAMERA_PROFILE,
+    LEGACY_PROFILE,
+    PROFILE,
+    SweptNativeFieldGeometry,
     apply_structure_residual,
     assemble_native_stage,
     fast_native_depth_recipe,
@@ -30,6 +34,9 @@ from rastermoves.refinement.overscan import OverscanGeometry, band_limited_detai
 
 def test_exact_original_ramps_and_8k_geometry_budget():
     rows = [fast_native_depth_recipe(i) for i in range(1, 18)]
+    assert rows[0]["profile"] == PROFILE and rows[0]["camera_profile"] == CAMERA_PROFILE
+    old = fast_native_depth_recipe(1, profile=LEGACY_PROFILE)
+    assert old["camera_profile"] == "raised-cosine-2beat-v1" and "camera_target_policy" not in old
     assert [r["structure"]["requested_strength"] for r in rows[:7]] == [
         0.05,
         0.15,
@@ -108,6 +115,7 @@ def test_native_current_stage_mock_receipts_no_replay_and_no_acceptance(tmp_path
         detail_seed=10,
         max_disk_bytes=2 * 1024**3,
         max_working_bytes=2 * 1024**3,
+        profile=LEGACY_PROFILE,
     )
 
     class Fake:
@@ -252,3 +260,34 @@ def test_striped_assembly_guard_and_immutable_scratch(tmp_path):
     # Partial workspace is evidence, not replayable as a successful assembly.
     with pytest.raises(UpscaleError, match="Existing"):
         overlap_assemble_quantized(96, 64, lambda *_: np.zeros((32, 32, 3), np.uint8), dest, 32, 8)
+
+def test_camera_first_native_swept_field_geometry_and_receipt():
+    from rastermoves.refinement.api import digest
+
+    base = OverscanGeometry(2, (.25,.25,.5,.5), (1024,1024))
+    geometry = SweptNativeFieldGeometry(base,(4,2,6,8),(0.,0.,1.,1.),(2048,2048))
+    row=geometry.to_dict()
+    assert row["output_size"] == [2058,2058]
+    box=row["parent_source_crop"]
+    assert row["output_size"] == [2*(box[2]-box[0]),2*(box[3]-box[1])]
+    args = {"structure_prompt":"synthetic structure","detail_prompt":"synthetic details",
+                "parent_sha256":"a"*64,"model_identity":{"synthetic":True},"structure_seed":1,
+                "detail_seed":1001,"max_disk_bytes":4*1024**3,"max_working_bytes":2*1024**3}
+    receipt={"schema":"framerudiments.smooth-fast-pan-sweep/1","geometry_only":True,
+             "camera":{"profile":CAMERA_PROFILE},"dense_samples_per_frame":100,
+             "exposure_samples":920,"dense_samples":10101,
+             "fields":[{}, {}, {"ordinal":2,"zoom":row["zoom"],
+                        "required_full_bounds":row["full_bounds"],
+                        "required_output_size":row["output_size"],
+                        "required_nominal_crop":row["nominal_crop"]}]}
+    receipt["receipt_sha256"]=digest(receipt)
+    with pytest.raises(UpscaleError,match="sweep"):
+        plan_native_fast_field(geometry,2,**args)
+    result=plan_native_fast_field(geometry,2,sweep_receipt=receipt,**args)
+    assert result["camera_sweep_receipt_sha256"]==receipt["receipt_sha256"]
+    assert result["geometry"]["parent_source_crop"] == list(box)
+    assert result["recipe"]["structure"]["requested_strength"]==.15
+    assert result["accepted"] is False
+    bad=SweptNativeFieldGeometry(base,(4,2,6,8),(.25,.25,.5,.5),(1024,1024))
+    with pytest.raises(UpscaleError,match="coverage"):
+        bad.validate()
