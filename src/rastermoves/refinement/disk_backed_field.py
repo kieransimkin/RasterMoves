@@ -1,9 +1,12 @@
 """Disk-backed native fields: exact complementary tiles and bounded FFT projection."""
 
 from __future__ import annotations
-from pathlib import Path
+
 import math
+from pathlib import Path
+
 import numpy as np
+
 from ..errors import UpscaleError
 
 TILE = 864
@@ -92,8 +95,104 @@ def overlap_assemble(w, h, load_tile, path, tile=TILE, overlap=OVERLAP):
     return a, err
 
 
+# This is a spatial memory bound, not a host/CUDA admission threshold.
+ASSEMBLY_STRIPE_ROWS = 512
+ASSEMBLY_PROFILE = "global-order-float32-quantized-stripes-v1"
+
+
+def _quantized_stripes(w, h, load_fields, paths, tile, overlap, stripe_rows, guard):
+    req(type(stripe_rows) is int and 0 < stripe_rows <= ASSEMBLY_STRIPE_ROWS, "Bounded stripe rows")
+    req(guard is None or callable(guard), "Expected optional live assembly guard")
+    paths = tuple(Path(p) for p in paths)
+    req(paths and len({p.resolve() for p in paths}) == len(paths), "Distinct field output paths required")
+    req(not any(p.exists() or p.is_symlink() for p in paths), "Existing field scratch; preserve evidence")
+    xs, ys, error = tile_plan(w, h, tile, overlap)
+    outputs = [_newmap(p, np.uint8, (h, w, 3)) for p in paths]
+    for y0 in range(0, h, stripe_rows):
+        y1 = min(h, y0 + stripe_rows)
+        if guard is not None:
+            guard(y0, y1)
+        accum = [np.zeros((y1 - y0, w, 3), np.float32) for _ in paths]
+        # Existing full accumulator's global row-major tile addition order,
+        # restricted to the current rows. No change to weights or dtype.
+        for iy, y in enumerate(ys):
+            lo, hi = max(y, y0), min(y + tile, y1)
+            if lo >= hi:
+                continue
+            for ix, x in enumerate(xs):
+                fields = load_fields(iy * len(xs) + ix, x, y)
+                req(len(fields) == len(outputs), "Exact field count differs")
+                q = slice(lo - y, hi - y)
+                z = slice(lo - y0, hi - y0)
+                ww = (axis_weight(ys, iy, tile)[:, None] * axis_weight(xs, ix, tile)[None, :])[q]
+                for field, dst in zip(fields, accum):
+                    req(
+                        field.shape == (tile, tile, 3) and field.dtype == np.float32,
+                        "Actual RGB tile geometry",
+                    )
+                    dst[z, x : x + tile] += field[q] * ww[..., None]
+        for dst, acc in zip(outputs, accum):
+            for y in range(0, y1 - y0, ROWS):
+                dst[y0 + y : min(y0 + y + ROWS, y1)] = np.rint(np.clip(acc[y : y + ROWS], 0, 255)).astype(
+                    np.uint8
+                )
+        del accum, acc, dst, fields, field
+    for dst in outputs:
+        dst.flush()
+    return outputs, error
+
+
+def overlap_assemble_quantized(
+    w, h, load_tile, path, tile=TILE, overlap=OVERLAP, *, stripe_rows=ASSEMBLY_STRIPE_ROWS, guard=None
+):
+    """Default bounded raw RGB assembly, byte-equivalent to overlap_assemble + quantize.
+
+    The callback must read the same immutable tile each time; overlapping
+    stripes may validate/read a tile more than once. No native/model calls.
+    """
+
+    def fields(i, x, y):
+        image = load_tile(i, x, y)
+        req(image.shape == (tile, tile, 3) and image.dtype == np.uint8, "Actual RGB tile geometry")
+        return (image.astype(np.float32),)
+
+    outputs, error = _quantized_stripes(w, h, fields, (path,), tile, overlap, stripe_rows, guard)
+    return outputs[0], error
+
+
+def assemble_structure_triplet(
+    w,
+    h,
+    load_tiles,
+    paths,
+    *,
+    weight,
+    tile=TILE,
+    overlap=OVERLAP,
+    stripe_rows=ASSEMBLY_STRIPE_ROWS,
+    guard=None,
+):
+    """Assemble matched baseline/condition/static native structure without full float maps.
+
+    Apply the native residual once per tile *before* complementary overlap and
+    quantization, not to separately quantized full fields. This preserves the
+    legacy three-accumulator structure implementation exactly.
+    """
+    req(math.isfinite(weight) and 0 < weight <= 1, "Explicit static structure weight required")
+    req(len(paths) == 3, "Baseline, condition, and structure paths required")
+
+    def fields(i, x, y):
+        raw = load_tiles(i, x, y)
+        req(len(raw) == 3, "Exact matched baseline/condition/native tiles required")
+        req(all(v.shape == (tile, tile, 3) and v.dtype == np.uint8 for v in raw), "Actual RGB tile geometry")
+        baseline, condition, native = (v.astype(np.float32) for v in raw)
+        return baseline, condition, condition + weight * (native - condition)
+
+    return _quantized_stripes(w, h, fields, paths, tile, overlap, stripe_rows, guard)
+
+
 def quantize(a, path):
-    h, w, _ = a.shape
+    h, _w, _ = a.shape
     out = _newmap(path, np.uint8, a.shape)
     for y in range(0, h, ROWS):
         out[y : y + ROWS] = np.rint(np.clip(a[y : y + ROWS], 0, 255)).astype(np.uint8)
@@ -207,10 +306,10 @@ def spectral_metrics(base, result, scratch):
         inside += float(v[(q >= 1) & (q <= 1.6)].sum())
     del tmp
     Path(scratch).unlink()
-    return dict(
-        band_energy_fraction=inside / total if total > 0 else 0.0,
-        luma_rms=math.sqrt(sum2 / (h * w)),
-        region_rms=np.sqrt(rs / rn).reshape(-1).tolist(),
-        cutoff_frequency_xy=[0.25, 0.25],
-        band_upper_xy=[0.4, 0.4],
-    )
+    return {
+        "band_energy_fraction": inside / total if total > 0 else 0.0,
+        "luma_rms": math.sqrt(sum2 / (h * w)),
+        "region_rms": np.sqrt(rs / rn).reshape(-1).tolist(),
+        "cutoff_frequency_xy": [0.25, 0.25],
+        "band_upper_xy": [0.4, 0.4],
+    }
