@@ -75,3 +75,10 @@ two aspect overlap/FFT RGB equivalence, structure guide adjunct and static
 residual mapping, mock pinned native tile receipt/assembly, positive residual,
 no replay and no auto acceptance. Actual full native production remains
 separately proven by its own source and receipt chain.
+
+
+## Bounded assembly default
+
+`assemble_native_stage` verifies the same immutable raw tile receipts and emits a byte-equivalent `field.rgb8` directly, in 512-row float32 stripes, without writing the full float32 accumulation map. Every positive tile contribution uses the existing complementary weighting and global row-major order; quantization remains round-to-nearest/clamp/uint8. The lower-level `overlap_assemble_quantized` and `assemble_structure_triplet` APIs also support this behavior for raw fields and matched baseline/condition/static structure respectively. The triplet residual is applied before overlap, never to separately quantized fields. A live `guard(lo, hi)` may stop any stripe, leaving immutable partial evidence rather than an accepted output. Receipts record the profile, stripe height and accumulator bound, not a blanket host-memory or model-residency guarantee.
+
+At 15360x8640 full overscan, three old simultaneous full float32 RGB accumulators occupy 4,777,574,400 bytes; three 512-row accumulators occupy at most 283,115,520 bytes. In a separately measured full-size existing native field reconstruction, all five full-output and technical-review hashes were identical, with observed peak process working set approximately 3.41 GiB. This is evidence for that measured runtime and geometry, not an unconditional admission threshold for other machines, stages or backends. Keep live GPU/CPU/disk/owner checks, exact source provenance and actual visual/temporal review. Existing sealed jobs remain unchanged. Source-level tests compare byte equality across different stripe boundaries and reject resumed partial scratch.

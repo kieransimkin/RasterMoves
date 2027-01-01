@@ -6,21 +6,33 @@ Nothing here declares an artistic or temporal pass.
 """
 
 from __future__ import annotations
+
 import hashlib
 import math
-from pathlib import Path
 import shutil
+from pathlib import Path
 
 import numpy as np
-from PIL import Image
 from filelock import FileLock
+from PIL import Image
 
-from ..native_checker_receipt import native_checker_receipt_valid
 from ..downloads import sha256_file
 from ..errors import UpscaleError
+from ..native_checker_receipt import native_checker_receipt_valid
 from .api import digest
-from .overscan import _image_digest, _json, _record, _read_image, _save
-from .disk_backed_field import TILE, OVERLAP, ROWS, COLS, tile_plan, req, _newmap
+from .disk_backed_field import (
+    ASSEMBLY_PROFILE,
+    ASSEMBLY_STRIPE_ROWS,
+    COLS,
+    OVERLAP,
+    ROWS,
+    TILE,
+    _newmap,
+    overlap_assemble_quantized,
+    req,
+    tile_plan,
+)
+from .overscan import _image_digest, _json, _read_image, _record, _save
 
 PROFILE = "raised-cosine-2beat-native-detail-v1"
 
@@ -184,14 +196,23 @@ def plan_native_fast_field(
             "Optional preview guide must bind real same-world field and baseline",
         )
     # Budget intentionally conservative: actual raw tile artifacts for both stages,
-    # three float RGB accumulators, six full RGB maps, one padded complex128 FFT,
+    # conservative legacy disk reserve (including three float RGB accumulators),
+    # six full RGB maps, one padded complex128 FFT,
     # one projected float64 plane, atomic full-file write headroom.
     pixels = w * h
     tile_bytes = TILE * TILE * 3
     fft = 16 * (h + 128) * ((w + 128) // 2 + 1)
     disk = count * 5 * (tile_bytes + 1048576) + pixels * (36 + 18 + 8 + 6) + fft + 256 * 1024**2
     # Host working-array bound, not CUDA/overall process residency guarantee.
-    working = max(ROWS * (w + 128) * 64, COLS * (h + 128) * 96, 16_000_000 * 3 * 4) + 256 * 1024**2
+    working = (
+        max(
+            ROWS * (w + 128) * 64,
+            COLS * (h + 128) * 96,
+            16_000_000 * 3 * 4,
+            min(h, ASSEMBLY_STRIPE_ROWS) * w * 3 * 4 * 3,
+        )
+        + 256 * 1024**2
+    )
     req(
         type(max_disk_bytes) is int
         and type(max_working_bytes) is int
@@ -397,8 +418,15 @@ def run_native_tile_batch(
                     "recipe": recipe,
                 }
                 if any(x.exists() or x.is_symlink() for x in (ip, rp, ap)):
-                    req(_json(ip) == intent, "Changed actual tile intent")
-                    rec = _json(rp)
+                    req(
+                        all(x.is_file() and not x.is_symlink() for x in (ip, rp, ap)),
+                        "Incomplete native tile intent/receipt/artifact; no replay",
+                    )
+                    try:
+                        req(_json(ip) == intent, "Changed actual tile intent")
+                        rec = _json(rp)
+                    except FileNotFoundError as exc:
+                        raise UpscaleError("Incomplete native tile intent/receipt; no replay") from exc
                     req(
                         rec.get("intent_sha256") == digest(intent) and rec.get("native_residual_rms", 0) > 0,
                         "Native tile terminal not bound",
@@ -510,14 +538,15 @@ def learned_parent_tile(parent, rect, loaded, *, progress=None):
             force_tiling=True,
             progress=progress,
         )
-        with Image.fromarray(np.rint(np.clip(up, 0, 1) * 255).astype(np.uint8)) as learned4:
-            with learned4.resize((region.width * 2, region.height * 2), Image.Resampling.LANCZOS) as learned2:
-                return learned2.crop((x - 2 * px0, y - 2 * py0, right - 2 * px0, bottom - 2 * py0))
+        with (
+            Image.fromarray(np.rint(np.clip(up, 0, 1) * 255).astype(np.uint8)) as learned4,
+            learned4.resize((region.width * 2, region.height * 2), Image.Resampling.LANCZOS) as learned2,
+        ):
+            return learned2.crop((x - 2 * px0, y - 2 * py0, right - 2 * px0, bottom - 2 * py0))
 
 
-def assemble_native_stage(plan, stage, workspace, progress, output_directory):
+def assemble_native_stage(plan, stage, workspace, progress, output_directory, *, guard=None):
     """Verify every native terminal, assemble actual tile bytes on disk, never auto-accept."""
-    from .disk_backed_field import overlap_assemble, quantize
 
     ws = Path(workspace)
     output = Path(output_directory)
@@ -554,9 +583,8 @@ def assemble_native_stage(plan, stage, workspace, progress, output_directory):
             return np.array(im)
 
     w, h = plan["geometry"]["output_size"]
-    total, error = overlap_assemble(w, h, load, output / "overlap.float32")
-    result = quantize(total, output / "field.rgb8")
-    del total, result
+    result, error = overlap_assemble_quantized(w, h, load, output / "field.rgb8", guard=guard)
+    del result
     receipt = {
         "schema": "rastermoves.native-field-assembly/1",
         "plan_sha256": digest(plan),
@@ -565,6 +593,9 @@ def assemble_native_stage(plan, stage, workspace, progress, output_directory):
         "size": [w, h],
         "field_sha256": sha256_file(output / "field.rgb8"),
         "coverage_error": error,
+        "assembly_profile": ASSEMBLY_PROFILE,
+        "stripe_rows": min(h, ASSEMBLY_STRIPE_ROWS),
+        "max_float_accumulator_bytes": min(h, ASSEMBLY_STRIPE_ROWS) * w * 3 * 4,
         "accepted": False,
     }
     _record(output / "assembly.json", receipt)

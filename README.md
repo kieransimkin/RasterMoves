@@ -1059,3 +1059,5 @@ acceptance, a bounded deterministic projection of the same generated residual
 may restore it without new inference; passing original results remain unchanged.
 See [registered overscan details](docs/REFINEMENT.md#registered-overscan-zoom)
 and [the Python example](examples/registered_overscan.py).
+
+Native fast-field assembly defaults to bounded 512-row float32 overlap stripes, directly quantized into a disk-backed RGB8 field in the same global tile-addition order. See [native fast-field recipe](docs/fast-native-full-field-recipe.md); raw tiles, model identity, manual review and physical admission remain independent.
